@@ -87,6 +87,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         WatchLink.shared.resume(launchOptions)
+        // Väckt i bakgrunden av klockan eller ett svar.
+        if application.applicationState == .background { KeepAwake.shared.nudge() }
         return true
     }
 

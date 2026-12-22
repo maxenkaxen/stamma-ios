@@ -253,7 +253,7 @@ struct MorphKey: View {
                 } keyframes: { _ in
                     KeyframeTrack(\.scale) {
                         MoveKeyframe(0.8)
-                        CubicKeyframe(1.6, duration: 0.5)
+                        CubicKeyframe(1.35, duration: 0.5)
                     }
                     KeyframeTrack(\.opacity) {
                         MoveKeyframe(0.7)
@@ -264,8 +264,8 @@ struct MorphKey: View {
                 .fill(Look.ink)
                 .scaleEffect(role == .mic ? 0.15 : 1)
                 .opacity(role == .mic ? 0 : 1)
-            icon("mic", size: 19, shown: role == .mic && !listening, turn: 80, lift: -8, color: Look.ink)
-            icon("mic.fill", size: 19, shown: role == .mic && listening, turn: 80, lift: -8, color: Look.accent)
+            icon("mic", size: 19, shown: role == .mic && !listening, still: role == .mic, turn: 80, lift: -8, color: Look.ink)
+            icon("mic.fill", size: 19, shown: role == .mic && listening, still: role == .mic, turn: 80, lift: -8, color: Look.accent)
                 .symbolEffect(.pulse, isActive: role == .mic && listening)
             icon("arrow.up", size: 18, shown: role == .send, turn: -80, lift: 18, color: Look.onInk)
             icon("stop.fill", size: 15, shown: role == .stop, turn: 0, lift: 0, color: Look.onInk)
@@ -274,11 +274,12 @@ struct MorphKey: View {
         .contentShape(.circle)
         .animation(calm ? .easeOut(duration: 0.15) : Self.motion, value: role)
         .animation(.easeOut(duration: 0.15), value: listening)
-        .onChange(of: role) { if role == .send, !calm { sparks += 1 } }
+        .onChange(of: role) { old, new in if old == .mic, new == .send, !calm { sparks += 1 } }
     }
 
-    private func icon(_ symbol: String, size: CGFloat, shown: Bool, turn: Double, lift: CGFloat, color: Color) -> some View {
-        let away = !shown && !calm
+    /// `still` när bara fyllnaden byts och ikonen ska ligga kvar.
+    private func icon(_ symbol: String, size: CGFloat, shown: Bool, still: Bool = false, turn: Double, lift: CGFloat, color: Color) -> some View {
+        let away = !shown && !still && !calm
         return Image(systemName: symbol)
             .font(.system(size: size, weight: .semibold))
             .foregroundStyle(color)

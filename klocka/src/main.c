@@ -464,8 +464,9 @@ static void ping_phone(void) {
 /* Klockans egna timrar står still när den sover, och alarm utan skärm får gå högst var tionde minut.
    Därför knackar mobilen på över Bluetooth. Det väcker klockan, som svarar och väcker mobilen igen. */
 static void knocked(void) {
-    device_power_request_lock(POWER_LOCK_CPU,2000);
-    app.ping_at=awake_time();
+    /* Mobilen måste hinna somna först. Svarar klockan direkt räknar iOS det inte som en ny väckning. */
+    device_power_request_lock(POWER_LOCK_CPU,10000);
+    app.ping_at=awake_time()+8;
     app.knock_until=app.ping_at+2;
     if (app.timer) { ecore_timer_interval_set(app.timer,.05); ecore_timer_reset(app.timer); }
 }
@@ -938,8 +939,11 @@ static Eina_Bool tick(void *data) {
     if (view.phase==TALK || view.phase==FLUSH) pump();
     if (app.report_count) send_reports();
     bool bg_busy=answering() || reverse_busy() || (app.report_count>0 && view.linked);
+    double to_ping=app.ping_at-awake_time();
+    double knock=to_ping>.1 ? to_ping : .1;
+    if (knock>1) knock=1;
     double delay=(view.phase==TALK || view.phase==FLUSH || app.button!=FREE) ? .012 :
-                 !app.active ? (app.ping_at>0 && awake_time()<app.knock_until ? .1 : bg_busy ? 1.0 : 5.0) :
+                 !app.active ? (app.ping_at>0 && awake_time()<app.knock_until ? knock : bg_busy ? 1.0 : 5.0) :
                  app.action_retry || !view.linked ? .05 : .25;
     ecore_timer_interval_set(app.timer,delay);
     return ECORE_CALLBACK_RENEW;

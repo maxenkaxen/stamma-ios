@@ -1,4 +1,5 @@
 import AVFoundation
+import Network
 import os
 import SwiftUI
 import UIKit
@@ -21,25 +22,46 @@ final class KeepAwake {
     /// De som behöver tystnaden även när valet är av, till exempel ett tal från klockan.
     @ObservationIgnored private let holders = NSHashTable<AnyObject>.weakObjects()
     @ObservationIgnored private var interrupted: Errand?
+    /// Ett samtal, ett alarm eller Siri har ljudet just nu.
+    @ObservationIgnored private var silenced = false
+    @ObservationIgnored private let paths = NWPathMonitor()
+    @ObservationIgnored private var way: String?
 
     /// Linjen till servern lever. Då behöver klockan inte väcka telefonen.
     var alive: Bool {
-        guard listening != nil, let contact else { return false }
+        guard listening != nil, !silenced, let contact else { return false }
         return Date().timeIntervalSince(contact) < 130
     }
 
     private init() {
         let center = NotificationCenter.default
-        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { note in
+        _ = center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { note in
             let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-            MainActor.assumeIsolated { KeepAwake.shared.interruption(began: raw == AVAudioSession.InterruptionType.began.rawValue) }
+            guard let type = raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) else { return }
+            MainActor.assumeIsolated { KeepAwake.shared.interruption(began: type == .began) }
         }
-        center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { _ in
+        _ = center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated {
                 KeepAwake.shared.sound.forget()
                 KeepAwake.shared.settle()
             }
         }
+        paths.pathUpdateHandler = { path in
+            let way = path.availableInterfaces.first { $0.type == .wifi || $0.type == .cellular }?.name
+            let works = path.status == .satisfied
+            Task { @MainActor in KeepAwake.shared.moved(to: works ? way : nil) }
+        }
+        paths.start(queue: .main)
+    }
+
+    /// Telefonen bytte mellan wifi och mobilnät. Den gamla linjen är död, även om ingen har sagt det än.
+    private func moved(to way: String?) {
+        guard let way, way != self.way else { return }
+        let first = self.way == nil
+        self.way = way
+        guard !first, listening != nil else { return }
+        listening?.cancel()
+        listen()
     }
 
     func set(_ on: Bool) {
@@ -56,6 +78,7 @@ final class KeepAwake {
     func front() {
         listening?.cancel()
         listening = nil
+        silenced = false
         if on, Keychain.load() != nil { LocalAlerts.prepare() }
         settle()
     }
@@ -69,6 +92,8 @@ final class KeepAwake {
     /// Klockan eller iOS har väckt appen. Startar det som eventuellt har stannat.
     func nudge() {
         guard on, UIApplication.shared.applicationState != .active else { return }
+        // iOS säger inte alltid till när ett samtal är slut.
+        silenced = false
         settle()
         if listening == nil { listen() }
     }
@@ -107,13 +132,22 @@ final class KeepAwake {
 
     /// Enda stället som bestämmer om tystnaden ska spela.
     private func settle() {
-        guard borrowers.allObjects.isEmpty else { return }
+        guard borrowers.allObjects.isEmpty, !silenced else { return }
+        // Så att iOS inte pausar appen medan ljudet byter ägare.
+        if UIApplication.shared.applicationState != .active {
+            let cover = Errand("ljud")
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                cover.end()
+            }
+        }
         let demo = ProcessInfo.processInfo.arguments.contains("-demo")
         if !holders.allObjects.isEmpty || (on && !demo && Keychain.load() != nil) { sound.play() } else { sound.stop() }
     }
 
     /// Samtal, alarm och Siri stoppar ljudet. Korta avbrott klarar appen på vanlig bakgrundstid.
     private func interruption(began: Bool) {
+        silenced = began
         if began {
             interrupted?.end()
             interrupted = Errand("avbrott")
@@ -123,7 +157,8 @@ final class KeepAwake {
             let held = interrupted
             interrupted = nil
             Task {
-                try? await Task.sleep(for: .seconds(2))
+                // Ljudet kan behöva några försök direkt efter ett samtal.
+                try? await Task.sleep(for: .seconds(6))
                 held?.end()
             }
         }
@@ -141,6 +176,8 @@ final class KeepAwake {
                     let news = try await server.awaitNotices(seen: WatchLink.shared.seenNews) { self.contact = Date() }
                     try Task.checkCancellation()
                     pause = 2
+                    // Ett avbrott som aldrig fick något slut ska inte hålla ljudet tyst för alltid.
+                    silenced = false
                     await WatchLink.shared.deliver(news)
                     // Skulle samma nyhet komma igen får det inte bli en snurra.
                     if !news.isEmpty { try await Task.sleep(for: .seconds(2)) }
@@ -279,9 +316,9 @@ final class SilentSound: @unchecked Sendable {
     /// iOS har startat om sitt ljud. Den gamla spelaren går inte att använda igen.
     func forget() { Ear.audioQueue.async { [self] in player = nil } }
 
-    /// En halv sekund tystnad som WAV (8 kHz, 16 bit, mono).
+    /// Tio sekunder tystnad som WAV (8 kHz, 16 bit, mono).
     static let data: Data = {
-        let size = 8_000
+        let size = 160_000
         func le32(_ value: Int) -> [UInt8] {
             var out: [UInt8] = []
             for shift in [0, 8, 16, 24] { out.append(UInt8((value >> shift) & 0xFF)) }

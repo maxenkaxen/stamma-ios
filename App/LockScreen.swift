@@ -93,30 +93,68 @@ enum LocalAlerts {
             let center = UNUserNotificationCenter.current()
             let old = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("rutin-") }
             center.removePendingNotificationRequests(withIdentifiers: old)
-            for request in wanted.flatMap({ requests(for: $0) }).prefix(60) { try? await center.add(request) }
+            for request in wanted.flatMap({ requests(for: $0) }).prefix(48) { try? await center.add(request) }
         }
     }
 
     private static var planning: Task<Void, Never>?
 
-    /// Morgonrapporten skrivs på servern. Telefonen säger till strax efteråt, eftersom push kräver ett betalt konto.
+    /// Morgonrapporten skrivs på servern. Hörs den inte av själv säger telefonen till tio minuter senare.
     static func brief(_ brief: Settings.Brief) {
-        let center = UNUserNotificationCenter.current()
-        guard brief.on else { return center.removePendingNotificationRequests(withIdentifiers: ["morgon"]) }
+        guard brief.on else { return plan(mornings: []) }
         let clock = brief.time.split(separator: ":").compactMap { Int($0) }
         guard clock.count == 2, (0...23).contains(clock[0]), (0...59).contains(clock[1]) else { return }
         prepare()
-        let minutes = (clock[0] * 60 + clock[1] + 3) % 1440
-        var parts = DateComponents()
-        parts.timeZone = TimeZone(identifier: "Europe/Stockholm")
-        parts.hour = minutes / 60
-        parts.minute = minutes % 60
         let content = UNMutableNotificationContent()
         content.title = "God morgon"
         content.body = "Din morgonrapport är klar."
         content.sound = .default
         content.userInfo = ["link": "stamma://trad/\(ChatThread.mainID)"]
-        center.add(UNNotificationRequest(identifier: "morgon", content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: true)))
+        plan(mornings: mornings(hour: clock[0], minute: clock[1], from: Date()).map { time in
+            var parts = stockholm.dateComponents([.year, .month, .day, .hour, .minute], from: time)
+            parts.timeZone = stockholm.timeZone
+            return UNNotificationRequest(identifier: name(time), content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false))
+        })
+    }
+
+    private static let stockholm: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Stockholm") ?? .current
+        return calendar
+    }()
+
+    /// Två veckor framåt, en i taget, så att dagens kan tas bort när rapporten redan har hörts.
+    static func mornings(hour: Int, minute: Int, from now: Date) -> [Date] {
+        (0..<14).compactMap { day in
+            guard let date = stockholm.date(byAdding: .day, value: day, to: now),
+                  let time = stockholm.date(bySettingHour: hour, minute: minute, second: 0, of: date) else { return nil }
+            let late = time.addingTimeInterval(600)
+            return late > now ? late : nil
+        }
+    }
+
+    private static func name(_ time: Date) -> String { "morgon-\(Int(time.timeIntervalSince1970))" }
+
+    private static func plan(mornings: [UNNotificationRequest]) {
+        let before = planning
+        planning = Task {
+            await before?.value
+            let center = UNUserNotificationCenter.current()
+            let old = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("morgon") }
+            center.removePendingNotificationRequests(withIdentifiers: old)
+            for request in mornings { try? await center.add(request) }
+        }
+    }
+
+    /// Rapporten hördes på riktigt, så dagens påminnelse om den behövs inte.
+    static func morningHeard() async {
+        let center = UNUserNotificationCenter.current()
+        let now = Date().timeIntervalSince1970
+        let soon = await center.pendingNotificationRequests().map(\.identifier).filter { id in
+            guard id.hasPrefix("morgon-"), let time = Double(id.dropFirst(7)) else { return false }
+            return time > now && time - now <= 600
+        }
+        center.removePendingNotificationRequests(withIdentifiers: soon)
     }
 
     /// Säger till dagen innan appen måste installeras om.
@@ -259,6 +297,7 @@ final class LockScreen {
         }
         let errand = Errand()
         defer { errand.end() }
+        if thread == ChatThread.mainID { await LocalAlerts.morningHeard() }
         guard let live = activity(thread), live.content.state.answer == nil else {
             if await !LocalAlerts.notify(thread: thread, title: title, body: body), !id.isEmpty { NewsLog.shared.failed(id, .phone) }
             return

@@ -325,7 +325,7 @@ final class CalendarTests: XCTestCase {
 final class KeepAwakeTests: XCTestCase {
     func testSilenceIsPlayableAndSilent() throws {
         let player = try AVAudioPlayer(data: SilentSound.data)
-        XCTAssertEqual(player.duration, 0.5, accuracy: 0.01)
+        XCTAssertEqual(player.duration, 10, accuracy: 0.01)
         XCTAssert(SilentSound.data.dropFirst(44).allSatisfy { $0 == 0 })
     }
 }
@@ -351,5 +351,17 @@ final class NewsLogTests: XCTestCase {
         // Tredje gången slutar den försöka.
         XCTAssert(log.has("a", .watch))
         box.removePersistentDomain(forName: name)
+    }
+}
+
+@MainActor
+final class MorningTests: XCTestCase {
+    func testTwoWeeksTenMinutesAfterTheReport() throws {
+        // 2026-12-22 kl. 12:00 i Stockholm.
+        let noon = Date(timeIntervalSince1970: 1_797_937_200)
+        let times = LocalAlerts.mornings(hour: 7, minute: 30, from: noon)
+        XCTAssertEqual(times.count, 13)
+        // I morgon kl. 07:40.
+        XCTAssertEqual(try XCTUnwrap(times.first).timeIntervalSince(noon), 19 * 3600 + 40 * 60, accuracy: 1)
     }
 }
