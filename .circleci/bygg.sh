@@ -75,6 +75,8 @@ J
     sleep 9
     kill -INT $FILM; wait $FILM || true
     mkdir -p film && swift .circleci/film.swift on.mp4 film || true
+    # Annars öppnar testet appen från Inställningar, utan påhittat innehåll.
+    xcrun simctl terminate "$ID" com.apple.Preferences || true
     xcrun simctl terminate "$ID" se.stamma.app || true
     # shellcheck disable=SC2086
     xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" -only-testing:StammaUITests -parallel-testing-enabled NO -derivedDataPath build -resultBundlePath build/Bilder.xcresult $SNABBT > bild.log 2>&1 || touch bildfel
