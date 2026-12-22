@@ -15,7 +15,7 @@ void begin_request(Inbox *box, uint8_t command) {
 }
 
 Delivery receive_part(Inbox *box, const char *packet, size_t size, LinkEvent *event, char *out) {
-    static const char types[]="TSFNVABCWPL";
+    static const char types[]="TSFNVABCWPLK";
     if (!size || !packet || !packet[0]) return INVALID;
     char c=packet[0];
     bool more=c>='a' && c<='z';

@@ -102,7 +102,7 @@ enum LocalAlerts {
         let center = UNUserNotificationCenter.current()
         guard brief.on else { return center.removePendingNotificationRequests(withIdentifiers: ["morgon"]) }
         let clock = brief.time.split(separator: ":").compactMap { Int($0) }
-        guard clock.count == 2 else { return }
+        guard clock.count == 2, (0...23).contains(clock[0]), (0...59).contains(clock[1]) else { return }
         prepare()
         let minutes = (clock[0] * 60 + clock[1] + 3) % 1440
         var parts = DateComponents()
@@ -120,14 +120,14 @@ enum LocalAlerts {
     /// Säger till dagen innan appen måste installeras om.
     static func signing() {
         guard let expires = Signing.expires else { return }
-        let warn = expires.addingTimeInterval(-24 * 3600)
-        guard warn > Date() else { return }
+        let delay = expires.addingTimeInterval(-24 * 3600).timeIntervalSinceNow
+        guard delay > 1 else { return }
         prepare()
         let content = UNMutableNotificationContent()
         content.title = "Duet behöver förnyas i morgon"
         content.body = "Installera om appen från datorn, annars går den inte att öppna."
         content.sound = .default
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: warn.timeIntervalSinceNow, repeats: false)
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "signering", content: content, trigger: trigger))
     }
 

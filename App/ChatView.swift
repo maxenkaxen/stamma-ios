@@ -185,6 +185,8 @@ private struct ChatList: View {
         .defaultScrollAnchor(.bottom)
         .scrollPosition($place)
         .scrollDismissesKeyboard(.interactively)
+        // Samtidigt med annat, så att länkar, kort och knappar fungerar som vanligt.
+        .simultaneousGesture(TapGesture().onEnded { store.tappedAway += 1 })
         .scrollIndicators(.hidden)
         .onScrollGeometryChange(for: Bool.self) { area in
             area.contentSize.height - area.visibleRect.maxY > 320
@@ -285,37 +287,20 @@ private struct TopBar: View {
     var body: some View {
         let main = store.here?.main ?? true
         ZStack(alignment: .top) {
-            HStack(alignment: .top) {
-                RoundButton(symbol: main ? "line.3.horizontal" : "chevron.left", label: main ? "Trådar" : "Tillbaka till Allt") {
-                    if main { store.menuOpen = true } else { store.go(ChatThread.mainID) }
+            // I Allt sveper man fram menyn, där även inställningarna finns.
+            if !main {
+                HStack(alignment: .top) {
+                    RoundButton(symbol: "chevron.left", label: "Tillbaka till Allt") { store.go(ChatThread.mainID) }
+                    Spacer()
+                    RoundButton(symbol: "ellipsis", label: "Mer om tråden") { store.sheet = .thread }
                 }
-                .accessibilityIdentifier("meny")
-                .overlay(alignment: .topTrailing) { badge }
-                Spacer()
-                RoundButton(symbol: main ? "person" : "ellipsis", label: main ? "Inställningar" : "Mer om tråden") {
-                    store.sheet = main ? .settings : .thread
-                }
+                .padding(.top, 9)
             }
-            .padding(.top, 9)
             if main { MainFace(store: store) } else { ThreadName(store: store).padding(.top, 7) }
         }
         .padding(.horizontal, 15)
         .padding(.top, 4)
         .padding(.bottom, 8)
-    }
-
-    @ViewBuilder private var badge: some View {
-        if store.elsewhere > 0 {
-            Text("\(store.elsewhere)")
-                .font(.system(size: 11.5, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(minWidth: 19, minHeight: 19)
-                .background(Look.accent, in: .capsule)
-                .overlay { Capsule().strokeBorder(Look.page, lineWidth: 2) }
-                .offset(x: 6, y: -5)
-                .transition(.scale)
-                .accessibilityLabel(store.elsewhere == 1 ? "1 tråd med nytt" : "\(store.elsewhere) trådar med nytt")
-        }
     }
 }
 
@@ -336,7 +321,12 @@ private struct MainFace: View {
             }
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .circle)
+            .overlay(alignment: .topTrailing) { badge.allowsHitTesting(false) }
             .accessibilityLabel("Prata med Duet")
+            .accessibilityIdentifier("figur")
+            .accessibilityValue(news)
+            .accessibilityAction(named: "Öppna menyn") { store.menuOpen = true }
+            .accessibilityAction(named: "Inställningar") { store.sheet = .settings }
             if busy {
                 Text(store.here?.status ?? "Tänker")
                     .font(Look.sans(13, .medium, relativeTo: .footnote))
@@ -358,6 +348,26 @@ private struct MainFace: View {
         }
         .frame(maxWidth: 230)
         .animation(Look.spring, value: busy)
+        .animation(Look.spring, value: store.elsewhere)
+    }
+
+    @ViewBuilder private var badge: some View {
+        if store.elsewhere > 0 {
+            Text("\(store.elsewhere)")
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(minWidth: 19, minHeight: 19)
+                .background(Look.accent, in: .capsule)
+                .overlay { Capsule().strokeBorder(Look.page, lineWidth: 2) }
+                .offset(x: 6, y: -5)
+                .transition(.scale)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var news: String {
+        if store.elsewhere == 0 { return "" }
+        return store.elsewhere == 1 ? "1 tråd med nytt" : "\(store.elsewhere) trådar med nytt"
     }
 }
 

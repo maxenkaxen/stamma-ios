@@ -99,6 +99,8 @@ final class Store {
     /// Webbläsaren som visas i helskärm.
     var watching: String?
     var talking = false
+    /// Ökar när man trycker i chatten, så att skrivfältet släpper tangentbordet.
+    var tappedAway = 0
     var toast: String?
     /// En annan tråd blev klar eller behöver dig.
     var banner: ChatThread?
@@ -233,6 +235,7 @@ final class Store {
         following = nil
         offlineTimer?.cancel()
         offlineTimer = nil
+        if !isDemo { WatchLink.shared.beat() }
     }
 
     private func follow() {

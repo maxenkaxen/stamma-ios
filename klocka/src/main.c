@@ -30,8 +30,8 @@
 #define HOLD_BACK 0.14
 #define HOLD_TOUCH 0.18
 /* Så ofta klockan väcker mobilen, så att mobilen hinner hämta notiser från servern. */
-#define PING_EVERY 300
-#define PING_AFTER_SLEEP 60
+#define PING_EVERY 60
+#define PING_AFTER_SLEEP 45
 #define NOTICE_EXTRA "notis"
 
 static View view;
@@ -451,7 +451,7 @@ static void ping_phone(void) {
     bool slept=app.last_seen>0 && now-app.last_seen>30;
     app.last_seen=now;
     /* Ge tal företräde direkt efter sömn. */
-    if (slept && now-app.pinged>=PING_AFTER_SLEEP) app.ping_at=now+2;
+    if (slept && !app.ping_at && now-app.pinged>=PING_AFTER_SLEEP) app.ping_at=now+2;
     else if (!app.ping_at && now-app.pinged>=PING_EVERY) app.ping_at=now;
     if (!app.ping_at || now<app.ping_at) return;
     if (!link_quiet()) return;
@@ -459,6 +459,14 @@ static void ping_phone(void) {
         app.pinged=now;
         app.ping_at=0;
     }
+}
+
+/* Klockans egna timrar står still när den sover, och alarm utan skärm får gå högst var tionde minut.
+   Därför knackar mobilen på över Bluetooth. Det väcker klockan, som svarar och väcker mobilen igen. */
+static void knocked(void) {
+    device_power_request_lock(POWER_LOCK_CPU,2000);
+    app.ping_at=awake_time();
+    if (app.timer) { ecore_timer_interval_set(app.timer,.05); ecore_timer_reset(app.timer); }
 }
 
 static void display_lock(bool enabled) {
@@ -781,6 +789,9 @@ static bool answering(void) {
 
 static void network(LinkEvent event, const char *msg) {
     switch (event) {
+    case KNOCK:
+        knocked();
+        break;
     case THREAD_LIST:
     case ACCESS_CODE:
     case NOTICE:
@@ -817,7 +828,7 @@ static void network(LinkEvent event, const char *msg) {
         display_lock(false);
         view.linked=true;
         mic_warm();
-        /* Mobilen hämtar notiser själv när klockan ansluter. Nästa väckning kommer om fem minuter. */
+        /* Mobilen hämtar notiser själv när klockan ansluter. Nästa väckning kommer om en minut. */
         app.pinged=awake_time();
         app.ping_at=0;
         if (*app.open_notice) {

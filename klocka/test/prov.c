@@ -109,6 +109,7 @@ static void replies(void) {
     begin_request(&box,1);
     assert(receive_part(&box,"PNy",3,&event,text)==COMPLETE && !strcmp(text,"Ny"));
     assert(receive_part(&box,"NHej",4,&event,text)==COMPLETE && !strcmp(text,"1|Hej|Hej"));
+    assert(receive_part(&box,"K1",2,&event,text)==COMPLETE && event==KNOCK);
     assert(receive_part(&box,"H",1,&event,text)==INVALID);
     assert(receive_part(&box,"pEn ",4,&event,text)==WAITING);
     assert(receive_part(&box,"WSöker",7,&event,text)==COMPLETE && event==WORKING);

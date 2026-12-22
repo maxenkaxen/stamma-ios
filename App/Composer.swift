@@ -2,7 +2,7 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-/// Skrivfältet: plus, text, diktering och en knapp som är Prata, Skicka eller Stoppa.
+/// Skrivfältet: plus, text och en mikrofon som blir Skicka när man har skrivit något.
 struct Composer: View {
     @Bindable var store: Store
     @FocusState private var focused: Bool
@@ -11,24 +11,32 @@ struct Composer: View {
     @State private var camera = false
     @State private var dictation = Dictation()
 
-    var body: some View {
+    // Delad i två, så att Xcode hinner typkontrollera den.
+    private var bar: some View {
         VStack(spacing: 0) {
             if let reply = store.draft.reply { replyLine(reply) }
             if !store.draft.photos.isEmpty { pictures }
             HStack(alignment: .bottom, spacing: 0) {
                 plus
                 field
-                if store.draft.empty || dictation.on { mic }
+                if role == .stop || (role == .send && dictation.on) { mic.transition(.scale(scale: 0.4).combined(with: .opacity)) }
                 mainButton
             }
         }
-        .padding(5)
-        .glassEffect(.regular, in: .rect(cornerRadius: 27))
-        .padding(.horizontal, 12)
+        .padding(3)
+        .glassEffect(.regular, in: .rect(cornerRadius: 25))
+        // Kort i vila, hela bredden när man skriver.
+        .padding(.horizontal, resting ? 46 : 12)
         .padding(.top, 6)
         .padding(.bottom, 6)
+        .animation(Look.glide, value: resting)
+        .animation(MorphKey.motion, value: role)
         .animation(Look.spring, value: store.draft.photos.count)
         .animation(Look.spring, value: store.draft.reply?.id)
+    }
+
+    var body: some View {
+        bar
         .photosPicker(isPresented: $choosing, selection: $picked, maxSelectionCount: max(1, 4 - store.draft.photos.count), matching: .images)
         .onChange(of: picked) { load() }
         .fullScreenCover(isPresented: $camera) {
@@ -43,7 +51,10 @@ struct Composer: View {
         .onDisappear { dictation.stop() }
         .onChange(of: store.draft.reply?.id) { if store.draft.reply != nil { focused = true } }
         .onChange(of: store.menuOpen) { if store.menuOpen { focused = false } }
+        .onChange(of: store.tappedAway) { focused = false }
     }
+
+    private var resting: Bool { !focused && store.draft.empty && store.draft.reply == nil && !dictation.on }
 
     private var plus: some View {
         Menu {
@@ -87,10 +98,9 @@ struct Composer: View {
         .accessibilityLabel(dictation.on ? "Sluta diktera" : "Diktera")
     }
 
-    private enum Role { case talk, send, stop }
-    private var role: Role {
+    private var role: MorphKey.Role {
         if !store.draft.empty { return .send }
-        return store.here?.busy == true ? .stop : .talk
+        return store.here?.busy == true && !dictation.on ? .stop : .mic
     }
 
     private var mainButton: some View {
@@ -99,30 +109,20 @@ struct Composer: View {
             Haptics.tap()
             press(role)
         } label: {
-            Image(systemName: role == .send ? "arrow.up" : role == .stop ? "stop.fill" : "waveform")
-                .font(.system(size: role == .stop ? 15 : 18, weight: .semibold))
-                .contentTransition(.symbolEffect(.replace))
-                .foregroundStyle(Look.onInk)
-                .frame(width: 44, height: 44)
-                .background(Look.ink, in: .circle)
+            MorphKey(role: role, listening: dictation.on)
         }
-        .buttonStyle(Press(scale: 0.9))
-        .animation(Look.spring, value: role)
-        .padding(.leading, 2)
-        .accessibilityLabel(role == .send ? "Skicka" : role == .stop ? "Stoppa" : "Prata")
+        .buttonStyle(Press(scale: 0.88))
+        .accessibilityLabel(role == .send ? "Skicka" : role == .stop ? "Stoppa" : dictation.on ? "Sluta diktera" : "Diktera")
         .accessibilityIdentifier("huvudknapp")
     }
 
-    private func press(_ role: Role) {
+    private func press(_ role: MorphKey.Role) {
         switch role {
         case .send:
             dictation.stop()
             store.send()
         case .stop: store.stop()
-        case .talk:
-            focused = false
-            dictation.stop()
-            store.talking = true
+        case .mic: dictate()
         }
     }
 
@@ -224,6 +224,67 @@ struct Composer: View {
             image.draw(in: CGRect(origin: .zero, size: size))
         }
         return small.jpegData(compressionQuality: 0.85)
+    }
+}
+
+/// Mikrofonen vrider sig undan medan en svart cirkel växer fram och pilen skjuts upp i den.
+struct MorphKey: View {
+    enum Role { case mic, send, stop }
+    static let motion = Animation.spring(response: 0.4, dampingFraction: 0.62)
+
+    private struct Ring {
+        var scale = 0.8
+        var opacity = 0.0
+    }
+
+    let role: Role
+    let listening: Bool
+    @State private var sparks = 0
+    @Environment(\.accessibilityReduceMotion) private var calm
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .strokeBorder(Look.accent, lineWidth: 2)
+                .keyframeAnimator(initialValue: Ring(), trigger: sparks) { ring, value in
+                    ring.scaleEffect(value.scale).opacity(value.opacity)
+                } keyframes: { _ in
+                    KeyframeTrack(\.scale) {
+                        MoveKeyframe(0.8)
+                        CubicKeyframe(1.6, duration: 0.5)
+                    }
+                    KeyframeTrack(\.opacity) {
+                        MoveKeyframe(0.7)
+                        CubicKeyframe(0, duration: 0.5)
+                    }
+                }
+            Circle()
+                .fill(Look.ink)
+                .scaleEffect(role == .mic ? 0.15 : 1)
+                .opacity(role == .mic ? 0 : 1)
+            icon("mic", size: 19, shown: role == .mic && !listening, turn: 80, lift: -8, color: Look.ink)
+            icon("mic.fill", size: 19, shown: role == .mic && listening, turn: 80, lift: -8, color: Look.accent)
+                .symbolEffect(.pulse, isActive: role == .mic && listening)
+            icon("arrow.up", size: 18, shown: role == .send, turn: -80, lift: 18, color: Look.onInk)
+            icon("stop.fill", size: 15, shown: role == .stop, turn: 0, lift: 0, color: Look.onInk)
+        }
+        .frame(width: 44, height: 44)
+        .contentShape(.circle)
+        .animation(calm ? .easeOut(duration: 0.15) : Self.motion, value: role)
+        .animation(.easeOut(duration: 0.15), value: listening)
+        .onChange(of: role) { if role == .send, !calm { sparks += 1 } }
+    }
+
+    private func icon(_ symbol: String, size: CGFloat, shown: Bool, turn: Double, lift: CGFloat, color: Color) -> some View {
+        let away = !shown && !calm
+        return Image(systemName: symbol)
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(color)
+            .rotationEffect(.degrees(away ? turn : 0))
+            .scaleEffect(away ? 0.3 : 1)
+            .offset(y: away ? lift : 0)
+            .blur(radius: away ? 4 : 0)
+            .opacity(shown ? 1 : 0)
     }
 }
 

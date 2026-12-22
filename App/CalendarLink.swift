@@ -90,6 +90,7 @@ final class CalendarLink {
         var style = Date.FormatStyle.dateTime.weekday(.wide).day().month(.wide)
         style.locale = Locale(identifier: "sv_SE")
         style.timeZone = TimeZone(identifier: "Europe/Stockholm") ?? .current
+        style.calendar = Calendar(identifier: .gregorian)
         let day = span.start.formatted(style)
         let hours = data.time.map { time in data.slut.map { "\(time) till \($0)" } ?? "kl. " + time } ?? "hela dagen"
         return day.prefix(1).uppercased() + day.dropFirst() + ", " + hours

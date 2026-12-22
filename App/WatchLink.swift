@@ -60,6 +60,10 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     // Notiser
     @ObservationIgnored private var noticing: Task<Void, Never>?
     @ObservationIgnored private var lastWake = Date.distantPast
+    @ObservationIgnored private var beating: Task<Void, Never>?
+    @ObservationIgnored private var complained = Date.distantPast
+    /// När telefonen senast frågade servern för klockans skull.
+    private(set) var checked: Date?
     @ObservationIgnored private var answered: [String: Double] = [:]
 
     // Ett pågående tal
@@ -97,6 +101,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
             UserDefaults.standard.set(Clock.now, forKey: Key.after)
             start()
         } else {
+            beating?.cancel()
             disconnect()
             central?.delegate = nil
             central = nil
@@ -412,7 +417,9 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         case .start: begin()
         case .audio(let seq, let adpcm): hear(seq, adpcm)
         case .end: end()
-        case .ping: wake()
+        case .ping:
+            wake()
+            beat()
         case .openNotice(let id): openNotice(id)
         case .noticeShown(let code): if code != 0 { note("Klockan kunde inte visa notisen (fel \(code))") }
         case .reset:
@@ -558,7 +565,8 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
                 if !Task.isCancelled { noticing = nil }
             }
             let after = UserDefaults.standard.double(forKey: Key.after)
-            guard let notices = try? await server.notices(after: after), !notices.isEmpty else { return }
+            guard let notices = try? await server.notices(after: after) else { return }
+            checked = Date()
             for notice in notices.sorted(by: { $0.at < $1.at }) {
                 // Stör inte mitt i ett tal eller ett svar.
                 var waited = 0
@@ -579,6 +587,35 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
                 UserDefaults.standard.set(notice.at, forKey: Key.after)
                 do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
             }
+        }
+    }
+
+    /// Håller klockan och telefonen igång åt varandra. iOS ger ungefär en halv minut per väckning. Innan den är slut
+    /// knackar telefonen på klockan, som svarar och väcker telefonen igen. På natten vilar båda.
+    func beat() {
+        beating?.cancel()
+        beating = nil
+        guard watchID != nil, UIApplication.shared.applicationState != .active, Calendar.current.component(.hour, from: Date()) >= 6 else { return }
+        beating = Task {
+            let time = Errand("puls")
+            defer { time.end() }
+            let began = Date()
+            while Date().timeIntervalSince(began) < 55, UIApplication.shared.backgroundTimeRemaining > 6 {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+            guard !Task.isCancelled, UIApplication.shared.applicationState != .active else { return }
+            let waited = Date().timeIntervalSince(began)
+            guard waited >= 12 else {
+                // Tätare än så skulle dra batteri. Då räcker klockans egen minut när den är vaken.
+                if Date().timeIntervalSince(complained) > 3600 {
+                    complained = Date()
+                    note("iOS gav bara \(Int(waited)) sekunder i bakgrunden")
+                }
+                return
+            }
+            send("K", "1")
+            // Skrivningen måste hinna iväg innan iOS pausar appen.
+            try? await Task.sleep(for: .seconds(1))
         }
     }
 
@@ -888,6 +925,9 @@ struct WatchPage: View {
                 Section {
                     Toggle("Använd klockan", isOn: Binding(get: { link.enabled }, set: { link.setEnabled($0) }))
                     Text(link.status).foregroundStyle(Look.muted)
+                    if link.enabled, let checked = link.checked {
+                        LabeledContent("Letade efter nytt", value: checked.formatted(date: .omitted, time: .standard))
+                    }
                     if link.enabled {
                         if let digits = link.digits {
                             Text(digits).font(.largeTitle.monospacedDigit().weight(.medium)).frame(maxWidth: .infinity)

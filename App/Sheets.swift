@@ -412,7 +412,17 @@ private struct ThreadSheet: View {
                         }
                     }
                     if let thread {
-                        Section { ThinkPicker(store: store, thread: thread, title: "Hur mycket den tänker") }
+                        Section {
+                            Button {
+                                store.sheet = nil
+                                Task {
+                                    // Arket måste hinna stängas innan samtalet kan öppnas.
+                                    try? await Task.sleep(for: .milliseconds(500))
+                                    if store.at == thread.id, store.sheet == nil { store.talking = true }
+                                }
+                            } label: { Label("Prata här", systemImage: "waveform").foregroundStyle(Look.ink) }
+                            ThinkPicker(store: store, thread: thread, title: "Hur mycket den tänker")
+                        }
                     }
                     Section("Skapat här") {
                         if docs.isEmpty { Text("Inget än").foregroundStyle(Look.muted) }
