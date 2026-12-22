@@ -1,0 +1,30 @@
+name: Försök igen
+# GitHub avbryter byggen som inte fått någon ledig Mac på en kvart. Då ställs de i kön igen.
+# Riktiga fel körs inte om.
+on:
+  workflow_run:
+    workflows: [Bygg]
+    types: [completed]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  igen:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 12
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: ${{ github.event.workflow_run.id }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - run: |
+          api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
+          har() { api "commits/$1" .commit.message 2>/dev/null | grep -q "$SHA"; }
+          [ "$(api commits/main .sha)" = "$SHA" ] || { echo "Det finns en nyare version."; exit 0; }
+          if har appfel; then echo "Appen kompilerar inte."; exit 0; fi
+          if har app && har bygglogg; then echo "Allt är redan klart."; exit 0; fi
+          N=$(api "actions/runs/$RUN/jobs?per_page=50" '[.jobs[] | select((.steps | length) == 0)] | length')
+          [ "$N" -gt 0 ] || { echo "Alla delar fick en Mac, så felet är på riktigt."; exit 0; }
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/rerun-failed-jobs"
+          echo "$N delar fick ingen Mac och står i kön igen."

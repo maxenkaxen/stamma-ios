@@ -32,5 +32,9 @@ case "$1" in
     git init -q -b "$2"
     git add -Af
     git -c user.name=bygge -c user.email=bygge@localhost commit -qm "v$GITHUB_RUN_NUMBER $GITHUB_SHA"
-    git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" "$2" ;;
+    git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" "$2"
+    # Allt klart: släpp de delar som fortfarande väntar på en Mac, annars räknas bygget som misslyckat.
+    if redan app && redan bygglogg; then
+      gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel" >/dev/null || true
+    fi ;;
 esac
