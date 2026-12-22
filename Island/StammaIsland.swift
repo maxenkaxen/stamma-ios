@@ -120,9 +120,10 @@ private struct MiniFigure: View {
                 } else {
                     ForEach(0..<Self.rate * 2, id: \.self) { step in
                         let start = Double(step) / Double(Self.rate)
+                        // Bilderna går omlott en aning, så att linjen aldrig blinkar till.
                         line(start / 2, size)
                             .mask { Blink(start: since.addingTimeInterval(start - 4), size: size * 1.2) }
-                            .mask { Blink(start: since.addingTimeInterval(start + 1 / Double(Self.rate) - 5), size: size * 1.2) }
+                            .mask { Blink(start: since.addingTimeInterval(start + 1 / Double(Self.rate) - 4.97), size: size * 1.2) }
                     }
                 }
             }

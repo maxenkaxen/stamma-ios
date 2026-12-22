@@ -14,7 +14,13 @@ import XCTest
     private func open() {
         app.launchArguments = ["-demo"]
         app.launch()
-        XCTAssert(app.descendants(matching: .any)["skriv"].firstMatch.waitForExistence(timeout: 30))
+        let ready = app.descendants(matching: .any)["skriv"].firstMatch.waitForExistence(timeout: 30)
+        if !ready {
+            shot("90-fel")
+            XCTContext.runActivity(named: "Läget \(app.state.rawValue)") { _ in }
+            print("FELSÖK läge", app.state.rawValue, app.debugDescription.prefix(3000))
+        }
+        XCTAssert(ready)
     }
 
     func testWritingAndSending() {
@@ -57,6 +63,16 @@ import XCTest
         XCUIDevice.shared.press(.home)
         sleep(2)
         shot("34-last")
+    }
+
+    /// Appen ska starta lika fort när en aktivitet från förra gången ligger kvar på låsskärmen.
+    func testZZStartsWithOldActivity() {
+        app.launchArguments = ["-demo"]
+        let start = Date()
+        app.launch()
+        XCTAssert(app.descendants(matching: .any)["skriv"].firstMatch.waitForExistence(timeout: 60))
+        print("FELSÖK start med gammal aktivitet", Date().timeIntervalSince(start))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 20)
     }
 
     func testTapAboveHidesKeyboard() {
