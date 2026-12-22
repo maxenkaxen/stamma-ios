@@ -271,6 +271,19 @@ final class LockScreen {
         _ = try? Activity.request(attributes: attributes, content: ActivityContent(state: state, staleDate: nil))
     }
 
+    /// Byggets prov: svaret kommer strax efter att man har lämnat appen, medan ön visar att Duet jobbar.
+    func demoAnswer() {
+        LocalAlerts.prepare()
+        demo()
+        let errand = Errand("prov")
+        Task {
+            while UIApplication.shared.applicationState == .active { try? await Task.sleep(for: .milliseconds(300)) }
+            try? await Task.sleep(for: .seconds(4))
+            await tell("bord", title: "Bord på fredag", body: "Bordet är bokat till klockan sju.", needs: false, id: "")
+            errand.end()
+        }
+    }
+
     /// Svaret kom medan appen var stängd.
     func answered(_ thread: ChatThread, _ message: Message?, id: String?, at: Double?) async {
         // Blev det inget nytt svar ska det förra inte komma en gång till.
@@ -289,16 +302,20 @@ final class LockScreen {
         let errand = Errand()
         defer { errand.end() }
         if thread == ChatThread.mainID { await LocalAlerts.morningHeard() }
-        let heard = await heardFromBark(id)
+        // Alltid en vanlig notis: en ändring i Dynamic Island vibrerar inte säkert och hamnar inte bland notiserna.
+        var shown = await heardFromBark(id)
+        if !shown { shown = await LocalAlerts.notify(thread: thread, title: title, body: body) }
         guard let live = activity(thread), live.content.state.answer == nil else {
-            if !heard, await !LocalAlerts.notify(thread: thread, title: title, body: body), !id.isEmpty { NewsLog.shared.failed(id, .phone) }
+            if !shown, !id.isEmpty { NewsLog.shared.failed(id, .phone) }
             return
         }
+        // Notisen tar över, så att svaret inte står två gånger på låsskärmen.
+        if shown { return await live.end(nil, dismissalPolicy: .immediate) }
         var state = live.content.state
         state.answer = body
         state.needs = needs
         let content = ActivityContent(state: state, staleDate: nil)
-        await live.update(content, alertConfiguration: heard ? nil : AlertConfiguration(title: "\(title)", body: "\(body)", sound: .default))
+        await live.update(content, alertConfiguration: AlertConfiguration(title: "\(title)", body: "\(body)", sound: .default))
         await live.end(content, dismissalPolicy: .after(.now + 30 * 60))
     }
 

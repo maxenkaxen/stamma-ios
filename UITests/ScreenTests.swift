@@ -65,6 +65,21 @@ import XCTest
         shot("34-last")
     }
 
+    /// Svaret ska komma som en vanlig notis även när ön redan visar tråden.
+    func testZYAnswerIsNotice() {
+        app.launchArguments = ["-demo", "-vy", "svar"]
+        app.launch()
+        let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let allow = home.buttons["Allow"].firstMatch
+        if allow.waitForExistence(timeout: 20) { allow.tap() }
+        sleep(1)
+        XCUIDevice.shared.press(.home)
+        let notice = home.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Bordet är bokat")).firstMatch
+        let came = notice.waitForExistence(timeout: 25)
+        shot("35-notis")
+        XCTAssert(came)
+    }
+
     /// Appen ska starta lika fort när en aktivitet från förra gången ligger kvar på låsskärmen.
     func testZZStartsWithOldActivity() {
         app.launchArguments = ["-demo"]
