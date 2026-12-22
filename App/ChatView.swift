@@ -83,7 +83,7 @@ private struct PushedPage: ViewModifier {
             .allowsHitTesting(!open)
             .accessibilityHidden(open)
             .clipShape(WholeScreen(edges: edges, radius: offset > 0 ? 38 : 0))
-            .shadow(color: Look.ink.opacity(offset > 0 ? 0.14 : 0), radius: 26, y: 12)
+            .shadow(color: Look.shade.opacity(offset > 0 ? 0.14 : 0), radius: 26, y: 12)
             .overlay {
                 if open {
                     Color.clear
@@ -148,7 +148,7 @@ struct ChatPage: View {
         if let text = store.toast {
             Text(text)
                 .font(Look.sans(14.5, relativeTo: .subheadline))
-                .foregroundStyle(.white)
+                .foregroundStyle(Look.onInk)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 11)
@@ -401,7 +401,7 @@ private struct Banner: View {
             HStack(spacing: 12) {
                 Figure(mode: .idle, size: 38)
                     .frame(width: 42, height: 42)
-                    .background(.white, in: .rect(cornerRadius: 11))
+                    .background(Look.card, in: .rect(cornerRadius: 11))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(thread.title)
                         .font(Look.sans(15, .semibold, relativeTo: .subheadline))

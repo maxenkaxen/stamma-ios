@@ -884,34 +884,37 @@ struct WatchPage: View {
 
     var body: some View {
         List {
-            Section {
-                Toggle("Använd klockan", isOn: Binding(get: { link.enabled }, set: { link.setEnabled($0) }))
-                Text(link.status).foregroundStyle(Look.muted)
-                if link.enabled {
-                    if let digits = link.digits {
-                        Text(digits).font(.largeTitle.monospacedDigit().weight(.medium)).frame(maxWidth: .infinity)
-                        Button("Siffrorna stämmer") { link.confirm() }
-                    }
-                    Button("Sök på nytt", systemImage: "arrow.clockwise") { link.searchAgain() }
-                    if !link.incoming {
-                        Button("Anslut från klockan", systemImage: "applewatch.radiowaves.left.and.right") { link.listenForWatch() }
-                    }
-                }
-            } footer: {
-                Text("Öppna Duet på klockan. Håll in skärmen eller övre knappen, prata och släpp. Svep uppåt för trådar och åt vänster för det som väntar på ditt ja.")
-            }
-            if link.enabled {
+            Group {
                 Section {
-                    Toggle("Läs upp svaret i telefonen", isOn: Binding(get: { link.aloud }, set: { link.aloud = $0 }))
+                    Toggle("Använd klockan", isOn: Binding(get: { link.enabled }, set: { link.setEnabled($0) }))
+                    Text(link.status).foregroundStyle(Look.muted)
+                    if link.enabled {
+                        if let digits = link.digits {
+                            Text(digits).font(.largeTitle.monospacedDigit().weight(.medium)).frame(maxWidth: .infinity)
+                            Button("Siffrorna stämmer") { link.confirm() }
+                        }
+                        Button("Sök på nytt", systemImage: "arrow.clockwise") { link.searchAgain() }
+                        if !link.incoming {
+                            Button("Anslut från klockan", systemImage: "applewatch.radiowaves.left.and.right") { link.listenForWatch() }
+                        }
+                    }
+                } footer: {
+                    Text("Öppna Duet på klockan. Håll in skärmen eller övre knappen, prata och släpp. Svep uppåt för trådar och åt vänster för det som väntar på ditt ja.")
                 }
-                if link.awaitingCode || link.trusted != nil { approval }
-                Section("Logg") {
-                    if link.log.isEmpty { Text("Inget än").foregroundStyle(Look.muted) }
-                    ForEach(Array(link.log.enumerated()), id: \.offset) { _, line in
-                        Text(line).font(.footnote.monospaced()).textSelection(.enabled)
+                if link.enabled {
+                    Section {
+                        Toggle("Läs upp svaret i telefonen", isOn: Binding(get: { link.aloud }, set: { link.aloud = $0 }))
+                    }
+                    if link.awaitingCode || link.trusted != nil { approval }
+                    Section("Logg") {
+                        if link.log.isEmpty { Text("Inget än").foregroundStyle(Look.muted) }
+                        ForEach(Array(link.log.enumerated()), id: \.offset) { _, line in
+                            Text(line).font(.footnote.monospaced()).textSelection(.enabled)
+                        }
                     }
                 }
             }
+            .listRowBackground(Look.card)
         }
         .scrollContentBackground(.hidden)
         .background(Look.page)

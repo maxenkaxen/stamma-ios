@@ -1,24 +1,89 @@
 import SwiftUI
 import UIKit
 
-/// Färger, typsnitt och rörelser på ett ställe. Appen är alltid ljus.
+/// Ljust, mörkt eller som telefonen. Valet sparas i den här telefonen.
+enum Style: String, CaseIterable {
+    case light = "ljust", dark = "morkt", phone = "telefonen"
+    static let key = "utseende"
+
+    var name: String {
+        switch self {
+        case .light: "Ljust"
+        case .dark: "Mörkt"
+        case .phone: "Som telefonen"
+        }
+    }
+    var ui: UIUserInterfaceStyle {
+        switch self {
+        case .light: .light
+        case .dark: .dark
+        case .phone: .unspecified
+        }
+    }
+}
+
+/// Sätter läget på hela fönstret, så att ark, varningar och tangentbordet följer med.
+struct WindowStyle: UIViewRepresentable {
+    let style: Style
+
+    final class Probe: UIView {
+        var style = Style.light { didSet { apply() } }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            apply()
+        }
+        private func apply() {
+            guard let window, window.overrideUserInterfaceStyle != style.ui else { return }
+            window.overrideUserInterfaceStyle = style.ui
+        }
+    }
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.isUserInteractionEnabled = false
+        view.style = style
+        return view
+    }
+    func updateUIView(_ view: Probe, context: Context) { view.style = style }
+}
+
+/// Färger, typsnitt och rörelser på ett ställe. Varje färg har en ljus och en mörk variant.
 enum Look {
-    static let page = Color(red: 0.976, green: 0.976, blue: 0.969)
-    static let menu = Color(red: 0.937, green: 0.933, blue: 0.918)
-    static let bubble = Color(red: 0.929, green: 0.929, blue: 0.922)
-    static let mine = Color(red: 0.937, green: 0.796, blue: 0.737)
-    static let panel = Color(red: 0.953, green: 0.953, blue: 0.945)
-    static let card = Color.white
-    static let line = Color(red: 0.902, green: 0.898, blue: 0.878)
-    static let ink = Color(red: 0.059, green: 0.059, blue: 0.055)
-    static let muted = Color(red: 0.369, green: 0.365, blue: 0.349)
-    static let faint = Color(red: 0.459, green: 0.455, blue: 0.435)
+    private static func pair(_ light: UInt32, _ dark: UInt32, _ lightAlpha: CGFloat = 1) -> Color {
+        func color(_ hex: UInt32, _ alpha: CGFloat) -> UIColor {
+            UIColor(red: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: alpha)
+        }
+        let day = color(light, lightAlpha)
+        let night = color(dark, 1)
+        return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? night : day })
+    }
+
+    static let page = pair(0xF9F9F7, 0x141413)
+    static let menu = pair(0xEFEEEA, 0x1C1C1A)
+    static let bubble = pair(0xEDEDEB, 0x2A2A28)
+    static let mine = pair(0xEFCBBC, 0x6B3A29)
+    static let panel = pair(0xF3F3F1, 0x1F1F1D)
+    static let card = pair(0xFFFFFF, 0x232321)
+    static let line = pair(0xE6E5E0, 0x363633)
+    static let ink = pair(0x0F0F0E, 0xF5F4EF)
+    /// Text och symboler ovanpå en yta i `ink`.
+    static let onInk = pair(0xFFFFFF, 0x141413)
+    static let muted = pair(0x5E5D59, 0xB8B6AC)
+    static let faint = pair(0x75746F, 0x98968D)
     static let accent = Color(red: 0.855, green: 0.467, blue: 0.337)
-    static let accentText = Color(red: 0.694, green: 0.314, blue: 0.184)
-    static let blue = Color(red: 0.184, green: 0.365, blue: 0.702)
-    static let green = Color(red: 0.184, green: 0.435, blue: 0.165)
-    static let amber = Color(red: 0.529, green: 0.349, blue: 0.051)
-    static let red = Color(red: 0.659, green: 0.196, blue: 0.11)
+    static let accentText = pair(0xA84A2A, 0xEB9A80)
+    static let blue = pair(0x2F5DB3, 0x93B4F0)
+    static let green = pair(0x2F6F2A, 0x8FC282)
+    static let amber = pair(0x87590D, 0xE0B263)
+    static let red = pair(0xA8321C, 0xF28E7A)
+    /// Bakom symbolen på korten.
+    static let tint = pair(0xF8E6DE, 0x45281D)
+    /// Kanten på vanliga knappar.
+    static let edge = pair(0xD9D8D2, 0x474743)
+    /// Den valda tråden i menyn.
+    static let selected = pair(0xFFFFFF, 0x2D2D2A, 0.8)
+    /// Skuggor är mörka även på mörk botten, annars lyser korten.
+    static let shade = Color(red: 0.059, green: 0.059, blue: 0.055)
 
     /// Följer textstorleken som är vald i telefonen, men bara så långt att korten håller ihop.
     private static func scaled(_ size: CGFloat, _ style: Font.TextStyle) -> CGFloat {
@@ -97,12 +162,12 @@ struct Pill: View {
     private var text: Color {
         switch kind {
         case .plain: Look.ink
-        case .go: Color.white
+        case .go: Look.onInk
         case .bad: Look.red
         }
     }
-    private var back: Color { kind == .go ? Look.ink : Color.white }
-    private var edge: Color { kind == .go ? Look.ink : Color(red: 0.85, green: 0.847, blue: 0.824) }
+    private var back: Color { kind == .go ? Look.ink : Look.card }
+    private var edge: Color { kind == .go ? Look.ink : Look.edge }
 }
 
 struct RoundButton: View {
@@ -135,7 +200,7 @@ struct CardSurface: ViewModifier {
             .background(Look.card)
             .clipShape(.rect(cornerRadius: 22))
             .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(Look.ink.opacity(0.07), lineWidth: 1) }
-            .shadow(color: Look.ink.opacity(0.055), radius: 13, y: 7)
+            .shadow(color: Look.shade.opacity(0.055), radius: 13, y: 7)
     }
 }
 

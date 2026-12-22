@@ -83,6 +83,12 @@ jobs:
             xcrun simctl io "$ID" screenshot "vyer/$(printf %02d $N)-$vy.png" || true
             N=$((N+1))
           done
+          for vy in allt meny rom cykel tal plan dator prata installningar; do
+            xcrun simctl terminate "$ID" se.stamma.app 2>/dev/null || true
+            xcrun simctl launch "$ID" se.stamma.app -demo -vy $vy -utseende morkt
+            sleep 8
+            xcrun simctl io "$ID" screenshot "vyer/morkt-$vy.png" || true
+          done
           xcrun simctl terminate "$ID" se.stamma.app || true
       - name: Skriva, skicka och byta tråd
         if: steps.forst.outputs.kor == 'ja' && env.BILDER == 'true'

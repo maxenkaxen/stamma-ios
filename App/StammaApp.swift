@@ -8,6 +8,7 @@ struct StammaApp: App {
     @Environment(\.scenePhase) private var phase
     @State private var store = Store(demo: ProcessInfo.processInfo.arguments.contains("-demo"))
     @State private var link: PairLink?
+    @AppStorage(Style.key) private var style = Style.light
 
     var body: some Scene {
         WindowGroup {
@@ -15,7 +16,7 @@ struct StammaApp: App {
                 if store.paired { RootView(store: store) } else { PairView(store: store, incoming: $link) }
             }
             .environment(\.backend, store.backend)
-            .preferredColorScheme(.light)
+            .background { WindowStyle(style: style) }
             .onOpenURL { open($0) }
             .onReceive(NotificationCenter.default.publisher(for: .stammaLink)) { _ in takeLink() }
             .onAppear {

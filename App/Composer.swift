@@ -102,7 +102,7 @@ struct Composer: View {
             Image(systemName: role == .send ? "arrow.up" : role == .stop ? "stop.fill" : "waveform")
                 .font(.system(size: role == .stop ? 15 : 18, weight: .semibold))
                 .contentTransition(.symbolEffect(.replace))
-                .foregroundStyle(.white)
+                .foregroundStyle(Look.onInk)
                 .frame(width: 44, height: 44)
                 .background(Look.ink, in: .circle)
         }
@@ -181,7 +181,7 @@ struct Composer: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 21))
                         .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, Look.ink)
+                        .foregroundStyle(Look.onInk, Look.ink)
                         .frame(width: 36, height: 36)
                 }
                 .offset(x: 13, y: -13)

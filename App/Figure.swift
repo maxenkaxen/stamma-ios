@@ -68,6 +68,7 @@ enum FigurePainter {
         let t: Double = min(1, max(0, (x - a) / (b - a)))
         return t * t * (3 - 2 * t)
     }
+    /// Staplarna ligger alltid på den ljusa skivan. Linjen går utanför den och följer läget.
     private static let black = Color(red: 0.067, green: 0.067, blue: 0.063)
 
     static func paint(in context: inout GraphicsContext, size: CGFloat, motion s: FigureMotion) {
@@ -127,7 +128,7 @@ enum FigurePainter {
                     var piece = Path()
                     piece.move(to: before)
                     piece.addLine(to: point)
-                    layer.stroke(piece, with: .color(black), style: StrokeStyle(lineWidth: thick * hand * taper, lineCap: .round))
+                    layer.stroke(piece, with: .color(Look.ink), style: StrokeStyle(lineWidth: thick * hand * taper, lineCap: .round))
                 }
                 before = point
             }

@@ -63,9 +63,9 @@ struct MessageRow: View {
                 .font(.system(size: 14.5))
                 .padding(.horizontal, 8)
                 .frame(height: 27)
-                .background(.white, in: .capsule)
+                .background(Look.card, in: .capsule)
                 .overlay { Capsule().strokeBorder(Look.ink.opacity(0.06), lineWidth: 1) }
-                .shadow(color: Look.ink.opacity(0.09), radius: 4, y: 2)
+                .shadow(color: Look.shade.opacity(0.09), radius: 4, y: 2)
                 .padding(.horizontal, 10)
                 .padding(.top, -7)
                 .transition(.scale)
@@ -323,7 +323,7 @@ struct CardHead: View {
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(Look.accentText)
                 .frame(width: 38, height: 38)
-                .background(Color(red: 0.973, green: 0.902, blue: 0.871), in: .rect(cornerRadius: 11))
+                .background(Look.tint, in: .rect(cornerRadius: 11))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
@@ -554,7 +554,7 @@ private struct DraftCard: View {
                 TextField("Text", text: $text, axis: .vertical)
                     .focused($focused)
                     .padding(9)
-                    .background(.white, in: .rect(cornerRadius: 8))
+                    .background(Look.page, in: .rect(cornerRadius: 8))
                     .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Look.accent, lineWidth: 2) }
             } else {
                 Text(message.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -775,9 +775,9 @@ struct HoldMenu: View {
                 item("Egen tråd", "bubble.left") { Task { await store.branch(held.message) } }
             }
             .frame(width: 232)
-            .background(.white)
+            .background(Look.card)
             .clipShape(.rect(cornerRadius: 19))
-            .shadow(color: Look.ink.opacity(0.1), radius: 16, y: 8)
+            .shadow(color: Look.shade.opacity(0.1), radius: 16, y: 8)
         }
     }
 
@@ -799,8 +799,8 @@ struct HoldMenu: View {
             }
         }
         .padding(4)
-        .background(.white, in: .capsule)
-        .shadow(color: Look.ink.opacity(0.1), radius: 16, y: 8)
+        .background(Look.card, in: .capsule)
+        .shadow(color: Look.shade.opacity(0.1), radius: 16, y: 8)
     }
 
     private func item(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {

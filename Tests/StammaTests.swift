@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Stamma
 
@@ -213,5 +214,32 @@ final class RevealTests: XCTestCase {
 
     func testOldMessagesAreShownAtOnce() {
         XCTAssertEqual(Reveal(streaming: false).shown, Int.max)
+    }
+}
+
+final class StyleTests: XCTestCase {
+    /// Text ska gå att läsa i båda lägena: minst 4,5 gånger ljusare eller mörkare än ytan.
+    func testTextIsReadableInBothStyles() {
+        let texts: [(String, Color)] = [("ink", Look.ink), ("muted", Look.muted), ("accentText", Look.accentText), ("red", Look.red), ("green", Look.green), ("blue", Look.blue), ("amber", Look.amber)]
+        let grounds: [(String, Color)] = [("page", Look.page), ("card", Look.card), ("bubble", Look.bubble), ("menu", Look.menu)]
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            for text in texts { for ground in grounds {
+                XCTAssertGreaterThan(contrast(text.1, ground.1, style), 4.5, "\(text.0) på \(ground.0), läge \(style.rawValue)")
+            } }
+            XCTAssertGreaterThan(contrast(Look.ink, Look.mine, style), 4.5)
+            XCTAssertGreaterThan(contrast(Look.onInk, Look.ink, style), 4.5)
+        }
+    }
+
+    private func contrast(_ a: Color, _ b: Color, _ style: UIUserInterfaceStyle) -> Double {
+        let x = light(a, style), y = light(b, style)
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
+    private func light(_ color: Color, _ style: UIUserInterfaceStyle) -> Double {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(color).resolvedColor(with: UITraitCollection(userInterfaceStyle: style)).getRed(&r, green: &g, blue: &b, alpha: &a)
+        func linear(_ c: CGFloat) -> Double { c <= 0.03928 ? Double(c) / 12.92 : pow((Double(c) + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
     }
 }

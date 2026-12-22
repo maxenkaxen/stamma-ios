@@ -570,7 +570,7 @@ struct TalkView: View {
                 Text(note).font(Look.sans(15.5, relativeTo: .subheadline)).foregroundStyle(Look.muted).multilineTextAlignment(.center).padding(.bottom, 16)
             }
             Button { close() } label: {
-                Image(systemName: "xmark").font(.system(size: 22, weight: .medium)).foregroundStyle(.white)
+                Image(systemName: "xmark").font(.system(size: 22, weight: .medium)).foregroundStyle(Look.onInk)
                     .frame(width: 66, height: 66).background(Look.ink, in: .circle)
             }
             .buttonStyle(Press())

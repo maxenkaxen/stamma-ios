@@ -275,7 +275,7 @@ struct MachineView: View {
             .overlay { RoundedRectangle(cornerRadius: 26).strokeBorder(edge, lineWidth: mine ? 3 : 1) }
             .contentShape(.rect)
             .gesture(scroll(size).exclusively(before: tap(size)), isEnabled: mine && screen.image != nil)
-            .shadow(color: Look.ink.opacity(0.1), radius: 18, y: 8)
+            .shadow(color: Look.shade.opacity(0.1), radius: 18, y: 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Webbsidan" + (machine.map { ", " + $0.title } ?? ""))
@@ -362,7 +362,7 @@ struct MachineView: View {
             }
             .accessibilityLabel("Sudda på sidan")
             Button { type(enter: false) } label: {
-                Image(systemName: "arrow.up").font(.system(size: 18, weight: .semibold)).foregroundStyle(.white)
+                Image(systemName: "arrow.up").font(.system(size: 18, weight: .semibold)).foregroundStyle(Look.onInk)
                     .frame(width: 44, height: 44).background(Look.ink, in: .circle)
             }
             .accessibilityLabel("Skriv in på sidan")

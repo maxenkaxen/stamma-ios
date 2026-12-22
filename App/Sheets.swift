@@ -79,7 +79,7 @@ private struct ThreadLine: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 11)
-            .background(here ? Color.white.opacity(0.8) : Color.clear, in: .rect(cornerRadius: 19))
+            .background(here ? Look.selected : Color.clear, in: .rect(cornerRadius: 19))
             .contentShape(.rect)
         }
         .buttonStyle(Press(scale: 0.98))
@@ -242,7 +242,7 @@ private struct DocSheet: View {
             Button { send() } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Look.onInk)
                     .frame(width: 44, height: 44)
                     .background(Look.ink.opacity(clean.isEmpty || sending ? 0.3 : 1), in: .circle)
             }
@@ -286,35 +286,38 @@ private struct ThreadSheet: View {
         VStack(spacing: 0) {
             SheetHead(title: thread?.main == true ? "Allt" : "Tråden") { dismiss() }
             List {
-                if let thread, !thread.main {
-                    Section("Namn") {
-                        TextField("Namn", text: $name)
-                            .submitLabel(.done)
-                            .onSubmit { store.rename(name) }
-                    }
-                }
-                Section("Skapat här") {
-                    if docs.isEmpty { Text("Inget än").foregroundStyle(Look.muted) }
-                    ForEach(docs) { doc in
-                        Button { store.sheet = .doc(doc.id) } label: {
-                            Label(doc.title, systemImage: doc.symbol).foregroundStyle(Look.ink)
+                Group {
+                    if let thread, !thread.main {
+                        Section("Namn") {
+                            TextField("Namn", text: $name)
+                                .submitLabel(.done)
+                                .onSubmit { store.rename(name) }
                         }
                     }
-                }
-                if let thread, !thread.main {
-                    Section {
-                        Button(sure ? "Tryck igen för att ta bort" : "Ta bort tråden", role: .destructive) {
-                            guard sure else {
-                                Haptics.warning()
-                                sure = true
-                                return
+                    Section("Skapat här") {
+                        if docs.isEmpty { Text("Inget än").foregroundStyle(Look.muted) }
+                        ForEach(docs) { doc in
+                            Button { store.sheet = .doc(doc.id) } label: {
+                                Label(doc.title, systemImage: doc.symbol).foregroundStyle(Look.ink)
                             }
-                            Task { await store.removeThread(thread.id) }
                         }
-                    } footer: {
-                        Text("Chatten och det som skapats här försvinner för alltid.")
+                    }
+                    if let thread, !thread.main {
+                        Section {
+                            Button(sure ? "Tryck igen för att ta bort" : "Ta bort tråden", role: .destructive) {
+                                guard sure else {
+                                    Haptics.warning()
+                                    sure = true
+                                    return
+                                }
+                                Task { await store.removeThread(thread.id) }
+                            }
+                        } footer: {
+                            Text("Chatten och det som skapats här försvinner för alltid.")
+                        }
                     }
                 }
+                .listRowBackground(Look.card)
             }
             .scrollContentBackground(.hidden)
         }
@@ -336,22 +339,27 @@ private struct SettingsSheet: View {
     let store: Store
     @State private var name = ""
     @State private var unpairing = false
+    @AppStorage(Style.key) private var style = Style.light
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             List {
-                about
-                memories
-                Section {
-                    NavigationLink { WatchPage() } label: { Label("Klockan", systemImage: "applewatch") }
+                Group {
+                    about
+                    appearance
+                    memories
+                    Section {
+                        NavigationLink { WatchPage() } label: { Label("Klockan", systemImage: "applewatch") }
+                    }
+                    quota
+                    Section {
+                        Button(store.isDemo ? "Avsluta provet" : "Koppla från servern", role: .destructive) { unpairing = true }
+                    } footer: {
+                        Text(store.isDemo ? "Allt du ser här är påhittat." : "Trådarna ligger kvar på servern.")
+                    }
                 }
-                quota
-                Section {
-                    Button(store.isDemo ? "Avsluta provet" : "Koppla från servern", role: .destructive) { unpairing = true }
-                } footer: {
-                    Text(store.isDemo ? "Allt du ser här är påhittat." : "Trådarna ligger kvar på servern.")
-                }
+                .listRowBackground(Look.card)
             }
             .scrollContentBackground(.hidden)
             .background(Look.page)
@@ -370,6 +378,18 @@ private struct SettingsSheet: View {
                 store.unpair()
             }
         } message: { Text("Du behöver en ny kod för att koppla telefonen igen.") }
+    }
+
+    private var appearance: some View {
+        Section("Utseende") {
+            Picker("Utseende", selection: $style) {
+                ForEach(Style.allCases, id: \.self) { Text($0.name).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.vertical, 4)
+            .accessibilityIdentifier("utseende")
+        }
     }
 
     private func saveName() {
@@ -510,7 +530,7 @@ struct PairView: View {
             .tint(Look.accent)
             .padding(.horizontal, 18)
             .frame(minHeight: 52)
-            .background(.white, in: .capsule)
+            .background(Look.card, in: .capsule)
             .overlay { Capsule().strokeBorder(Look.line, lineWidth: 1) }
     }
 
