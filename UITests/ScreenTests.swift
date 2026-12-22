@@ -142,6 +142,12 @@ import XCTest
         if !came { print("FELSÖK menyn", app.debugDescription.prefix(7000)) }
         XCTAssert(came)
         row.tap()
-        XCTAssert(app.buttons["Tillbaka till Allt"].firstMatch.waitForExistence(timeout: 5))
+        let back = app.buttons["Tillbaka till Allt"].firstMatch
+        XCTAssert(back.waitForExistence(timeout: 5))
+        // Och tillbaka med ett svep, över dokumentkortet, utan att det öppnas.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.7))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.7)))
+        XCTAssert(back.waitForNonExistence(timeout: 5))
+        XCTAssert(app.descendants(matching: .any)["figur"].firstMatch.waitForExistence(timeout: 5))
     }
 }
