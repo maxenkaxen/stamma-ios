@@ -15,7 +15,7 @@ function Get-Installation {
   $kod | python - $db | ConvertFrom-Json
 }
 
-# 1. Appen: grenen "app" skrivs bara av ett grönt bygge och har alltid en enda fil.
+# 1. Appen: grenen "app" skrivs när appen har kompilerat och har alltid en enda fil. Testerna går samtidigt, se grenen bygglogg.
 $env:GIT_TERMINAL_PROMPT = '0'
 git -C $repo fetch -q origin '+refs/heads/app:refs/remotes/origin/app'
 if ($LASTEXITCODE) { Stop-Med 'kunde inte hämta appen från GitHub' }

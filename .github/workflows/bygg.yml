@@ -1,56 +1,76 @@
 name: Bygg
-# Repot är publikt, så GitHubs Mac-byggen är gratis. Varje push till main bygger och testar.
+# Appen och testerna byggs samtidigt, var för sig, på både Apple- och Intel-Mac. Den som blir klar först
+# lägger upp resultatet, och den andra slutar. Då spelar det ingen roll vilken sort GitHub har ledig.
+# Bilder tas bara när commiten innehåller [bilder] eller när bygget startas för hand.
 on:
   push:
     branches: [main]
+    paths-ignore: ['klocka/**', 'verktyg/**', 'referens/**', '*.md']
   workflow_dispatch:
 permissions:
   contents: write
 concurrency:
   group: bygg
   cancel-in-progress: true
+env:
+  GH_TOKEN: ${{ github.token }}
+  SNABBT: CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf ONLY_ACTIVE_ARCH=YES
 jobs:
-  bygg:
-    runs-on: macos-15-intel
-    timeout-minutes: 50
-    env:
-      GH_TOKEN: ${{ github.token }}
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-26, macos-15-intel]
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Välj Xcode 26
-        run: |
-          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
-          if [ -z "$X" ]; then ls -d /Applications/Xcode*; exit 1; fi
-          sudo xcode-select -s "$X"
-          xcodebuild -version
-      - run: brew install xcodegen && xcodegen generate
+      - id: forst
+        run: bash .github/bygg.sh forst app
+      - if: steps.forst.outputs.kor == 'ja'
+        run: bash .github/bygg.sh forbered
       - name: Bygg för telefonen, utan signatur (Sideloadly signerar)
+        if: steps.forst.outputs.kor == 'ja'
         run: |
           set -o pipefail
-          xcodebuild build -project Stamma.xcodeproj -scheme Stamma -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CURRENT_PROJECT_VERSION=${{ github.run_number }} CODE_SIGNING_ALLOWED=NO | tee bygg.log | tail -40
-          mkdir Payload
+          xcodebuild build -project Stamma.xcodeproj -scheme Stamma -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CURRENT_PROJECT_VERSION=${{ github.run_number }} $SNABBT | tee bygg.log | tail -40
+          mkdir -p Payload ut
           cp -R build/Build/Products/Release-iphoneos/Stamma.app Payload/
-          zip -qry Stamma.ipa Payload
-      - name: Starta simulatorn
+          zip -qry ut/Stamma.ipa Payload
+          bash .github/bygg.sh lagg app
+      - name: Spara felet på grenen appfel
+        if: failure()
         run: |
+          rm -rf ut; mkdir ut
+          bash .github/bygg.sh logg bygg
+          bash .github/bygg.sh lagg appfel
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-26, macos-15-intel]
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 50
+    env:
+      BILDER: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[bilder]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: forst
+        run: bash .github/bygg.sh forst bygglogg
+      - if: steps.forst.outputs.kor == 'ja'
+        run: bash .github/bygg.sh forbered
+      - name: Enhetstester
+        if: steps.forst.outputs.kor == 'ja'
+        run: |
+          set -o pipefail
           ID=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains(".iOS-26-")) | .value[] | select(.name | startswith("iPhone"))] | ((map(select(.name == "iPhone 17 Pro")) | last) // last) | .udid')
           echo "ID=$ID" >> "$GITHUB_ENV"
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
-          xcrun simctl bootstatus "$ID" -b
-      - name: Enhetstester
-        run: |
-          set -o pipefail
-          xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" -only-testing:StammaTests -derivedDataPath build CODE_SIGNING_ALLOWED=NO | tee test.log | tail -60
-      - name: Lägg appen på grenen app, där verktyg/installera.ps1 hämtar den
-        run: |
-          mkdir appen
-          cp Stamma.ipa appen/
-          cd appen
-          git init -q -b app
-          git add -f Stamma.ipa
-          git -c user.name=bygge -c user.email=bygge@localhost commit -qm "v${{ github.run_number }} $GITHUB_SHA"
-          git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" app
+          xcrun simctl boot "$ID" &
+          xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" -only-testing:StammaTests -parallel-testing-enabled NO -derivedDataPath build $SNABBT | tee test.log | tail -60
       - name: Bilder av varje vy med påhittat innehåll
+        if: steps.forst.outputs.kor == 'ja' && env.BILDER == 'true'
         run: |
           mkdir -p vyer
           xcrun simctl install "$ID" build/Build/Products/Debug-iphonesimulator/Stamma.app
@@ -59,35 +79,25 @@ jobs:
           for vy in allt meny rom bord cykel tal plan dator prata installningar; do
             xcrun simctl terminate "$ID" se.stamma.app 2>/dev/null || true
             xcrun simctl launch "$ID" se.stamma.app -demo -vy $vy
-            sleep 11
+            sleep 9
             xcrun simctl io "$ID" screenshot "vyer/$(printf %02d $N)-$vy.png" || true
             N=$((N+1))
           done
           xcrun simctl terminate "$ID" se.stamma.app || true
       - name: Skriva, skicka och byta tråd
+        if: steps.forst.outputs.kor == 'ja' && env.BILDER == 'true'
         run: |
           set -o pipefail
-          xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" -only-testing:StammaUITests -parallel-testing-enabled NO -derivedDataPath build -resultBundlePath build/Bilder.xcresult CODE_SIGNING_ALLOWED=NO | tee bild.log | tail -60
-      - name: Spara logg och bilder på grenen bygglogg
-        if: always()
+          xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" -only-testing:StammaUITests -parallel-testing-enabled NO -derivedDataPath build -resultBundlePath build/Bilder.xcresult $SNABBT | tee bild.log | tail -60
+      - name: Spara resultatet på grenen bygglogg
+        if: always() && !cancelled() && steps.forst.outputs.kor == 'ja'
         run: |
-          mkdir logg
-          echo "${{ job.status }} ${{ github.run_number }} $GITHUB_SHA" > logg/status.txt
-          for f in bygg test bild; do
-            if [ -f $f.log ]; then
-              grep -E "error:|warning:|failed|passed|\*\* " $f.log | sort -u | head -120 > logg/$f.txt || true
-              tail -60 $f.log >> logg/$f.txt
-            fi
-          done
-          if xcrun xcresulttool export attachments --path build/Bilder.xcresult --output-path build/bilder; then
+          mkdir -p ut
+          echo "${{ job.status }} ${{ github.run_number }} $GITHUB_SHA ${{ matrix.mac }}" > ut/status.txt
+          bash .github/bygg.sh logg test bild
+          if [ -d build/Bilder.xcresult ] && xcrun xcresulttool export attachments --path build/Bilder.xcresult --output-path build/bilder; then
             jq -r '.[] | .attachments[] | (.suggestedHumanReadableName // "" | match("^[0-9]{2}-[a-z]+").string) as $name | [.exportedFileName, $name] | @tsv' build/bilder/manifest.json |
-            while read -r file name; do
-              cp "build/bilder/$file" "logg/$name.png"
-            done
+            while read -r file name; do cp "build/bilder/$file" "ut/$name.png"; done
           fi
-          cp vyer/*.png logg/ 2>/dev/null || true
-          cd logg
-          git init -q -b bygglogg
-          git add -A
-          git -c user.name=bygge -c user.email=bygge@localhost commit -qm "Bygge ${{ github.run_number }}"
-          git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" bygglogg
+          cp vyer/*.png ut/ 2>/dev/null || true
+          bash .github/bygg.sh lagg bygglogg
