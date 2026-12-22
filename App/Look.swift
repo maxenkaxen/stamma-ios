@@ -61,6 +61,8 @@ enum Look {
     static let page = pair(0xF9F9F7, 0x141413)
     static let menu = pair(0xEFEEEA, 0x1C1C1A)
     static let bubble = pair(0xEDEDEB, 0x2A2A28)
+    /// Bubblornas hörn. En ensam rad blir helt rund.
+    static let round: CGFloat = 24
     static let mine = pair(0xEFCBBC, 0x6B3A29)
     static let panel = pair(0xF3F3F1, 0x1F1F1D)
     static let card = pair(0xFFFFFF, 0x232321)

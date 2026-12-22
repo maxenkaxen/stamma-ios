@@ -204,8 +204,7 @@ private struct ChatList: View {
         let list = store.list ?? []
         ForEach(Array(list.enumerated()), id: \.element.row) { index, message in
             let before = index > 0 ? list[index - 1] : nil
-            let next = index + 1 < list.count ? list[index + 1] : nil
-            MessageRow(store: store, message: message, before: before, tail: message.mine && next?.mine != true, held: $held)
+            MessageRow(store: store, message: message, before: before, held: $held)
         }
     }
 
@@ -263,7 +262,7 @@ struct WaitDots: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 15)
-        .background(Look.bubble, in: .rect(cornerRadius: 19))
+        .background(Look.bubble, in: .rect(cornerRadius: Look.round))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Duet skriver")
     }

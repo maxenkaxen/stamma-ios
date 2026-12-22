@@ -6,7 +6,6 @@ struct MessageRow: View {
     let store: Store
     let message: Message
     let before: Message?
-    let tail: Bool
     @Binding var held: HeldBubble?
 
     private var gap: Bool { before.map { message.at - $0.at > 25 * 60_000 } ?? true }
@@ -36,7 +35,7 @@ struct MessageRow: View {
             .frame(maxWidth: .infinity, alignment: message.mine ? .trailing : .leading)
             .padding(.top, top)
             .background {
-                RoundedRectangle(cornerRadius: 20).fill(Look.accent.opacity(store.spot == message.row ? 0.16 : 0)).padding(-6)
+                RoundedRectangle(cornerRadius: 28).fill(Look.accent.opacity(store.spot == message.row ? 0.16 : 0)).padding(-6)
             }
             .animation(.easeInOut(duration: 0.4), value: store.spot)
             .modifier(Entrance(fresh: store.fresh.contains(message.row), mine: message.mine))
@@ -86,7 +85,7 @@ struct MessageRow: View {
 
     @ViewBuilder private var content: some View {
         switch message.sort {
-        case .text: TextRow(message: message, tail: tail, held: $held)
+        case .text: TextRow(message: message, held: $held)
         case .suggest: SuggestCard(store: store, message: message)
         case .choice: ChoiceRow(store: store, message: message)
         case .draft: DraftCard(store: store, message: message)
@@ -123,25 +122,6 @@ private struct Entrance: ViewModifier {
 
 // MARK: Bubblor
 
-/// Bubblans form, med en liten svans på min sista.
-struct BubbleShape: Shape {
-    let tail: Bool
-
-    func path(in rect: CGRect) -> Path {
-        let radii = RectangleCornerRadii(topLeading: 19, bottomLeading: 19, bottomTrailing: tail ? 0 : 19, topTrailing: 19)
-        var path = Path(roundedRect: rect, cornerRadii: radii)
-        guard tail else { return path }
-        let x = rect.maxX - 0.5
-        let y = rect.maxY - 13
-        path.move(to: CGPoint(x: x, y: y))
-        path.addCurve(to: CGPoint(x: x + 7.5, y: y + 12.2), control1: CGPoint(x: x + 0.4, y: y + 6.5), control2: CGPoint(x: x + 3, y: y + 10.8))
-        path.addCurve(to: CGPoint(x: x + 7.3, y: y + 13), control1: CGPoint(x: x + 7.9, y: y + 12.4), control2: CGPoint(x: x + 7.8, y: y + 13))
-        path.addLine(to: CGPoint(x: x, y: y + 13))
-        path.closeSubpath()
-        return path
-    }
-}
-
 enum BubbleText {
     /// Fet, länkar och enkla listor. Listorna får punkter och ett litet avstånd.
     static func make(_ text: String) -> AttributedString {
@@ -172,7 +152,6 @@ enum BubbleText {
 struct Bubble: View {
     let text: AttributedString
     let mine: Bool
-    var tail = false
 
     var body: some View {
         Text(text)
@@ -181,23 +160,21 @@ struct Bubble: View {
             .foregroundStyle(Look.ink)
             .tint(Look.blue)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(mine ? Look.mine : Look.bubble, in: BubbleShape(tail: tail))
+            .background(mine ? Look.mine : Look.bubble, in: .rect(cornerRadius: Look.round))
     }
 }
 
 private struct TextRow: View {
     let message: Message
-    let tail: Bool
     @Binding var held: HeldBubble?
     @State private var reveal: Reveal
     @State private var pressed = false
     @State private var frame = FrameBox()
 
-    init(message: Message, tail: Bool, held: Binding<HeldBubble?>) {
+    init(message: Message, held: Binding<HeldBubble?>) {
         self.message = message
-        self.tail = tail
         _held = held
         _reveal = State(initialValue: Reveal(streaming: message.streaming))
     }
@@ -214,7 +191,7 @@ private struct TextRow: View {
 
     private var bubble: some View {
         let text = reveal.shown == Int.max ? message.text : BubbleText.cut(message.text, reveal.shown)
-        return Bubble(text: BubbleText.make(text), mine: message.mine, tail: tail)
+        return Bubble(text: BubbleText.make(text), mine: message.mine)
             .scaleEffect(pressed ? 0.97 : 1)
             .animation(Look.spring, value: pressed)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame.value = $0 }
@@ -270,7 +247,7 @@ private struct SentPictures: View {
                 RemotePicture(path: path)
                     .aspectRatio(1, contentMode: .fit)
                     .frame(maxWidth: paths.count == 1 ? 200 : 118)
-                    .clipShape(.rect(cornerRadius: 18))
+                    .clipShape(.rect(cornerRadius: Look.round))
             }
         }
         .accessibilityElement(children: .ignore)
@@ -562,8 +539,8 @@ private struct ErrorRow: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(14)
-        .background(Look.bubble, in: .rect(cornerRadius: 19))
+        .padding(16)
+        .background(Look.bubble, in: .rect(cornerRadius: Look.round))
         .frame(maxWidth: 312, alignment: .leading)
     }
 }
@@ -814,7 +791,7 @@ struct HoldMenu: View {
                     .accessibilityLabel("Stäng")
                     .accessibilityAddTraits(.isButton)
                 VStack(alignment: mine ? .trailing : .leading, spacing: 8) {
-                    Bubble(text: BubbleText.make(held.message.text), mine: mine, tail: mine)
+                    Bubble(text: BubbleText.make(held.message.text), mine: mine)
                         .frame(maxWidth: held.frame.width, maxHeight: bubble, alignment: .top)
                         .clipped()
                     menu
