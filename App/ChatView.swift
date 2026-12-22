@@ -5,6 +5,8 @@ import SwiftUI
 struct RootView: View {
     @Bindable var store: Store
     @GestureState(resetTransaction: Transaction(animation: Look.glide)) private var pull: CGFloat = 0
+    /// Sidan följer med fingret, så knappen under det skulle annars räkna svepet som ett tryck.
+    @GestureState private var pulling = false
     @State private var held: HeldBubble?
 
     var body: some View {
@@ -20,6 +22,7 @@ struct RootView: View {
                     .allowsHitTesting(store.menuOpen)
                     .accessibilityHidden(!store.menuOpen)
                 ChatPage(store: store, held: $held)
+                    .disabled(pulling)
                     .modifier(PushedPage(offset: offset, open: store.menuOpen, edges: area.safeAreaInsets) { close() })
             }
             .simultaneousGesture(drag)
@@ -56,6 +59,10 @@ struct RootView: View {
                 guard store.menuOpen || value.startLocation.x < 34 else { return }
                 guard distance != 0 || abs(value.translation.width) > abs(value.translation.height) else { return }
                 if store.here?.main == true || store.menuOpen { distance = value.translation.width }
+            }
+            .updating($pulling) { value, on, _ in
+                guard store.menuOpen || value.startLocation.x < 34 else { return }
+                if abs(value.translation.width) > abs(value.translation.height) { on = true }
             }
             .onEnded { value in
                 guard abs(value.translation.width) > abs(value.translation.height) else { return }
