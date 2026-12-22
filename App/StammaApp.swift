@@ -67,6 +67,7 @@ struct StammaApp: App {
             case "meny", "sok": store.menuOpen = true
             case "rutiner": store.sheet = .routines
             case "prata": store.talking = true
+            case "on": LockScreen.shared.demo()
             case "installningar": store.sheet = .settings
             case "dator":
                 store.go("bord")

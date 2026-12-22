@@ -35,6 +35,30 @@ import XCTest
         shot("22-klar")
     }
 
+    /// Dynamic Island när Duet jobbar: liten, utfälld och på låsskärmen.
+    func testIsland() {
+        app.launchArguments = ["-demo", "-vy", "on"]
+        app.launch()
+        XCTAssert(app.descendants(matching: .any)["skriv"].firstMatch.waitForExistence(timeout: 30))
+        sleep(2)
+        XCUIDevice.shared.press(.home)
+        sleep(3)
+        shot("30-on")
+        let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.03)).press(forDuration: 1.2)
+        for name in ["31-utfalld", "32-utfalld", "33-utfalld"] {
+            usleep(400_000)
+            shot(name)
+        }
+        XCUIDevice.shared.press(.home)
+        sleep(1)
+        XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
+        sleep(2)
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        shot("34-last")
+    }
+
     func testTapAboveHidesKeyboard() {
         open()
         app.descendants(matching: .any).matching(identifier: "skriv").firstMatch.tap()

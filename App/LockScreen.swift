@@ -219,7 +219,6 @@ enum LocalAlerts {
 @MainActor
 final class LockScreen {
     static let shared = LockScreen()
-    private var ticker: Task<Void, Never>?
     private func activity(_ thread: String) -> Activity<StammaActivity>? {
         Activity<StammaActivity>.activities.first {
             $0.attributes.thread == thread && ($0.activityState == .active || $0.activityState == .stale)
@@ -247,15 +246,11 @@ final class LockScreen {
             if !AnswerWaiter.shared.waiting.contains(thread.id), let server = Keychain.load() {
                 AnswerWaiter.shared.wait(for: thread, on: server)
             }
-            if let live {
-                tick()
-                return update(live, thread)
-            }
+            if let live { return update(live, thread) }
             guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
             let attributes = StammaActivity(thread: thread.id, title: thread.main ? "Duet" : thread.title, since: Date())
             let state = StammaActivity.ContentState(doing: thread.status ?? "Tänker")
             _ = try? Activity.request(attributes: attributes, content: ActivityContent(state: state, staleDate: nil))
-            tick()
         } else if UIApplication.shared.applicationState == .active {
             remove(thread.id)
         }
@@ -269,24 +264,11 @@ final class LockScreen {
         Task { await live.update(content) }
     }
 
-    /// Rör linjen en gång i sekunden så länge appen får köra. iOS fryser den strax efter att man lämnat appen.
-    private func tick() {
-        guard ticker == nil else { return }
-        ticker = Task {
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(1)) } catch { break }
-                // På låsskärmen står linjen still. Varje ändring där drar batteri.
-                if UIApplication.shared.applicationState != .active { break }
-                let working = Activity<StammaActivity>.activities.filter { $0.activityState == .active && $0.content.state.answer == nil }
-                if working.isEmpty { break }
-                for live in working {
-                    var state = live.content.state
-                    state.pose += 1
-                    await live.update(ActivityContent(state: state, staleDate: nil))
-                }
-            }
-            if !Task.isCancelled { ticker = nil }
-        }
+    /// Byggets bilder av ön och låsskärmen.
+    func demo() {
+        let attributes = StammaActivity(thread: "bord", title: "Bord på fredag", since: Date())
+        let state = StammaActivity.ContentState(doing: "Letar efter bord för fyra")
+        _ = try? Activity.request(attributes: attributes, content: ActivityContent(state: state, staleDate: nil))
     }
 
     /// Svaret kom medan appen var stängd.
@@ -341,8 +323,6 @@ final class LockScreen {
     }
 
     func clear() {
-        ticker?.cancel()
-        ticker = nil
         AnswerWaiter.shared.cancel(nil)
         LocalAlerts.clear()
         let all = Activity<StammaActivity>.activities
