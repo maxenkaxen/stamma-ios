@@ -194,3 +194,24 @@ final class StoreTests: XCTestCase {
         XCTAssertTrue(store.drafts.isEmpty)
     }
 }
+
+@MainActor
+final class RevealTests: XCTestCase {
+    /// Sista biten och "klar" kommer nästan samtidigt i korta svar. Hela texten ska ändå synas.
+    func testTheEndIsAlwaysShown() async throws {
+        for pause in [0, 5, 60] {
+            let reveal = Reveal(streaming: true)
+            for count in [4, 12, 33, 42] {
+                reveal.aim(Reveal.Goal(count: count, streaming: true))
+                if pause > 0 { try await Task.sleep(for: .milliseconds(pause)) }
+            }
+            reveal.aim(Reveal.Goal(count: 42, streaming: false))
+            for _ in 0..<200 where reveal.shown != Int.max { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertEqual(reveal.shown, Int.max, "paus \(pause)")
+        }
+    }
+
+    func testOldMessagesAreShownAtOnce() {
+        XCTAssertEqual(Reveal(streaming: false).shown, Int.max)
+    }
+}

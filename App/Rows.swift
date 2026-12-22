@@ -178,8 +178,7 @@ private struct TextRow: View {
     let message: Message
     let tail: Bool
     @Binding var held: HeldBubble?
-    /// Hur mycket av texten som syns. Texten kommer i ryck men visas i jämn takt.
-    @State private var shown: Int
+    @State private var reveal: Reveal
     @State private var pressed = false
     @State private var frame = FrameBox()
 
@@ -187,24 +186,21 @@ private struct TextRow: View {
         self.message = message
         self.tail = tail
         _held = held
-        _shown = State(initialValue: message.streaming ? 0 : Int.max)
+        _reveal = State(initialValue: Reveal(streaming: message.streaming))
     }
 
-    private struct Beat: Equatable {
-        let count: Int
-        let streaming: Bool
-    }
+    private var goal: Reveal.Goal { Reveal.Goal(count: message.text.count, streaming: message.streaming) }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             if let images = message.data.images, !images.isEmpty { SentPictures(paths: images) }
-            if !message.text.isEmpty, shown > 0 { bubble }
+            if !message.text.isEmpty, reveal.shown > 0 { bubble }
         }
-        .task(id: Beat(count: message.text.count, streaming: message.streaming)) { await flow() }
+        .onChange(of: goal, initial: true) { _, new in reveal.aim(new) }
     }
 
     private var bubble: some View {
-        let text = shown == Int.max ? message.text : BubbleText.cut(message.text, shown)
+        let text = reveal.shown == Int.max ? message.text : BubbleText.cut(message.text, reveal.shown)
         return Bubble(text: BubbleText.make(text), mine: message.mine, tail: tail)
             .scaleEffect(pressed ? 0.97 : 1)
             .animation(Look.spring, value: pressed)
@@ -216,16 +212,36 @@ private struct TextRow: View {
             .frame(maxWidth: 312, alignment: message.mine ? .trailing : .leading)
             .accessibilityAction(named: "Fler val") { held = HeldBubble(message: message, frame: frame.value) }
     }
+}
 
-    private func flow() async {
-        guard shown != Int.max else { return }
-        let count = message.text.count
-        while shown < count {
-            let left = count - shown
-            shown += min(left, max(3, Int(Double(left) * 0.13)))
-            do { try await Task.sleep(for: .milliseconds(42)) } catch { return }
+/// Hur mycket av texten som syns. Texten kommer i ryck men visas i jämn takt.
+/// Målet byts medan räkneverket går, så att slutet av ett snabbt svar aldrig kan hoppas över.
+@MainActor @Observable
+final class Reveal {
+    struct Goal: Equatable {
+        let count: Int
+        let streaming: Bool
+    }
+
+    private(set) var shown: Int
+    @ObservationIgnored private var goal = Goal(count: 0, streaming: true)
+    @ObservationIgnored private var running = false
+
+    init(streaming: Bool) { shown = streaming ? 0 : Int.max }
+
+    func aim(_ new: Goal) {
+        goal = new
+        guard shown != Int.max, !running else { return }
+        running = true
+        Task {
+            while shown < goal.count {
+                let left = goal.count - shown
+                shown += min(left, max(3, Int(Double(left) * 0.13)))
+                try? await Task.sleep(for: .milliseconds(42))
+            }
+            running = false
+            if !goal.streaming { shown = Int.max }
         }
-        if !message.streaming { shown = Int.max }
     }
 }
 

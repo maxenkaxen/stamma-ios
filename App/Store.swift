@@ -424,6 +424,8 @@ final class Store {
         let ended = old?.busy == true && !thread.busy
         let asked = old?.needs == false && thread.needs
         if ended || asked, thread.id != at, !thread.last.isEmpty { show(thread) }
+        // Skyddsnät: tråden är klar men en bubbla är det inte, så något kom bort på vägen.
+        if ended, thread.id == at, messages[at]?.contains(where: { $0.streaming }) == true { Task { await read() } }
         if !isDemo { LockScreen.shared.follow(thread) }
     }
 
