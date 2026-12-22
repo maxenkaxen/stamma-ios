@@ -2,7 +2,7 @@
 set -euo pipefail
 SNABBT="CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf ONLY_ACTIVE_ARCH=YES"
 mkdir -p ut logg vyer
-fel() { { grep -E "error:|warning:|failed|passed|\*\* " "$1" | sort -u | head -150; tail -60 "$1"; } > "$2" || true; }
+fel() { { grep -E -A40 "FELSÖK" "$1" | head -120; grep -E "error:|warning:|failed|passed|\*\* " "$1" | sort -u | head -150; tail -60 "$1"; } > "$2" || true; }
 # Tester och bilder tar det mesta av gratistiden, så de körs bara när commiten säger [bilder].
 bilder() { git log -1 --format=%B | grep -q '\[bilder\]'; }
 
