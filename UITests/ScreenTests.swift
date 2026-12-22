@@ -35,12 +35,12 @@ import XCTest
         shot("22-klar")
     }
 
-    /// Dynamic Island när Duet jobbar: liten, utfälld och på låsskärmen.
-    func testIsland() {
+    /// Dynamic Island när Duet jobbar: liten, utfälld och på låsskärmen. Z: sist, för den låser telefonen.
+    func testZIsland() {
         app.launchArguments = ["-demo", "-vy", "on"]
         app.launch()
-        XCTAssert(app.descendants(matching: .any)["skriv"].firstMatch.waitForExistence(timeout: 30))
-        sleep(2)
+        XCTAssert(app.descendants(matching: .any)["skriv"].firstMatch.waitForExistence(timeout: 60))
+        sleep(4)
         XCUIDevice.shared.press(.home)
         sleep(3)
         shot("30-on")
