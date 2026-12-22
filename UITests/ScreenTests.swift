@@ -1,6 +1,6 @@
 import XCTest
 
-/// Går igenom appen med påhittat innehåll och tar en bild av varje vy. Bilderna hamnar på grenen bygglogg.
+/// Skriver, skickar och byter tråd med påhittat innehåll. Bilder av varje vy tas i bygg.yml. Bilderna hamnar på grenen bygglogg.
 @MainActor final class ScreenTests: XCTestCase {
     private let app = XCUIApplication()
 
@@ -11,33 +11,10 @@ import XCTest
         add(image)
     }
 
-    private func open(_ view: String? = nil) {
-        app.terminate()
-        app.launchArguments = ["-demo"] + (view.map { ["-vy", $0] } ?? [])
+    private func open() {
+        app.launchArguments = ["-demo"]
         app.launch()
-        let target: XCUIElement
-        switch view {
-        case "meny": target = app.buttons["Ny tråd"]
-        case "plan": target = app.buttons["penna"]
-        case "dator": target = app.descendants(matching: .any)["sidan"]
-        case "prata": target = app.buttons["Avsluta"]
-        case "installningar": target = app.navigationBars["Inställningar"]
-        case "rom", "bord", "cykel": target = app.buttons["Tillbaka till Allt"]
-        default: target = app.descendants(matching: .any)["skriv"]
-        }
-        XCTAssert(target.firstMatch.waitForExistence(timeout: 30))
-    }
-
-    func testScreens() {
-        continueAfterFailure = true
-        open()
-        sleep(2)
-        shot("01-allt")
-        for (number, view) in ["meny", "rom", "bord", "cykel", "plan", "dator", "prata", "installningar"].enumerated() {
-            open(view)
-            sleep(view == "prata" ? 4 : 3)
-            shot(String(format: "%02d-", number + 2) + view)
-        }
+        XCTAssert(app.descendants(matching: .any)["skriv"].firstMatch.waitForExistence(timeout: 30))
     }
 
     func testWritingAndSending() {

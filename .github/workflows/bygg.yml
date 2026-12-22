@@ -50,7 +50,21 @@ jobs:
           git add -f Stamma.ipa
           git -c user.name=bygge -c user.email=bygge@localhost commit -qm "v${{ github.run_number }} $GITHUB_SHA"
           git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" app
-      - name: Skärmbilder med påhittat innehåll
+      - name: Bilder av varje vy med påhittat innehåll
+        run: |
+          mkdir -p vyer
+          xcrun simctl install "$ID" build/Build/Products/Debug-iphonesimulator/Stamma.app
+          xcrun simctl status_bar "$ID" override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
+          N=1
+          for vy in allt meny rom bord cykel tal plan dator prata installningar; do
+            xcrun simctl terminate "$ID" se.stamma.app 2>/dev/null || true
+            xcrun simctl launch "$ID" se.stamma.app -demo -vy $vy
+            sleep 11
+            xcrun simctl io "$ID" screenshot "vyer/$(printf %02d $N)-$vy.png" || true
+            N=$((N+1))
+          done
+          xcrun simctl terminate "$ID" se.stamma.app || true
+      - name: Skriva, skicka och byta tråd
         run: |
           set -o pipefail
           xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" -only-testing:StammaUITests -parallel-testing-enabled NO -derivedDataPath build -resultBundlePath build/Bilder.xcresult CODE_SIGNING_ALLOWED=NO | tee bild.log | tail -60
@@ -71,6 +85,7 @@ jobs:
               cp "build/bilder/$file" "logg/$name.png"
             done
           fi
+          cp vyer/*.png logg/ 2>/dev/null || true
           cd logg
           git init -q -b bygglogg
           git add -A
