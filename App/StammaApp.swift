@@ -33,7 +33,10 @@ struct StammaApp: App {
         }
     }
 
-    private func takeLink() { if let url = LocalAlerts.takeLink() { open(url) } }
+    private func takeLink() {
+        if let url = LocalAlerts.takeLink() { open(url) }
+        if LocalAlerts.takeTalk(), store.paired { store.talking = true }
+    }
 
     /// `stamma://trad/<id>` öppnar en tråd, `stamma://koppla?…` frågar innan den kopplar.
     private func open(_ url: URL) {

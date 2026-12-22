@@ -471,6 +471,7 @@ private struct SettingsSheet: View {
                     appearance
                     memories
                     claude
+                    logins
                     Section {
                         NavigationLink { WatchPage() } label: { Label("Klockan", systemImage: "applewatch") }
                     }
@@ -478,7 +479,7 @@ private struct SettingsSheet: View {
                     Section {
                         Button(store.isDemo ? "Avsluta provet" : "Koppla från servern", role: .destructive) { unpairing = true }
                     } footer: {
-                        Text(store.isDemo ? "Allt du ser här är påhittat." : "Trådarna ligger kvar på servern.")
+                        Text(store.isDemo ? "Allt du ser här är påhittat." : "Trådarna ligger kvar på servern." + (Signing.text.map { " Appen behöver installeras om senast " + $0 + "." } ?? ""))
                     }
                 }
                 .listRowBackground(Look.card)
@@ -540,9 +541,18 @@ private struct SettingsSheet: View {
             }
             .padding(.vertical, 4)
             if let main = store.threads[ChatThread.mainID] { ThinkPicker(store: store, thread: main, title: "I Allt och på klockan") }
+            Toggle("Se min kalender", isOn: Binding(get: { store.sharesCalendar }, set: { on in Task { await store.shareCalendar(on) } }))
             Toggle("Arbeta på natten", isOn: Binding(get: { store.settings.night?.on ?? true }, set: { on in store.change { $0.night = .init(on: on) } }))
         } footer: {
-            Text("På natten förbereder jag morgonen och städar minnet, alltid på nivån Snabb. Varje tråd kan ha en egen nivå under trådens namn.")
+            Text("På natten förbereder jag morgonen och städar minnet, alltid på nivån Snabb. Från kalendern läser jag titel, tid och plats tre veckor framåt.")
+        }
+    }
+
+    private var logins: some View {
+        Section {
+            Button("Glöm alla inloggningar", role: .destructive) { store.forgetLogins() }
+        } header: { Text("Webbläsaren") } footer: {
+            Text("Sajter du loggar in på i Duets webbläsare kommer ihåg dig till nästa gång. Inloggningarna ligger bara på din server.")
         }
     }
 
@@ -666,7 +676,7 @@ private struct RoutineSheet: View {
                 Image(systemName: routine.symbol).font(.system(size: 17)).foregroundStyle(routine.on ? Look.accentText : Look.faint).frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(routine.title).foregroundStyle(routine.on ? Look.ink : Look.faint)
-                    Text(routine.on ? routine.when : "Avstängd").font(Look.sans(14.5, relativeTo: .subheadline)).foregroundStyle(Look.muted)
+                    Text(routine.on ? routine.when + (routine.quiet == true ? ", bara vid nyheter" : "") : "Avstängd").font(Look.sans(14.5, relativeTo: .subheadline)).foregroundStyle(Look.muted)
                 }
             }
             .padding(.vertical, 3)

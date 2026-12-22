@@ -76,6 +76,12 @@ final class Demo: Backend {
         weekly.kind = "uppdrag"
         weekly.routineId = "r1"
         add("tal", .rutin, "Veckans matpriser", weekly, at: now - 1580 * minute)
+        var party = MessageData()
+        party.date = "2027-01-16"
+        party.time = "18:00"
+        party.slut = "23:00"
+        party.plats = "Festlokalen"
+        add("tal", .kalender, "Farmors kalas", party, at: now - 1579 * minute)
 
         add("cykel", .text, "Hjälp mig sälja cykeln. Jag vill ha minst 4 000", at: now - 300 * minute, mine: true)
         add("cykel", .text, "Vera bjuder 3 800 kr och kan hämta idag. Det är 200 kr under din gräns, så jag föreslår att du möter på mitten.", at: now - 38 * minute)
@@ -309,7 +315,7 @@ final class Demo: Backend {
         if threads[thread]?.title == "Ny tråd" { threads[thread]?.title = String(text.prefix(32)) }
         threads[thread]?.updatedAt = message.at
         listener?.yield(ServerEvent(type: "message", message: message))
-        answer(thread, text, doc: body["docId"] as? String)
+        answer(thread, body["uppdrag"] as? String ?? text, doc: body["docId"] as? String)
         return message
     }
 
@@ -321,7 +327,7 @@ final class Demo: Backend {
             message.state = state
             let thread = message.threadId
             switch message.sort {
-            case .suggest where state == "started": _ = try await send(thread, ["text": message.data.prompt ?? message.text])
+            case .suggest where state == "started": _ = try await send(thread, ["text": "Ja, fixa det", "uppdrag": message.data.prompt ?? message.text])
             case .choice: _ = try await send(thread, ["text": state])
             case .rutin: try await remove(routine: message.data.routineId ?? "")
             case .approve: decided(thread, yes: state == "yes")
@@ -393,6 +399,8 @@ final class Demo: Backend {
         }
         return hits.sorted { $0.at > $1.at }
     }
+    func forgetLogins() async throws {}
+    func calendar(_ events: [[String: Any]]?) async throws {}
     func claudeMemory(_ name: String?, _ data: Data?) async throws -> ClaudeMemory? {
         claude = name.map { ClaudeMemory(at: Clock.now, files: [$0]) }
         return claude

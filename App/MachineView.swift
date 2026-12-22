@@ -177,6 +177,8 @@ struct MachineView: View {
     @State private var typed = ""
     @State private var typing = false
     @State private var secret = false
+    /// Vad fältet på sidan är till för, så att telefonen kan föreslå lösenord och sms-koder.
+    @State private var fill = ""
     @State private var touches: [Touch] = []
     @State private var dragged: CGFloat = 0
     @State private var closing = false
@@ -350,9 +352,10 @@ struct MachineView: View {
         HStack(spacing: 4) {
             Group {
                 if secret {
-                    SecureField("Skriv lösenordet", text: $typed).focused($hidden)
+                    SecureField("Skriv lösenordet", text: $typed).focused($hidden).textContentType(fill == "one-time-code" ? .oneTimeCode : .password)
                 } else {
                     TextField("Skriv på sidan", text: $typed).focused($focused)
+                        .textContentType(fill == "one-time-code" ? .oneTimeCode : fill == "email" || fill == "username" ? .username : nil)
                 }
             }
             .font(Look.sans(17))
@@ -420,6 +423,7 @@ struct MachineView: View {
             do {
                 let reply = try await backend.input(thread, body)
                 guard tapped, mine else { return }
+                fill = reply.fill ?? ""
                 if reply.typing == true { startTyping(hidden: reply.secret == true) } else if typing { stopTyping() }
             } catch ServerError.refused(let code, let text) {
                 // 409: Duet har redan tagit tillbaka webbläsaren.

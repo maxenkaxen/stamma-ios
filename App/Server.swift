@@ -149,6 +149,11 @@ struct Server: Codable, Equatable {
         struct Reply: Decodable { let hits: [SearchHit] }
         return try JSONDecoder().decode(Reply.self, from: await load("POST", "/api/sok", ["q": words])).hits
     }
+    /// Nil: sluta dela.
+    func calendar(_ events: [[String: Any]]?) async throws {
+        if let events { try await load("POST", "/api/kalender", ["events": events]) } else { try await load("DELETE", "/api/kalender") }
+    }
+    func forgetLogins() async throws { try await load("DELETE", "/api/inloggningar") }
     /// Utan fil tas det hämtade minnet bort.
     func claudeMemory(_ name: String?, _ data: Data?) async throws -> ClaudeMemory? {
         struct Reply: Decodable { let claude: ClaudeMemory? }
@@ -180,6 +185,7 @@ struct Server: Codable, Equatable {
     struct InputReply: Decodable {
         var typing: Bool?
         var secret: Bool?
+        var fill: String?
     }
 
     @discardableResult

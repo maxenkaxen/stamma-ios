@@ -45,11 +45,16 @@ struct MessageData: Codable, Equatable {
     /// Namnet på rutinen som skickade meddelandet.
     var rutin: String?
     var routineId: String?
+    var date: String?
+    var time: String?
+    var slut: String?
+    var plats: String?
+    var notis: String?
     var when: String?
 }
 
 struct Message: Codable, Identifiable, Equatable {
-    enum Kind: String { case text, suggest, draft, choice, doc, thread, error, dator, approve, rutin }
+    enum Kind: String { case text, suggest, draft, choice, doc, thread, error, dator, approve, rutin, kalender }
     let id: String
     let threadId: String
     let role: String
@@ -133,6 +138,8 @@ struct Routine: Codable, Identifiable, Equatable {
     var date: String?
     var on: Bool
     var threadId: String
+    /// En bevakning som bara hör av sig när något har hänt.
+    var quiet: Bool?
 
     static let short = ["mån", "tis", "ons", "tors", "fre", "lör", "sön"]
     private static let long = ["Måndagar", "Tisdagar", "Onsdagar", "Torsdagar", "Fredagar", "Lördagar", "Söndagar"]

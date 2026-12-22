@@ -295,3 +295,28 @@ final class CurlTests: XCTestCase {
         }
     }
 }
+
+final class CalendarTests: XCTestCase {
+    func testSuggestion() throws {
+        var data = MessageData()
+        data.date = "2026-12-29"
+        data.time = "14:00"
+        let hour = try XCTUnwrap(CalendarLink.span(data))
+        XCTAssertEqual(hour.start.timeIntervalSince1970, 1_798_549_200)
+        XCTAssertEqual(hour.end.timeIntervalSince(hour.start), 3600)
+        XCTAssertEqual(CalendarLink.when(data), "Tisdag 29 december, kl. 14:00")
+        data.slut = "14:45"
+        XCTAssertEqual(CalendarLink.span(data)?.end.timeIntervalSince(hour.start), 45 * 60)
+        data.time = nil
+        XCTAssertEqual(CalendarLink.span(data)?.allDay, true)
+        data.date = "snart"
+        XCTAssertNil(CalendarLink.span(data))
+    }
+
+    func testSigningDate() throws {
+        let plist = "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>ExpirationDate</key><date>2026-12-29T14:00:00Z</date></dict></plist>"
+        let data = Data([0x30, 0x82, 0xFF]) + Data(plist.utf8) + Data([0, 1, 2])
+        XCTAssertEqual(Signing.date(in: data)?.timeIntervalSince1970, 1_798_552_800)
+        XCTAssertNil(Signing.date(in: Data([1, 2])))
+    }
+}

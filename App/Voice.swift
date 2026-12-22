@@ -511,7 +511,10 @@ final class Talk {
 
     /// Godkännanden och utkast avgörs med en knapp, inte med rösten.
     private var waitsForTap: Bool {
-        store.messages[thread]?.contains { ($0.sort == .approve || $0.sort == .draft) && $0.state == nil } == true
+        let all = store.messages[thread] ?? []
+        // Ett utkast som man har pratat förbi får inte avbryta samtalet.
+        let latest = all.suffix(from: all.lastIndex { $0.mine } ?? 0)
+        return all.contains { $0.sort == .approve && $0.state == nil } || latest.contains { $0.sort == .draft && $0.state == nil }
     }
 
     private func pretend() async {

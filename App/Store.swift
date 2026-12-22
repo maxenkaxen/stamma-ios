@@ -20,6 +20,8 @@ protocol Backend {
     func remove(routine id: String) async throws
     func search(_ words: String) async throws -> [SearchHit]
     func claudeMemory(_ name: String?, _ data: Data?) async throws -> ClaudeMemory?
+    func forgetLogins() async throws
+    func calendar(_ events: [[String: Any]]?) async throws
     func file(_ path: String) async throws -> Data
     func machine(_ thread: String, _ action: String) async throws -> Machine
     func input(_ thread: String, _ body: [String: Any]) async throws -> Server.InputReply
@@ -84,6 +86,7 @@ final class Store {
     private(set) var settings = Settings()
     private(set) var usage: Usage?
     private(set) var claude: ClaudeMemory?
+    private(set) var sharesCalendar = CalendarLink.shared.on
     private(set) var routines: [Routine] = []
     /// Raden man letade upp med sök. Listan rullar dit och lyser upp den en stund.
     private(set) var spot: String?
@@ -168,6 +171,9 @@ final class Store {
             Keychain.save(nil)
             WatchLink.shared.unpair()
             LockScreen.shared.clear()
+            CalendarLink.shared.stop()
+            LocalAlerts.brief(Settings.Brief())
+            sharesCalendar = false
         }
         forgetAll()
         isDemo = false
@@ -313,7 +319,12 @@ final class Store {
         usage = state.usage
         claude = state.claude
         put(state.rutiner ?? [], again: true)
-        if !isDemo { LockScreen.shared.sync(threads) }
+        if !isDemo {
+            LockScreen.shared.sync(threads)
+            LocalAlerts.signing()
+            LocalAlerts.brief(settings.brief)
+            CalendarLink.shared.sync(backend)
+        }
         if threads[at] == nil { at = ChatThread.mainID }
         let sending = Set(pending.values.map(\.threadId))
         messages = messages.filter { $0.key == at || sending.contains($0.key) }
@@ -687,6 +698,7 @@ final class Store {
         edit(&settings)
         var body: [String: Any] = [:]
         if settings.name != old.name { body["name"] = settings.name }
+        if !isDemo, settings.brief != old.brief { LocalAlerts.brief(settings.brief) }
         if settings.night != old.night { body["night"] = ["on": settings.night?.on ?? true] }
         if settings.effort != old.effort { body["effort"] = settings.effort }
         if settings.brief != old.brief { body["brief"] = ["on": settings.brief.on, "time": settings.brief.time] }
@@ -790,6 +802,33 @@ final class Store {
         guard let found = await attempt({ try await backend.claudeMemory(url.lastPathComponent, data) }) else { return }
         claude = found
         say("Nu känner jag till det Claude minns")
+    }
+
+    func shareCalendar(_ on: Bool) async {
+        guard let backend else { return }
+        sharesCalendar = on
+        if isDemo { return }
+        if on {
+            guard await CalendarLink.shared.start() else {
+                sharesCalendar = false
+                return say("Tillåt kalendern för Duet i telefonens inställningar.")
+            }
+            CalendarLink.shared.sync(backend)
+        } else {
+            CalendarLink.shared.stop()
+            await attempt { try await backend.calendar(nil) }
+        }
+    }
+
+    func addToCalendar(_ message: Message) async {
+        if !isDemo, let problem = await CalendarLink.shared.add(message) { return say(problem) }
+        act(message, state: "added")
+        say("Inlagt i kalendern")
+    }
+
+    func forgetLogins() {
+        guard let backend else { return }
+        Task { if await attempt({ try await backend.forgetLogins() }) != nil { say("Alla inloggningar är glömda") } }
     }
 
     func dropClaude() {

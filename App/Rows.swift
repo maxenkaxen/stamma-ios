@@ -96,6 +96,7 @@ struct MessageRow: View {
         case .dator: MachineCard(store: store, message: message)
         case .approve: ApproveCard(store: store, message: message)
         case .rutin: RoutineCard(store: store, message: message)
+        case .kalender: CalendarCard(store: store, message: message)
         }
     }
 }
@@ -381,6 +382,37 @@ private struct SuggestCard: View {
                     Pill(title: "Dölj") { store.act(message, state: "hidden") }
                     Pill(title: "Starta", kind: .go) { store.act(message, state: "started") }
                 }
+            }
+        }
+        .padding(16)
+        .cardSurface()
+    }
+}
+
+private struct CalendarCard: View {
+    let store: Store
+    let message: Message
+    @State private var adding = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            CardHead(symbol: "calendar", title: message.text, why: [CalendarLink.when(message.data), message.data.plats].compactMap { $0 }.joined(separator: "\n"))
+            if message.state == "added" {
+                DoneLine(text: "Inlagt", good: true)
+            } else if message.state == nil {
+                HStack(spacing: 8) {
+                    Pill(title: "Nej tack") { store.act(message, state: "hidden") }
+                    Pill(title: "Lägg in", kind: .go) {
+                        guard !adding else { return }
+                        adding = true
+                        Task {
+                            await store.addToCalendar(message)
+                            adding = false
+                        }
+                    }
+                }
+            } else {
+                DoneLine(text: "Inte inlagt", good: false)
             }
         }
         .padding(16)

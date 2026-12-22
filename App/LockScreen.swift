@@ -46,6 +46,19 @@ enum LocalAlerts {
         NotificationCenter.default.post(name: .stammaLink, object: nil)
     }
 
+    /// Bara från åtgärdsknappen och Genvägar. En länk på en webbsida får aldrig starta mikrofonen.
+    private static var talk = false
+
+    static func startTalking() {
+        talk = true
+        NotificationCenter.default.post(name: .stammaLink, object: nil)
+    }
+
+    static func takeTalk() -> Bool {
+        defer { talk = false }
+        return talk
+    }
+
     static func takeLink() -> URL? {
         defer { pending = nil }
         return pending
@@ -70,7 +83,7 @@ enum LocalAlerts {
 
     /// Påminnelser ligger i telefonen, så att de kommer även när appen är stängd eller utan nät.
     static func schedule(_ routines: [Routine]) {
-        let wanted = routines.filter { $0.on && (!$0.isTask || $0.hour >= 6) }
+        let wanted = routines.filter { $0.on && $0.quiet != true && (!$0.isTask || $0.hour >= 6) }
         if !wanted.isEmpty { prepare() }
         let before = planning
         planning = Task {
@@ -83,6 +96,40 @@ enum LocalAlerts {
     }
 
     private static var planning: Task<Void, Never>?
+
+    /// Morgonrapporten skrivs på servern. Telefonen säger till strax efteråt, eftersom push kräver ett betalt konto.
+    static func brief(_ brief: Settings.Brief) {
+        let center = UNUserNotificationCenter.current()
+        guard brief.on else { return center.removePendingNotificationRequests(withIdentifiers: ["morgon"]) }
+        let clock = brief.time.split(separator: ":").compactMap { Int($0) }
+        guard clock.count == 2 else { return }
+        prepare()
+        let minutes = (clock[0] * 60 + clock[1] + 3) % 1440
+        var parts = DateComponents()
+        parts.timeZone = TimeZone(identifier: "Europe/Stockholm")
+        parts.hour = minutes / 60
+        parts.minute = minutes % 60
+        let content = UNMutableNotificationContent()
+        content.title = "God morgon"
+        content.body = "Din morgonrapport är klar."
+        content.sound = .default
+        content.userInfo = ["link": "stamma://trad/\(ChatThread.mainID)"]
+        center.add(UNNotificationRequest(identifier: "morgon", content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: true)))
+    }
+
+    /// Säger till dagen innan appen måste installeras om.
+    static func signing() {
+        guard let expires = Signing.expires else { return }
+        let warn = expires.addingTimeInterval(-24 * 3600)
+        guard warn > Date() else { return }
+        prepare()
+        let content = UNMutableNotificationContent()
+        content.title = "Duet behöver förnyas i morgon"
+        content.body = "Installera om appen från datorn, annars går den inte att öppna."
+        content.sound = .default
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: warn.timeIntervalSinceNow, repeats: false)
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "signering", content: content, trigger: trigger))
+    }
 
     static func requests(for routine: Routine) -> [UNNotificationRequest] {
         let content = UNMutableNotificationContent()

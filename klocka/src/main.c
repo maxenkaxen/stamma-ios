@@ -734,6 +734,8 @@ static void action(uint8_t kind) {
         return;
     }
     tap_click();
+    /* Telefonen går tillbaka till Allt, så klockan får inte visa den gamla tråden. */
+    if (kind==0x13) memset(&view.current,0,sizeof(view.current));
     if (kind==0x19 || kind==0x1a) {
         if (kind==0x19) view.current=view.thread[app.selected];
         complete(IDLE,NULL);
