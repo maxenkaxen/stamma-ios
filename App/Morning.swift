@@ -140,7 +140,7 @@ struct MorningPage: View {
                         .modifier(Rise(out: out, step: points.count + 2))
                 }
             }
-            .padding(.top, 18)
+            .padding(.top, 14)
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 9)
@@ -191,7 +191,7 @@ struct MorningPage: View {
                     .accessibilityHidden(true)
             }
         }
-        .padding(.vertical, 13)
+        .padding(.vertical, 11)
         .contentShape(.rect)
         .overlay(alignment: .top) { rule }
     }
@@ -238,7 +238,7 @@ private struct SunLine: View {
                 VStack(spacing: 5) {
                     TimelineView(.everyMinute) { time in
                         SunCurve(up: up, down: down, now: Self.hour(time.date, on: date), travel: out ? 1 : 0)
-                            .frame(height: 64)
+                            .frame(height: 58)
                             .animation(calm ? nil : .easeInOut(duration: 1.1).delay(0.15), value: out)
                     }
                     times(up: "Upp " + Sun.clock(up), down: "Ner " + Sun.clock(down), change: Sun.change(day, later))
@@ -312,7 +312,7 @@ private struct SunCurve: View, Animatable {
 
     var body: some View {
         Canvas { context, area in
-            let ground: Double = 46
+            let ground: Double = 42
             let floor = Path { path in
                 path.move(to: CGPoint(x: 0, y: ground))
                 path.addLine(to: CGPoint(x: area.width, y: ground))
@@ -337,10 +337,10 @@ private struct SunCurve: View, Animatable {
         let middle: Double = (up + down) / 2
         let half: Double = max(0.1, (down - up) / 2)
         let angle: Double = min(Double.pi, max(-Double.pi, (hour - middle) / half * Double.pi / 2))
-        let lift: Double = cos(angle) * 36
+        let lift: Double = cos(angle) * 33
         let x: Double = 8 + (hour - from) / (to - from) * (width - 16)
         // Under horisonten är bågen flackare.
-        return CGPoint(x: x, y: 46 - (lift > 0 ? lift : lift * 0.34))
+        return CGPoint(x: x, y: 42 - (lift > 0 ? lift : lift * 0.34))
     }
 
     private func arc(_ a: Double, _ b: Double, _ width: Double) -> Path {

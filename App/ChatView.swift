@@ -131,12 +131,13 @@ struct ChatPage: View {
             .id(store.at)
             .transition(.opacity)
             .animation(.easeOut(duration: 0.35)) { $0.opacity(store.greeting && veil ? 0 : 1) }
+            .overlay {
+                // Ett tryck hoppar över hälsningen. Ytan finns bara så länge den pågår.
+                if store.greeting { Color.clear.contentShape(.rect).onTapGesture { store.greeting = false } }
+            }
             .safeAreaBar(edge: .top, spacing: 0) { TopBar(store: store, motion: motion) }
             .safeAreaBar(edge: .bottom, spacing: 0) { Composer(store: store) }
             .background(Look.page.ignoresSafeArea())
-            // Ett tryck var som helst hoppar över hälsningen, och knappen man tryckte på fungerar ändå.
-            .contentShape(.rect)
-            .simultaneousGesture(TapGesture().onEnded { if store.greeting { store.greeting = false } })
             .overlay(alignment: .top) { offline }
             .overlay(alignment: .bottom) { toast }
             .overlay { if store.greeting { Greeting(store: store, mode: store.face, motion: motion, veil: $veil) } }
@@ -216,6 +217,8 @@ private struct ChatList: View {
             far = now
         }
         .onChange(of: store.spot) { if let row = store.spot { withAnimation(Look.glide) { place.scrollTo(id: row, anchor: .center) } } }
+        // Dagens morgonsida läser man uppifrån.
+        .onChange(of: morning, initial: true) { if let morning { place.scrollTo(id: morning, anchor: .top) } }
         .onChange(of: store.sent) { withAnimation(Look.glide) { place.scrollTo(edge: .bottom) } }
         .overlay { if store.list?.isEmpty == true { empty.allowsHitTesting(false) } }
         .overlay(alignment: .bottomTrailing) { down }
@@ -228,6 +231,14 @@ private struct ChatList: View {
             let before = index > 0 ? list[index - 1] : nil
             MessageRow(store: store, message: message, before: before, held: $held)
         }
+    }
+
+    /// Raden med dagens morgonsida, så länge inget har hänt efter den.
+    private var morning: String? {
+        guard let list = store.list, let index = list.lastIndex(where: { $0.sort == .brief }) else { return nil }
+        let page = list[index]
+        guard Calendar.current.isDateInToday(Clock.date(page.at)), list[(index + 1)...].allSatisfy({ $0.sort == .suggest }) else { return nil }
+        return page.row
     }
 
     /// Tre prickar tills första ordet kommer.

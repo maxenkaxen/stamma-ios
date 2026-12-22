@@ -43,7 +43,7 @@ struct Greeting: View {
     @Environment(\.scenePhase) private var phase
 
     private enum Stage { case away, big, home }
-    private static let size: CGFloat = 232
+    private static let size: CGFloat = 310
     /// Lika stor som i toppen, och mitt i samma cirkel.
     static let small: CGFloat = 62
     private static let spot: CGFloat = 36
