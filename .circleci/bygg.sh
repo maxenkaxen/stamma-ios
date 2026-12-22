@@ -25,6 +25,21 @@ case "$1" in
       grep -E "error:" bygg.log | sort -u | head -60 || tail -60 bygg.log
       exit 1
     fi ;;
+  ikon)
+    # Maxs egen ikon, ljus och mörk. Bilderna och resultatet är krypterade, och utan nyckeln hoppas det över.
+    if [ -z "${IKON_NYCKEL:-}" ]; then echo "Ingen nyckel, hoppar över."; exit 0; fi
+    rm -rf /tmp/ikon; mkdir -p /tmp/ikon/ut; cp -R App/Assets.xcassets /tmp/ikon/
+    openssl enc -d -aes-256-cbc -pbkdf2 -iter 300000 -pass env:IKON_NYCKEL -in .circleci/ikon.enc | tar -xf - -C /tmp/ikon/Assets.xcassets/AppIcon.appiconset
+    rm -f /tmp/ikon/Assets.xcassets/AppIcon.appiconset/ikon.png
+    cat > /tmp/ikon/Assets.xcassets/AppIcon.appiconset/Contents.json <<'J'
+{"images": [{"filename": "ljus.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"},
+{"appearances": [{"appearance": "luminosity", "value": "dark"}], "filename": "mork.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"}],
+"info": {"author": "xcode", "version": 1}}
+J
+    xcrun actool /tmp/ikon/Assets.xcassets --compile /tmp/ikon/ut --app-icon AppIcon --output-partial-info-plist /tmp/ikon/ut/del.plist \
+      --platform iphoneos --minimum-deployment-target 26.0 --target-device iphone --compress-pngs > /tmp/ikon/logg.txt || { tail -20 /tmp/ikon/logg.txt; exit 0; }
+    ls -l /tmp/ikon/ut
+    tar -C /tmp/ikon/ut -cf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 300000 -salt -pass env:IKON_NYCKEL -out ut/ikon.enc ;;
   test)
     bilder || exit 0
     ID=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains(".iOS-26-")) | .value[] | select(.name | startswith("iPhone"))] | ((map(select(.name == "iPhone 17 Pro")) | last) // last) | .udid')

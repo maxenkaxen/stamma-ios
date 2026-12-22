@@ -9,6 +9,7 @@ jobs:
       - checkout
       - run: { name: Förbered, command: bash .circleci/bygg.sh forbered }
       - run: { name: Bygg för telefonen utan signatur, command: bash .circleci/bygg.sh app, no_output_timeout: 15m }
+      - run: { name: Ikonen, command: bash .circleci/bygg.sh ikon }
       - store_artifacts: { path: ut }
       - run: { name: Enhetstester, command: bash .circleci/bygg.sh test, no_output_timeout: 15m }
       - run: { name: Bilder, command: bash .circleci/bygg.sh bilder, no_output_timeout: 15m }
