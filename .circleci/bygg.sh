@@ -68,16 +68,13 @@ J
     N=1
     for vy in allt meny sok rutiner rom bord cykel tal plan dator prata installningar; do ta "$(printf %02d $N)-$vy" $vy; N=$((N+1)); done
     for vy in allt meny rutiner rom cykel tal plan dator installningar; do ta "morkt-$vy" $vy -utseende morkt; done
-    # Dynamic Island rör sig bara när en annan app är framme.
+    # Figurens entré, från första bilden.
     xcrun simctl terminate "$ID" se.stamma.app 2>/dev/null || true
-    xcrun simctl launch "$ID" se.stamma.app -demo -vy on
-    sleep 5
-    xcrun simctl launch "$ID" com.apple.Preferences
+    xcrun simctl io "$ID" recordVideo --codec h264 --force entre.mp4 & FILM=$!
     sleep 3
-    xcrun simctl io "$ID" recordVideo --codec h264 --force on.mp4 & FILM=$!
+    xcrun simctl launch "$ID" se.stamma.app -demo -vy entre
     sleep 9
     kill -INT $FILM; wait $FILM || true
-    mkdir -p film && swift .circleci/film.swift on.mp4 film || true
     fi
     # Testerna börjar från noll, utan aktiviteter och behörigheter som ligger kvar.
     xcrun simctl terminate "$ID" com.apple.Preferences 2>/dev/null || true
@@ -92,6 +89,6 @@ J
       while read -r file name; do cp "build/bilder/$file" "logg/$name.png"; done
     fi
     cp vyer/*.png logg/ 2>/dev/null || true
-    cp film/*.png on.mp4 logg/ 2>/dev/null || true
+    cp entre.mp4 logg/ 2>/dev/null || true
     if [ -f testfel ] || [ -f bildfel ]; then echo "Tester föll, se logg."; fi ;;
 esac
