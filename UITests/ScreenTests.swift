@@ -96,6 +96,30 @@ import XCTest
         XCTAssertLessThan(Date().timeIntervalSince(start), 20)
     }
 
+    /// Figuren hälsar stort, gör en ögla och går till sin plats. Sedan vecklar morgonsidan ut sig.
+    func testEntrance() {
+        app.launchArguments = ["-demo", "-vy", "entre"]
+        app.launch()
+        XCTAssert(app.buttons["figur"].firstMatch.waitForExistence(timeout: 60))
+        sleep(4)
+        shot("48-morgon")
+        XCTAssert(app.buttons["figur"].firstMatch.isHittable)
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Cykeln'")).firstMatch.tap()
+        XCTAssert(app.buttons["Tillbaka till Allt"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    /// Ett ja blir en bock på samma kort.
+    func testYesIsStamped() {
+        app.launchArguments = ["-demo", "-vy", "bord"]
+        app.launch()
+        let yes = app.buttons["Ja, gör det"].firstMatch
+        XCTAssert(yes.waitForExistence(timeout: 60))
+        sleep(1)
+        yes.tap()
+        XCTAssert(app.staticTexts["Du sa ja"].firstMatch.waitForExistence(timeout: 4))
+        shot("49-ja")
+    }
+
     func testTapAboveHidesKeyboard() {
         open()
         app.descendants(matching: .any).matching(identifier: "skriv").firstMatch.tap()

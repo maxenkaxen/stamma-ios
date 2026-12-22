@@ -16,6 +16,8 @@ struct StammaApp: App {
                 if store.paired { RootView(store: store) } else { PairView(store: store, incoming: $link) }
             }
             .environment(\.backend, store.backend)
+            // Appen är på svenska även om telefonen är på engelska, så klockslagen ska också vara det.
+            .environment(\.locale, Locale(identifier: "sv_SE"))
             .background { WindowStyle(style: style) }
             .onOpenURL { open($0) }
             .onReceive(NotificationCenter.default.publisher(for: .stammaLink)) { _ in takeLink() }
@@ -64,6 +66,7 @@ struct StammaApp: App {
             for _ in 0..<200 where store.list == nil { try? await Task.sleep(for: .milliseconds(50)) }
             guard store.isDemo, store.list != nil else { return }
             switch view {
+            case "entre": break
             case "meny", "sok": store.menuOpen = true
             case "rutiner": store.sheet = .routines
             case "prata": store.talking = true

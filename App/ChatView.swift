@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// Samtalet med menyn bakom. Man drar undan samtalet för att se trådarna.
@@ -116,16 +117,37 @@ private struct WholeScreen: Shape {
 struct ChatPage: View {
     @Bindable var store: Store
     @Binding var held: HeldBubble?
+    @State private var motion = FigureMotion()
+    @State private var veil = true
+
+    /// Något annat ligger över eller tar plats, så då är hälsningen över.
+    private var covered: Bool {
+        store.menuOpen || store.talking || store.sheet != nil || store.watching != nil || !store.draft.empty
+            || store.draft.reply != nil || held != nil
+    }
 
     var body: some View {
         ChatList(store: store, held: $held)
             .id(store.at)
             .transition(.opacity)
-            .safeAreaBar(edge: .top, spacing: 0) { TopBar(store: store) }
+            .animation(.easeOut(duration: 0.35)) { $0.opacity(store.greeting && veil ? 0 : 1) }
+            .safeAreaBar(edge: .top, spacing: 0) { TopBar(store: store, motion: motion) }
             .safeAreaBar(edge: .bottom, spacing: 0) { Composer(store: store) }
             .background(Look.page.ignoresSafeArea())
+            // Ett tryck var som helst hoppar över hälsningen, och knappen man tryckte på fungerar ändå.
+            .contentShape(.rect)
+            .simultaneousGesture(TapGesture().onEnded { if store.greeting { store.greeting = false } })
             .overlay(alignment: .top) { offline }
             .overlay(alignment: .bottom) { toast }
+            .overlay { if store.greeting { Greeting(store: store, mode: store.face, motion: motion, veil: $veil) } }
+            .onChange(of: store.greeting) {
+                if !store.greeting {
+                    motion.stopGreeting()
+                    veil = true
+                }
+            }
+            .onChange(of: store.greeting && covered, initial: true) { if store.greeting && covered { store.greeting = false } }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in store.greeting = false }
             .animation(Look.spring, value: store.toast)
             .animation(Look.spring, value: store.offline)
             .animation(.easeOut(duration: 0.22), value: store.at)
@@ -204,8 +226,7 @@ private struct ChatList: View {
         let list = store.list ?? []
         ForEach(Array(list.enumerated()), id: \.element.row) { index, message in
             let before = index > 0 ? list[index - 1] : nil
-            let next = index + 1 < list.count ? list[index + 1] : nil
-            MessageRow(store: store, message: message, before: before, tail: message.mine && next?.mine != true, held: $held)
+            MessageRow(store: store, message: message, before: before, held: $held)
         }
     }
 
@@ -263,7 +284,7 @@ struct WaitDots: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 15)
-        .background(Look.bubble, in: .rect(cornerRadius: 19))
+        .background(Look.bubble, in: .rect(cornerRadius: Look.round))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Duet skriver")
     }
@@ -283,45 +304,64 @@ struct WaitDots: View {
 
 private struct TopBar: View {
     @Bindable var store: Store
+    let motion: FigureMotion
 
     var body: some View {
         let main = store.here?.main ?? true
         ZStack(alignment: .top) {
             // I Allt sveper man fram menyn, där även inställningarna finns.
             if !main {
-                HStack(alignment: .top) {
-                    RoundButton(symbol: "chevron.left", label: "Tillbaka till Allt") { store.go(ChatThread.mainID) }
-                    Spacer()
-                    RoundButton(symbol: "ellipsis", label: "Mer om tråden") { store.sheet = .thread }
-                }
-                .padding(.top, 9)
+                RoundButton(symbol: "chevron.left", label: "Tillbaka till Allt") { store.go(ChatThread.mainID) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 9)
             }
-            if main { MainFace(store: store) } else { ThreadName(store: store).padding(.top, 7) }
+            if main { MainFace(store: store, motion: motion) } else { ThreadName(store: store).padding(.horizontal, 52).padding(.top, 7) }
         }
         .padding(.horizontal, 15)
         .padding(.top, 4)
         .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
+        // Samtalet tonar bort innan det når figuren, så att inga ordbitar syns bakom.
+        .background {
+            Look.page
+                .ignoresSafeArea(edges: .top)
+                .overlay(alignment: .bottom) {
+                    LinearGradient(colors: [Look.page, Look.page.opacity(0)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 14)
+                        .offset(y: 14)
+                }
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+private extension Store {
+    /// Vad figuren gör i toppen just nu.
+    var face: Figure.Mode {
+        if here?.busy == true { return .think }
+        return settings.night?.on == true && Calendar.current.component(.hour, from: Date()) < 6 ? .sleep : .idle
     }
 }
 
 private struct MainFace: View {
     let store: Store
+    let motion: FigureMotion
 
     var body: some View {
         let busy = store.here?.busy == true
-        let asleep = !busy && store.settings.night?.on == true && Calendar.current.component(.hour, from: Date()) < 6
+        let asleep = store.face == .sleep
         VStack(spacing: -7) {
             Button {
                 Haptics.tap()
                 store.talking = true
             } label: {
-                Figure(mode: busy ? .think : asleep ? .sleep : .idle, size: 62)
+                // Under hälsningen är den stora figuren den enda.
+                ZStack { if !store.greeting { Figure(mode: store.face, size: Greeting.small, shared: motion) } }
                     .frame(width: 64, height: 64)
                     .contentShape(.circle)
             }
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .circle)
-            .overlay(alignment: .topTrailing) { badge.allowsHitTesting(false) }
             .accessibilityLabel("Prata med Duet")
             .accessibilityIdentifier("figur")
             .accessibilityValue(news)
@@ -348,21 +388,6 @@ private struct MainFace: View {
         }
         .frame(maxWidth: 230)
         .animation(Look.spring, value: busy)
-        .animation(Look.spring, value: store.elsewhere)
-    }
-
-    @ViewBuilder private var badge: some View {
-        if store.elsewhere > 0 {
-            Text("\(store.elsewhere)")
-                .font(.system(size: 11.5, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(minWidth: 19, minHeight: 19)
-                .background(Look.accent, in: .capsule)
-                .overlay { Capsule().strokeBorder(Look.page, lineWidth: 2) }
-                .offset(x: 6, y: -5)
-                .transition(.scale)
-                .accessibilityHidden(true)
-        }
     }
 
     private var news: String {
@@ -383,14 +408,17 @@ private struct ThreadName: View {
                     Text(thread?.title ?? "")
                         .font(Look.sans(15, .semibold, relativeTo: .subheadline))
                         .foregroundStyle(Look.ink)
-                    Text(sub.text)
-                        .font(Look.sans(12.5, relativeTo: .caption))
-                        .foregroundStyle(sub.color)
+                    if let sub {
+                        Text(sub.text)
+                            .font(Look.sans(12.5, relativeTo: .caption))
+                            .foregroundStyle(sub.color)
+                    }
                 }
                 .lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(Look.faint)
             }
             .padding(.leading, 5)
-            .padding(.trailing, 18)
+            .padding(.trailing, 15)
             .frame(minHeight: 50)
             .contentShape(.capsule)
         }
@@ -401,11 +429,11 @@ private struct ThreadName: View {
         .accessibilityHint("Visar mer om tråden")
     }
 
-    private var sub: (text: String, color: Color) {
-        guard let thread = store.here else { return ("", Look.muted) }
-        if thread.needs { return ("Behöver dig", Look.amber) }
+    private var sub: (text: String, color: Color)? {
+        guard let thread = store.here else { return nil }
+        if thread.needs { return (thread.ask, Look.amber) }
         if thread.busy { return (thread.status ?? "Tänker", Look.blue) }
-        return ("Tråd", Look.muted)
+        return nil
     }
 }
 
@@ -424,7 +452,7 @@ private struct Banner: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(thread.title)
                         .font(Look.sans(15, .semibold, relativeTo: .subheadline))
-                    Text(thread.needs ? "Behöver dig: " + thread.last : thread.last)
+                    Text(thread.needs ? thread.ask : thread.last)
                         .font(Look.sans(15, relativeTo: .subheadline))
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)

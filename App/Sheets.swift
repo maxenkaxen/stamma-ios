@@ -89,7 +89,7 @@ struct MenuView: View {
     @ViewBuilder private var results: some View {
         if let hits {
             ForEach(hits) { hit in
-                HitLine(hit: hit) {
+                HitLine(hit: hit, words: words) {
                     Haptics.tap()
                     Task { await store.open(hit) }
                 }
@@ -132,6 +132,7 @@ struct MenuView: View {
 
 private struct HitLine: View {
     let hit: SearchHit
+    let words: String
     let open: () -> Void
 
     var body: some View {
@@ -146,7 +147,7 @@ private struct HitLine: View {
                     }
                     .lineLimit(1)
                     if !hit.text.isEmpty {
-                        Text(hit.text)
+                        Text(marked)
                             .font(Look.sans(14.5, relativeTo: .subheadline))
                             .foregroundStyle(Look.muted)
                             .lineLimit(2)
@@ -160,6 +161,17 @@ private struct HitLine: View {
         }
         .buttonStyle(Press(scale: 0.98))
         .accessibilityElement(children: .combine)
+    }
+
+    /// Det man sökte på syns i träffen.
+    private var marked: AttributedString {
+        var text = AttributedString(hit.text)
+        let wanted = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !wanted.isEmpty, let range = text.range(of: wanted, options: .caseInsensitive) {
+            text[range].foregroundColor = Look.accentText
+            text[range].font = Look.sans(14.5, .semibold, relativeTo: .subheadline)
+        }
+        return text
     }
 
     private var symbol: String {
@@ -201,6 +213,7 @@ private struct ThreadLine: View {
         .buttonStyle(Press(scale: 0.98))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(here ? [.isButton, .isSelected] : .isButton)
+        .accessibilityValue(thread.unread > 0 ? "Har nytt" : "")
     }
 
     private var short: String {
@@ -209,13 +222,13 @@ private struct ThreadLine: View {
     }
 
     private var line: (text: String, color: Color) {
-        if thread.needs { return ("Behöver dig", Look.amber) }
+        if thread.needs { return (thread.ask, Look.amber) }
         if thread.busy { return (thread.status ?? "Tänker", Look.blue) }
         return (thread.last.isEmpty ? "Inget skrivet än" : thread.last, Look.muted)
     }
 }
 
-/// Ringen vid varje tråd: snurrar när den jobbar, halv när den behöver dig, fylld när det finns nytt.
+/// Märket vid varje tråd: snurrar när den jobbar, gult när något väntar på en, grönt när det finns nytt. Annars bara en svag punkt.
 struct Ring: View {
     let thread: ChatThread
     @State private var turning = false
@@ -223,10 +236,10 @@ struct Ring: View {
 
     var body: some View {
         ZStack {
-            Circle().strokeBorder(Look.ink.opacity(0.12), lineWidth: 2)
             if thread.needs {
-                Circle().trim(from: 0, to: 0.5).stroke(Look.amber, style: StrokeStyle(lineWidth: 2.5, lineCap: .round)).padding(1)
+                Circle().fill(Look.amber).frame(width: 9, height: 9)
             } else if thread.busy {
+                Circle().strokeBorder(Look.ink.opacity(0.1), lineWidth: 2)
                 Circle().trim(from: 0, to: 0.3)
                     .stroke(Look.blue, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                     .padding(1)
@@ -235,7 +248,9 @@ struct Ring: View {
                     .onAppear { turning = true }
                     .onDisappear { turning = false }
             } else if thread.unread > 0 {
-                Circle().fill(Look.green).padding(5)
+                Circle().fill(Look.green).frame(width: 9, height: 9)
+            } else {
+                Circle().fill(Look.ink.opacity(0.14)).frame(width: 5, height: 5)
             }
         }
         .frame(width: 20, height: 20)
@@ -470,6 +485,8 @@ private struct SettingsSheet: View {
     @State private var name = ""
     @State private var unpairing = false
     @State private var picking = false
+    @State private var town = ""
+    @State private var lost = false
     @AppStorage(Style.key) private var style = Style.light
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -505,8 +522,14 @@ private struct SettingsSheet: View {
         .tint(Look.accentText)
         .presentationBackground(Look.page)
         .presentationCornerRadius(34)
-        .onAppear { name = store.settings.name }
-        .onDisappear { saveName() }
+        .onAppear {
+            name = store.settings.name
+            town = Self.place?.name ?? ""
+        }
+        .onDisappear {
+            saveName()
+            saveTown()
+        }
         .confirmationDialog("Koppla från?", isPresented: $unpairing, titleVisibility: .visible) {
             Button("Koppla från", role: .destructive) {
                 dismiss()
@@ -527,6 +550,31 @@ private struct SettingsSheet: View {
         }
     }
 
+    private static var place: Place? { Place(UserDefaults.standard.string(forKey: Place.key) ?? "") }
+
+    /// Bara den senaste sökningen gäller, även om arket har stängts och öppnats.
+    @MainActor private static var search: Task<Void, Never>?
+
+    /// Orten stannar i telefonen. Bara namnet slås upp hos Apple.
+    private func saveTown() {
+        Self.search?.cancel()
+        let clean = town.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean != Self.place?.name ?? "" else { return }
+        lost = false
+        if clean.isEmpty { return UserDefaults.standard.removeObject(forKey: Place.key) }
+        Self.search = Task { @MainActor in
+            let result = await Place.find(clean)
+            guard !Task.isCancelled else { return }
+            guard let found = result else {
+                lost = true
+                store.say("Jag hittar ingen ort som heter så")
+                return
+            }
+            UserDefaults.standard.set(found.raw, forKey: Place.key)
+            town = found.name
+        }
+    }
+
     private func saveName() {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if store.paired, clean != store.settings.name { store.change { $0.name = clean } }
@@ -541,6 +589,13 @@ private struct SettingsSheet: View {
             Toggle("Morgonrapport", isOn: Binding(get: { store.settings.brief.on }, set: { on in store.change { $0.brief.on = on } }))
             if store.settings.brief.on {
                 DatePicker("Tid", selection: time, displayedComponents: .hourAndMinute)
+                VStack(alignment: .trailing, spacing: 3) {
+                    HStack {
+                        Text("Ort för solen")
+                        TextField("Till exempel Stockholm", text: $town).multilineTextAlignment(.trailing).submitLabel(.done).onSubmit(saveTown)
+                    }
+                    if lost { Text("Jag hittar ingen sådan ort").font(Look.sans(13.5, relativeTo: .footnote)).foregroundStyle(Look.amber) }
+                }
             }
             VStack(alignment: .leading, spacing: 10) {
                 Text("Hur mycket den tänker")
@@ -566,7 +621,7 @@ private struct SettingsSheet: View {
             Button(store.barkOn ? "Öppna guiden för Bark igen" : "Koppla Bark") { store.openBarkGuide { openURL($0) } }
             Toggle("Håll Duet vaken", isOn: Binding(get: { KeepAwake.shared.on }, set: { KeepAwake.shared.set($0) }))
             if KeepAwake.shared.on, let contact = KeepAwake.shared.contact {
-                LabeledContent("Senaste kontakt i bakgrunden", value: contact.formatted(date: .omitted, time: .shortened))
+                LabeledContent("Senaste kontakt i bakgrunden", value: Clock.time(contact.timeIntervalSince1970 * 1000))
             }
         } header: { Text("Notiser") } footer: {
             Text(store.barkOn

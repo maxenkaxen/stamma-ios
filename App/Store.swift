@@ -103,6 +103,10 @@ final class Store {
     var talking = false
     /// Ökar när man trycker i chatten, så att skrivfältet släpper tangentbordet.
     var tappedAway = 0
+    /// Figuren hälsar stort innan den går till sin plats.
+    var greeting = false
+    /// När appen lämnades.
+    @ObservationIgnored private var left: Date?
     var toast: String?
     /// En annan tråd blev klar eller behöver dig.
     var banner: ChatThread?
@@ -144,8 +148,10 @@ final class Store {
     init(demo: Bool = false) {
         if demo {
             useDemo()
+            if ProcessInfo.processInfo.arguments.contains("entre") { greet() }
         } else if let server = Keychain.load() {
             backend = server
+            greet()
         }
     }
 
@@ -226,8 +232,17 @@ final class Store {
 
     // MARK: Kontakt
 
+    /// Bara när man möts av Allt, och inte när man är mitt i något.
+    func greet() {
+        guard paired, at == ChatThread.mainID, !menuOpen, sheet == nil, watching == nil, !talking, draft.empty,
+              !UIAccessibility.isReduceMotionEnabled, !UIAccessibility.isVoiceOverRunning else { return }
+        greeting = true
+    }
+
     func wake() {
         active = true
+        if let left, Date().timeIntervalSince(left) > 20 * 60 { greet() }
+        left = nil
         follow()
         seen()
         if !isDemo { LockScreen.shared.clearAnswered() }
@@ -235,6 +250,8 @@ final class Store {
 
     func sleep() {
         active = false
+        greeting = false
+        left = Date()
         reading += 1
         refreshing += 1
         seenTimer?.cancel()
@@ -530,10 +547,14 @@ final class Store {
 
     // MARK: Trådar
 
+    /// Den har glidit in. Kommer man tillbaka till tråden står den bara där.
+    func landed(_ row: String) { fresh.remove(row) }
+
     func go(_ id: String) {
         menuOpen = false
         banner = nil
         guard threads[id] != nil || id == ChatThread.mainID else { return }
+        greeting = false
         at = id
         Task { await read() }
     }
@@ -543,6 +564,8 @@ final class Store {
         sheet = nil
         watching = nil
         talking = false
+        greeting = false
+        left = nil
         guard threads[id] == nil else { return go(id) }
         at = id
         Task { await refresh() }

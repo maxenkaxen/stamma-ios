@@ -6,7 +6,6 @@ struct MessageRow: View {
     let store: Store
     let message: Message
     let before: Message?
-    let tail: Bool
     @Binding var held: HeldBubble?
 
     private var gap: Bool { before.map { message.at - $0.at > 25 * 60_000 } ?? true }
@@ -28,7 +27,7 @@ struct MessageRow: View {
                 .accessibilityLabel("Rutinen " + routine)
         } else if !hidden {
             VStack(alignment: message.mine ? .trailing : .leading, spacing: 0) {
-                if gap { stamp }
+                if gap, message.sort != .brief { stamp }
                 quote
                 content
                 reaction
@@ -36,15 +35,15 @@ struct MessageRow: View {
             .frame(maxWidth: .infinity, alignment: message.mine ? .trailing : .leading)
             .padding(.top, top)
             .background {
-                RoundedRectangle(cornerRadius: 20).fill(Look.accent.opacity(store.spot == message.row ? 0.16 : 0)).padding(-6)
+                RoundedRectangle(cornerRadius: 28).fill(Look.accent.opacity(store.spot == message.row ? 0.16 : 0)).padding(-6)
             }
             .animation(.easeInOut(duration: 0.4), value: store.spot)
-            .modifier(Entrance(fresh: store.fresh.contains(message.row), mine: message.mine))
+            .modifier(Entrance(fresh: store.fresh.contains(message.row), mine: message.mine) { store.landed(message.row) })
         }
     }
 
     private var top: CGFloat {
-        if gap { return 0 }
+        if gap { return message.sort == .brief ? 16 : 0 }
         return before?.role == message.role ? 8 : 18
     }
 
@@ -86,7 +85,7 @@ struct MessageRow: View {
 
     @ViewBuilder private var content: some View {
         switch message.sort {
-        case .text: TextRow(message: message, tail: tail, held: $held)
+        case .text: TextRow(message: message, held: $held)
         case .suggest: SuggestCard(store: store, message: message)
         case .choice: ChoiceRow(store: store, message: message)
         case .draft: DraftCard(store: store, message: message)
@@ -97,6 +96,7 @@ struct MessageRow: View {
         case .approve: ApproveCard(store: store, message: message)
         case .rutin: RoutineCard(store: store, message: message)
         case .kalender: CalendarCard(store: store, message: message)
+        case .brief: MorningPage(store: store, message: message)
         }
     }
 }
@@ -105,6 +105,7 @@ struct MessageRow: View {
 private struct Entrance: ViewModifier {
     let fresh: Bool
     let mine: Bool
+    let done: () -> Void
     @State private var landed = false
     @Environment(\.accessibilityReduceMotion) private var calm
 
@@ -117,30 +118,12 @@ private struct Entrance: ViewModifier {
             .onAppear {
                 guard fresh else { return }
                 withAnimation(Look.spring) { landed = true }
+                done()
             }
     }
 }
 
 // MARK: Bubblor
-
-/// Bubblans form, med en liten svans på min sista.
-struct BubbleShape: Shape {
-    let tail: Bool
-
-    func path(in rect: CGRect) -> Path {
-        let radii = RectangleCornerRadii(topLeading: 19, bottomLeading: 19, bottomTrailing: tail ? 0 : 19, topTrailing: 19)
-        var path = Path(roundedRect: rect, cornerRadii: radii)
-        guard tail else { return path }
-        let x = rect.maxX - 0.5
-        let y = rect.maxY - 13
-        path.move(to: CGPoint(x: x, y: y))
-        path.addCurve(to: CGPoint(x: x + 7.5, y: y + 12.2), control1: CGPoint(x: x + 0.4, y: y + 6.5), control2: CGPoint(x: x + 3, y: y + 10.8))
-        path.addCurve(to: CGPoint(x: x + 7.3, y: y + 13), control1: CGPoint(x: x + 7.9, y: y + 12.4), control2: CGPoint(x: x + 7.8, y: y + 13))
-        path.addLine(to: CGPoint(x: x, y: y + 13))
-        path.closeSubpath()
-        return path
-    }
-}
 
 enum BubbleText {
     /// Fet, länkar och enkla listor. Listorna får punkter och ett litet avstånd.
@@ -172,7 +155,6 @@ enum BubbleText {
 struct Bubble: View {
     let text: AttributedString
     let mine: Bool
-    var tail = false
 
     var body: some View {
         Text(text)
@@ -181,23 +163,21 @@ struct Bubble: View {
             .foregroundStyle(Look.ink)
             .tint(Look.blue)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(mine ? Look.mine : Look.bubble, in: BubbleShape(tail: tail))
+            .background(mine ? Look.mine : Look.bubble, in: .rect(cornerRadius: Look.round))
     }
 }
 
 private struct TextRow: View {
     let message: Message
-    let tail: Bool
     @Binding var held: HeldBubble?
     @State private var reveal: Reveal
     @State private var pressed = false
     @State private var frame = FrameBox()
 
-    init(message: Message, tail: Bool, held: Binding<HeldBubble?>) {
+    init(message: Message, held: Binding<HeldBubble?>) {
         self.message = message
-        self.tail = tail
         _held = held
         _reveal = State(initialValue: Reveal(streaming: message.streaming))
     }
@@ -214,7 +194,7 @@ private struct TextRow: View {
 
     private var bubble: some View {
         let text = reveal.shown == Int.max ? message.text : BubbleText.cut(message.text, reveal.shown)
-        return Bubble(text: BubbleText.make(text), mine: message.mine, tail: tail)
+        return Bubble(text: BubbleText.make(text), mine: message.mine)
             .scaleEffect(pressed ? 0.97 : 1)
             .animation(Look.spring, value: pressed)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame.value = $0 }
@@ -270,7 +250,7 @@ private struct SentPictures: View {
                 RemotePicture(path: path)
                     .aspectRatio(1, contentMode: .fit)
                     .frame(maxWidth: paths.count == 1 ? 200 : 118)
-                    .clipShape(.rect(cornerRadius: 18))
+                    .clipShape(.rect(cornerRadius: Look.round))
             }
         }
         .accessibilityElement(children: .ignore)
@@ -329,15 +309,23 @@ struct CardHead: View {
     let symbol: String
     let title: String
     let why: String?
+    /// Symbolen byts mot en bock när man har sagt ja.
+    var agreed = false
+    /// Ja kom nyss, så bocken trycks dit.
+    var live = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol)
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(Look.accentText)
-                .frame(width: 38, height: 38)
-                .background(Look.tint, in: .rect(cornerRadius: 11))
-                .accessibilityHidden(true)
+            if agreed {
+                Stamp(live: live)
+            } else {
+                Image(systemName: symbol)
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Look.accentText)
+                    .frame(width: 38, height: 38)
+                    .background(Look.tint, in: .rect(cornerRadius: 11))
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(Look.sans(17, .semibold, relativeTo: .headline))
@@ -371,21 +359,25 @@ struct DoneLine: View {
 private struct SuggestCard: View {
     let store: Store
     let message: Message
+    @State private var live = false
 
     var body: some View {
+        let started = message.state == "started"
         VStack(alignment: .leading, spacing: 14) {
-            CardHead(symbol: "lightbulb", title: message.text, why: message.data.why)
-            if message.state == "started" {
-                DoneLine(text: "Igång")
-            } else {
+            CardHead(symbol: "lightbulb", title: message.text, why: started ? "Igång" : message.data.why, agreed: started, live: live)
+            if !started {
                 HStack(spacing: 8) {
                     Pill(title: "Dölj") { store.act(message, state: "hidden") }
-                    Pill(title: "Starta", kind: .go) { store.act(message, state: "started") }
+                    Pill(title: "Starta", kind: .go, yes: true) {
+                        live = true
+                        store.act(message, state: "started")
+                    }
                 }
             }
         }
         .padding(16)
         .cardSurface()
+        .animation(Look.spring, value: message.state)
     }
 }
 
@@ -393,30 +385,34 @@ private struct CalendarCard: View {
     let store: Store
     let message: Message
     @State private var adding = false
+    @State private var live = false
 
     var body: some View {
+        let added = message.state == "added"
+        let why = [added ? "Inlagt" : nil, CalendarLink.when(message.data), message.data.plats].compactMap { $0 }.joined(separator: "\n")
         VStack(alignment: .leading, spacing: 14) {
-            CardHead(symbol: "calendar", title: message.text, why: [CalendarLink.when(message.data), message.data.plats].compactMap { $0 }.joined(separator: "\n"))
-            if message.state == "added" {
-                DoneLine(text: "Inlagt", good: true)
-            } else if message.state == nil {
+            CardHead(symbol: "calendar", title: message.text, why: why, agreed: added, live: live)
+            if message.state == nil {
                 HStack(spacing: 8) {
                     Pill(title: "Nej tack") { store.act(message, state: "hidden") }
-                    Pill(title: "Lägg in", kind: .go) {
+                    Pill(title: "Lägg in", kind: .go, yes: true) {
                         guard !adding else { return }
                         adding = true
+                        live = true
                         Task {
                             await store.addToCalendar(message)
                             adding = false
                         }
                     }
                 }
-            } else {
+                .disabled(adding)
+            } else if !added {
                 DoneLine(text: "Inte inlagt", good: false)
             }
         }
         .padding(16)
         .cardSurface()
+        .animation(Look.spring, value: message.state)
     }
 }
 
@@ -457,7 +453,7 @@ private struct ThreadCard: View {
                 CardHead(symbol: "bubble.left", title: message.text, why: "Jag tar det i en egen tråd, så blir det lugnt här.")
                 HStack(spacing: 8) {
                     Pill(title: "Dölj") { store.act(message, state: "hidden") }
-                    Pill(title: "Starta", kind: .go) { store.act(message, state: "started") }
+                    Pill(title: "Starta", kind: .go, yes: true) { store.act(message, state: "started") }
                 }
             }
             .padding(16)
@@ -473,7 +469,7 @@ private struct ThreadCard: View {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.turn.down.right").foregroundStyle(Look.faint)
                 Text(message.text).foregroundStyle(Look.ink).lineLimit(1)
-                if let note = note(thread) { Text(note.text).foregroundStyle(note.color) }
+                if let note = note(thread) { Text(note.text).foregroundStyle(note.color).lineLimit(1) }
             }
             .font(Look.sans(16, relativeTo: .callout))
             .frame(minHeight: 44)
@@ -485,7 +481,7 @@ private struct ThreadCard: View {
 
     private func note(_ thread: ChatThread?) -> (text: String, color: Color)? {
         guard let thread else { return nil }
-        if thread.needs { return ("behöver dig", Look.amber) }
+        if thread.needs { return (thread.ask, Look.amber) }
         if thread.busy { return ("jobbar", Look.blue) }
         return thread.unread > 0 ? ("nya svar", Look.blue) : nil
     }
@@ -562,8 +558,8 @@ private struct ErrorRow: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(14)
-        .background(Look.bubble, in: .rect(cornerRadius: 19))
+        .padding(16)
+        .background(Look.bubble, in: .rect(cornerRadius: Look.round))
         .frame(maxWidth: 312, alignment: .leading)
     }
 }
@@ -741,8 +737,7 @@ private struct DocCard: View {
                 .allowsHitTesting(false)
         } else {
             DocPreview(text: doc.text)
-                .padding(.horizontal, 14)
-                .padding(.top, 14)
+                .padding(14)
                 .allowsHitTesting(false)
         }
     }
@@ -814,7 +809,7 @@ struct HoldMenu: View {
                     .accessibilityLabel("Stäng")
                     .accessibilityAddTraits(.isButton)
                 VStack(alignment: mine ? .trailing : .leading, spacing: 8) {
-                    Bubble(text: BubbleText.make(held.message.text), mine: mine, tail: mine)
+                    Bubble(text: BubbleText.make(held.message.text), mine: mine)
                         .frame(maxWidth: held.frame.width, maxHeight: bubble, alignment: .top)
                         .clipped()
                     menu

@@ -61,6 +61,8 @@ enum Look {
     static let page = pair(0xF9F9F7, 0x141413)
     static let menu = pair(0xEFEEEA, 0x1C1C1A)
     static let bubble = pair(0xEDEDEB, 0x2A2A28)
+    /// Bubblornas hörn. En ensam rad blir helt rund.
+    static let round: CGFloat = 24
     static let mine = pair(0xEFCBBC, 0x6B3A29)
     static let panel = pair(0xF3F3F1, 0x1F1F1D)
     static let card = pair(0xFFFFFF, 0x232321)
@@ -121,6 +123,14 @@ enum Haptics {
     static func tap() { UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.7) }
     static func hold() { UIImpactFeedbackGenerator(style: .medium).impactOccurred(intensity: 0.8) }
     static func landed() { UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.6) }
+    /// Ett ja: ett tydligt tryck och ett mjukare efter, som en stämpel.
+    static func yes() {
+        UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.75)
+        Task {
+            try? await Task.sleep(for: .milliseconds(85))
+            UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.9)
+        }
+    }
     static func warning() { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
 }
 
@@ -139,11 +149,13 @@ struct Pill: View {
     let title: String
     var kind = Kind.plain
     var wide = true
+    /// Svarar man ja känns det mer.
+    var yes = false
     let action: () -> Void
 
     var body: some View {
         Button {
-            Haptics.tap()
+            if yes { Haptics.yes() } else { Haptics.tap() }
             action()
         } label: {
             Text(title)
@@ -168,6 +180,41 @@ struct Pill: View {
     }
     private var back: Color { kind == .go ? Look.ink : Look.card }
     private var edge: Color { kind == .go ? Look.ink : Look.edge }
+}
+
+/// Bocken på ett kort man har sagt ja till. Den trycks dit när man svarar, annars står den bara där.
+struct Stamp: View {
+    let live: Bool
+    @State private var down = false
+    @Environment(\.accessibilityReduceMotion) private var calm
+
+    private struct Tick: Shape {
+        func path(in rect: CGRect) -> Path {
+            Path { path in
+                path.move(to: CGPoint(x: rect.minX, y: rect.minY + rect.height * 0.55))
+                path.addLine(to: CGPoint(x: rect.minX + rect.width * 0.36, y: rect.minY + rect.height * 0.88))
+                path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + rect.height * 0.14))
+            }
+        }
+    }
+
+    var body: some View {
+        let on = down || !live || calm
+        ZStack {
+            Circle()
+                .fill(Look.accent)
+                .scaleEffect(on ? 1 : 0.15)
+                .animation(.spring(response: 0.36, dampingFraction: 0.5), value: on)
+            Tick()
+                .trim(from: 0, to: on ? 1 : 0)
+                .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                .padding(11.5)
+                .animation(.easeOut(duration: 0.26).delay(0.16), value: on)
+        }
+        .frame(width: 38, height: 38)
+        .onAppear { down = true }
+        .accessibilityHidden(true)
+    }
 }
 
 struct RoundButton: View {

@@ -76,9 +76,9 @@ struct MachineCard: View {
 
     @ViewBuilder private var picture: some View {
         if let image = screen.image, machine != nil {
-            Image(uiImage: image).resizable().scaledToFit()
+            Image(uiImage: image).resizable().scaledToFill()
         } else if let path = message.data.image {
-            RemotePicture(path: path).aspectRatio(390.0 / 720.0, contentMode: .fit)
+            RemotePicture(path: path).aspectRatio(390.0 / 720.0, contentMode: .fill)
         } else {
             Rectangle().fill(Look.panel).frame(height: 196).overlay {
                 Image(systemName: "globe").font(.system(size: 30, weight: .light)).foregroundStyle(Look.faint)
@@ -119,7 +119,7 @@ struct MachineCard: View {
             return count == 0 ? "Klar" : "Klar, \(count) steg"
         }
         switch machine.state {
-        case .waiting: return machine.reason ?? "Behöver dig"
+        case .waiting: return machine.reason ?? "Väntar på dig"
         case .yours: return "Du styr"
         case .done: return "Öppen, väntar på nästa uppdrag"
         default: return machine.step ?? "Jobbar"
@@ -138,24 +138,32 @@ struct MachineCard: View {
 struct ApproveCard: View {
     let store: Store
     let message: Message
+    var agree: () -> Void = {}
+    @State private var live = false
 
     var body: some View {
+        let agreed = message.state == "yes"
         VStack(alignment: .leading, spacing: 14) {
-            CardHead(symbol: "hand.raised", title: message.text, why: why)
+            CardHead(symbol: "hand.raised", title: message.text, why: agreed ? "Du sa ja" : why, agreed: agreed, live: live)
             switch message.state {
             case nil:
                 HStack(spacing: 8) {
                     Pill(title: "Nej") { store.act(message, state: "no") }
-                    Pill(title: "Ja, gör det", kind: .go) { store.act(message, state: "yes") }
+                    Pill(title: "Ja, gör det", kind: .go, yes: true) {
+                        live = true
+                        agree()
+                        store.act(message, state: "yes")
+                    }
                 }
                 .accessibilityIdentifier("godkann")
-            case "yes": DoneLine(text: "Du sa ja")
+            case "yes": EmptyView()
             case "no": DoneLine(text: "Du sa nej", good: false)
             default: DoneLine(text: "Tiden gick ut. Inget gjordes.", good: false)
             }
         }
         .padding(16)
         .cardSurface()
+        .animation(Look.spring, value: message.state)
     }
 
     private var why: String? {
@@ -192,7 +200,12 @@ struct MachineView: View {
 
     private var machine: Machine? { store.machines[thread] }
     private var mine: Bool { machine?.state == .yours }
-    private var approval: Message? { store.messages[thread]?.last { $0.sort == .approve && $0.state == nil } }
+    /// Kortet man nyss sa ja till ligger kvar tills bocken har hunnit synas.
+    @State private var agreed: String?
+    @State private var tall: CGFloat = 280
+    private var approval: Message? {
+        store.messages[thread]?.last { $0.sort == .approve && ($0.state == nil || $0.state == "yes" && $0.id == agreed) }
+    }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -250,7 +263,7 @@ struct MachineView: View {
         guard let machine else { return ("Stängd", Look.muted) }
         switch machine.state {
         case .yours: return ("Du styr", Look.accentText)
-        case .waiting: return (machine.reason ?? "Behöver dig", Look.amber)
+        case .waiting: return (machine.reason ?? "Väntar på dig", Look.amber)
         case .done: return ("Vilar", Look.muted)
         default: return (machine.step ?? "Duet jobbar", Look.blue)
         }
@@ -333,7 +346,22 @@ struct MachineView: View {
 
     @ViewBuilder private var bottom: some View {
         VStack(spacing: 10) {
-            if let approval, !mine { ApproveCard(store: store, message: approval) }
+            if let approval, !mine {
+                // Långa frågor går att rulla, så att knapparna alltid nås.
+                ScrollView {
+                    ApproveCard(store: store, message: approval) { agreed = approval.id }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
+                }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: min(tall, 280))
+                    .id(approval.id)
+                    .task(id: agreed) {
+                        guard agreed != nil else { return }
+                        do { try await Task.sleep(for: .milliseconds(1100)) } catch { return }
+                        withAnimation(Look.spring) { agreed = nil }
+                    }
+            }
             if mine {
                 if typing { keyboard }
                 HStack(spacing: 8) {

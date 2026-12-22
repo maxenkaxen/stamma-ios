@@ -66,6 +66,9 @@ private struct IndexedDocBlock: Identifiable {
 
 struct DocPreview: View {
     let text: String
+    /// Tonar bara ut när allt inte får plats.
+    @State private var spills = false
+    private static let room: CGFloat = 150
 
     init(text: String) {
         self.text = text
@@ -78,9 +81,11 @@ struct DocPreview: View {
 
         DocPreviewContent(plan: plan)
             .frame(maxWidth: .infinity, alignment: .topLeading)
-            .frame(maxHeight: 150, alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: Bool.self) { $0.size.height > Self.room + 1 } action: { spills = $0 }
+            .frame(maxHeight: Self.room, alignment: .topLeading)
             .clipped()
-            .modifier(DocBottomFadeModifier(enabled: plan.shouldFade))
+            .modifier(DocBottomFadeModifier(enabled: spills))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(voiceOverSummary.isEmpty ? "Tomt dokument" : voiceOverSummary)
     }
@@ -1698,7 +1703,6 @@ private struct DocPreviewPlan {
     }
 
     let mode: Mode
-    let shouldFade: Bool
 
     static func make(from blocks: [DocBlock]) -> DocPreviewPlan {
         let allStats: [DocBlock.Stat] = blocks.flatMap { block -> [DocBlock.Stat] in
@@ -1709,23 +1713,20 @@ private struct DocPreviewPlan {
         }
         if !allStats.isEmpty {
             let shown: [DocBlock.Stat] = Array(allStats.prefix(4))
-            let fade: Bool = allStats.count > 2 || blocks.count > 1
-            return DocPreviewPlan(mode: .stats(shown), shouldFade: fade)
+            return DocPreviewPlan(mode: .stats(shown))
         }
 
         for block in blocks {
             if case .bars(let title, let items) = block.kind, !items.isEmpty {
                 let shown: [DocBlock.Bar] = Array(items.prefix(4))
-                let fade: Bool = items.count >= 4 || blocks.count > 1
-                return DocPreviewPlan(mode: .bars(title: title, shown), shouldFade: fade)
+                return DocPreviewPlan(mode: .bars(title: title, shown))
             }
         }
 
         for block in blocks {
             if case .timeline(_, let stops) = block.kind, !stops.isEmpty {
                 let shown: [DocBlock.Stop] = Array(stops.prefix(4))
-                let fade: Bool = stops.count >= 3 || blocks.count > 1
-                return DocPreviewPlan(mode: .timeline(shown), shouldFade: fade)
+                return DocPreviewPlan(mode: .timeline(shown))
             }
         }
 
@@ -1737,21 +1738,16 @@ private struct DocPreviewPlan {
                 if !clean.isEmpty { firstHeading = clean }
             case .checks(let items) where !items.isEmpty:
                 let shown: [DocBlock.CheckItem] = Array(items.prefix(4))
-                let fade: Bool = items.count >= 4 || blocks.count > (firstHeading == nil ? 1 : 2)
-                return DocPreviewPlan(mode: .checks(heading: firstHeading, shown), shouldFade: fade)
+                return DocPreviewPlan(mode: .checks(heading: firstHeading, shown))
             case .bullets(let items) where !items.isEmpty:
                 let shown: [DocBlock.ListItem] = Array(items.prefix(4))
-                let fade: Bool = items.count >= 4 || blocks.count > (firstHeading == nil ? 1 : 2)
                 return DocPreviewPlan(
-                    mode: .list(heading: firstHeading, items: shown, startNumber: nil),
-                    shouldFade: fade
+                    mode: .list(heading: firstHeading, items: shown, startNumber: nil)
                 )
             case .numbers(let items, let start) where !items.isEmpty:
                 let shown: [DocBlock.ListItem] = Array(items.prefix(4))
-                let fade: Bool = items.count >= 4 || blocks.count > (firstHeading == nil ? 1 : 2)
                 return DocPreviewPlan(
-                    mode: .list(heading: firstHeading, items: shown, startNumber: start),
-                    shouldFade: fade
+                    mode: .list(heading: firstHeading, items: shown, startNumber: start)
                 )
             default:
                 break
@@ -1759,7 +1755,6 @@ private struct DocPreviewPlan {
         }
 
         var previewLines: [(text: String, isHeading: Bool)] = []
-        var totalLines: Int = 0
         for block in blocks {
             let isHeading: Bool
             if case .heading = block.kind {
@@ -1768,15 +1763,12 @@ private struct DocPreviewPlan {
                 isHeading = false
             }
             for line in DocText.blockPlainLines(block) {
-                totalLines += 1
                 if previewLines.count < 5 {
                     previewLines.append((text: line, isHeading: isHeading))
                 }
             }
         }
-        let totalChars: Int = previewLines.reduce(0) { $0 + $1.text.count }
-        let fade: Bool = totalLines > 3 || totalChars > 110
-        return DocPreviewPlan(mode: .lines(previewLines), shouldFade: fade)
+        return DocPreviewPlan(mode: .lines(previewLines))
     }
 }
 
@@ -2056,7 +2048,7 @@ private struct DocBottomFadeModifier: ViewModifier {
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: 28)
+                    .frame(height: 18)
                 }
             )
         } else {

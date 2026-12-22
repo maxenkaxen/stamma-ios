@@ -435,6 +435,12 @@ enum DocText {
 
     // MARK: - Inline-markdown (strikt O(n), tål halvfärdig text, noll HTML)
 
+    /// Tal hålls ihop med sina tusental och enheter, så att "1 200 kr" aldrig delas på två rader.
+    static func tight(_ text: String) -> String {
+        text.replacingOccurrences(of: "(?<=[0-9]) (?=[0-9]{3}(?![0-9])|(?:kr|km|mil|min|kg|st|%)(?![a-zåäö]))",
+                                  with: "\u{00A0}", options: .regularExpression)
+    }
+
     static func inline(_ text: String) -> AttributedString {
         let nodes: [DocInline] = parseInline(text)
         var result: AttributedString = AttributedString()
@@ -1074,7 +1080,7 @@ enum DocText {
                 if let link = link {
                     container[AttributeScopes.FoundationAttributes.LinkAttribute.self] = link
                 }
-                output.append(AttributedString(str, attributes: container))
+                output.append(AttributedString(tight(str), attributes: container))
             case .lineBreak:
                 output.append(AttributedString("\n"))
             case .code(let str):
