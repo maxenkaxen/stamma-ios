@@ -19,7 +19,14 @@ struct MessageRow: View {
     }
 
     var body: some View {
-        if !hidden {
+        if message.mine, let routine = message.data.rutin {
+            Label(routine, systemImage: "arrow.trianglehead.2.clockwise")
+                .font(Look.sans(13.5, .medium, relativeTo: .footnote))
+                .foregroundStyle(Look.faint)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 22)
+                .accessibilityLabel("Rutinen " + routine)
+        } else if !hidden {
             VStack(alignment: message.mine ? .trailing : .leading, spacing: 0) {
                 if gap { stamp }
                 quote
@@ -28,6 +35,10 @@ struct MessageRow: View {
             }
             .frame(maxWidth: .infinity, alignment: message.mine ? .trailing : .leading)
             .padding(.top, top)
+            .background {
+                RoundedRectangle(cornerRadius: 20).fill(Look.accent.opacity(store.spot == message.row ? 0.16 : 0)).padding(-6)
+            }
+            .animation(.easeInOut(duration: 0.4), value: store.spot)
             .modifier(Entrance(fresh: store.fresh.contains(message.row), mine: message.mine))
         }
     }
@@ -84,6 +95,7 @@ struct MessageRow: View {
         case .error: ErrorRow(store: store, message: message)
         case .dator: MachineCard(store: store, message: message)
         case .approve: ApproveCard(store: store, message: message)
+        case .rutin: RoutineCard(store: store, message: message)
         }
     }
 }
@@ -368,6 +380,31 @@ private struct SuggestCard: View {
                 HStack(spacing: 8) {
                     Pill(title: "Dölj") { store.act(message, state: "hidden") }
                     Pill(title: "Starta", kind: .go) { store.act(message, state: "started") }
+                }
+            }
+        }
+        .padding(16)
+        .cardSurface()
+    }
+}
+
+private struct RoutineCard: View {
+    let store: Store
+    let message: Message
+
+    var body: some View {
+        let routine = store.routines.first { $0.id == message.data.routineId }
+        let when: String? = message.data.when.map { $0.prefix(1).uppercased() + $0.dropFirst() }
+        VStack(alignment: .leading, spacing: 14) {
+            CardHead(symbol: message.data.kind == "uppdrag" ? "arrow.trianglehead.2.clockwise" : "bell", title: message.text, why: routine?.when ?? when)
+            if message.state == "removed" {
+                DoneLine(text: "Borttagen", good: false)
+            } else if routine == nil {
+                DoneLine(text: "Inte aktiv längre", good: false)
+            } else {
+                HStack(spacing: 8) {
+                    Pill(title: "Ta bort") { store.act(message, state: "removed") }
+                    Pill(title: "Ändra") { store.sheet = .routines }
                 }
             }
         }

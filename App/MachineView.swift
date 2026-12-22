@@ -208,6 +208,10 @@ struct MachineView: View {
         }
         .onChange(of: machine?.state) { if !mine { stopTyping() } }
         .onChange(of: machine == nil) { if machine == nil { store.watching = nil } }
+        // Går man tillbaka till chatten är webbläsaren tillbakalämnad, annars väntar Duet i onödan.
+        .onDisappear {
+            if mine { Task { await store.machine(thread, "return") } }
+        }
         .confirmationDialog("Stänga webbläsaren?", isPresented: $closing, titleVisibility: .visible) {
             Button("Stäng webbläsaren", role: .destructive) { act("close") }
         } message: { Text("Det som är ifyllt på sidan försvinner.") }

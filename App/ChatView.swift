@@ -191,6 +191,7 @@ private struct ChatList: View {
         } action: { _, now in
             far = now
         }
+        .onChange(of: store.spot) { if let row = store.spot { withAnimation(Look.glide) { place.scrollTo(id: row, anchor: .center) } } }
         .onChange(of: store.sent) { withAnimation(Look.glide) { place.scrollTo(edge: .bottom) } }
         .overlay { if store.list?.isEmpty == true { empty } }
         .overlay(alignment: .bottomTrailing) { down }
@@ -323,12 +324,13 @@ private struct MainFace: View {
 
     var body: some View {
         let busy = store.here?.busy == true
+        let asleep = !busy && store.settings.night?.on == true && Calendar.current.component(.hour, from: Date()) < 6
         VStack(spacing: -7) {
             Button {
                 Haptics.tap()
                 store.talking = true
             } label: {
-                Figure(mode: busy ? .think : .idle, size: 62)
+                Figure(mode: busy ? .think : asleep ? .sleep : .idle, size: 62)
                     .frame(width: 64, height: 64)
                     .contentShape(.circle)
             }
@@ -345,6 +347,13 @@ private struct MainFace: View {
                     .padding(.vertical, 6)
                     .glassEffect(.regular, in: .capsule)
                     .transition(.scale(scale: 0.8, anchor: .top).combined(with: .opacity))
+            } else if asleep {
+                Text("Sover")
+                    .font(Look.sans(13, .medium, relativeTo: .footnote))
+                    .foregroundStyle(Look.faint)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .glassEffect(.regular, in: .capsule)
             }
         }
         .frame(maxWidth: 230)

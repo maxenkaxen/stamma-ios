@@ -11,6 +11,8 @@ struct ChatThread: Codable, Identifiable, Equatable {
     var needs: Bool
     var updatedAt: Double
     var last: String
+    /// Egen tänknivå. Saknas den gäller den i inställningarna.
+    var effort: String?
 }
 
 struct BrowserStep: Codable, Equatable {
@@ -40,10 +42,14 @@ struct MessageData: Codable, Equatable {
     var host: String?
     var button: String?
     var klocka: Bool?
+    /// Namnet på rutinen som skickade meddelandet.
+    var rutin: String?
+    var routineId: String?
+    var when: String?
 }
 
 struct Message: Codable, Identifiable, Equatable {
-    enum Kind: String { case text, suggest, draft, choice, doc, thread, error, dator, approve }
+    enum Kind: String { case text, suggest, draft, choice, doc, thread, error, dator, approve, rutin }
     let id: String
     let threadId: String
     let role: String
@@ -111,6 +117,64 @@ struct Settings: Codable, Equatable {
     var name = ""
     var brief = Brief()
     var effort = "low"
+    struct Night: Codable, Equatable { var on = true }
+    var night: Night?
+}
+
+/// Något som händer på ett visst klockslag: en påminnelse, eller ett uppdrag som servern kör.
+struct Routine: Codable, Identifiable, Equatable {
+    let id: String
+    var title: String
+    var text: String
+    var kind: String
+    var time: String
+    /// 1 är måndag. Saknas när rutinen bara gäller ett datum.
+    var days: [Int]?
+    var date: String?
+    var on: Bool
+    var threadId: String
+
+    static let short = ["mån", "tis", "ons", "tors", "fre", "lör", "sön"]
+    private static let long = ["Måndagar", "Tisdagar", "Onsdagar", "Torsdagar", "Fredagar", "Lördagar", "Söndagar"]
+    private static let months = ["januari", "februari", "mars", "april", "maj", "juni", "juli", "augusti", "september", "oktober", "november", "december"]
+
+    var isTask: Bool { kind == "uppdrag" }
+    var symbol: String { isTask ? "arrow.trianglehead.2.clockwise" : "bell" }
+    var hour: Int { Int(time.prefix(2)) ?? 0 }
+    var minute: Int { Int(time.suffix(2)) ?? 0 }
+    var when: String { day + " kl. " + time }
+
+    private var day: String {
+        if let date {
+            let parts = date.split(separator: "-").compactMap { Int($0) }
+            guard parts.count == 3, (1...12).contains(parts[1]) else { return date }
+            return "\(parts[2]) \(Self.months[parts[1] - 1])"
+        }
+        let days = (self.days ?? []).filter { (1...7).contains($0) }.sorted()
+        if days.count == 7 { return "Varje dag" }
+        if days == [1, 2, 3, 4, 5] { return "Vardagar" }
+        if days == [6, 7] { return "Helger" }
+        if days.count == 1 { return Self.long[days[0] - 1] }
+        let names = days.map { Self.short[$0 - 1] }.joined(separator: ", ")
+        return names.prefix(1).uppercased() + names.dropFirst()
+    }
+}
+
+/// Minnet som är hämtat från det vanliga Claude.
+struct ClaudeMemory: Codable, Equatable {
+    let at: Double
+    let files: [String]
+}
+
+struct SearchHit: Codable, Identifiable, Equatable {
+    let id: String
+    let threadId: String
+    let thread: String
+    var messageId: String?
+    var docId: String?
+    let at: Double
+    let text: String
+    let kind: String
 }
 
 struct Usage: Codable, Equatable {
@@ -148,6 +212,8 @@ struct Snapshot: Decodable {
     let settings: Settings
     let usage: Usage?
     let datorer: [Machine]?
+    var rutiner: [Routine]?
+    var claude: ClaudeMemory?
 }
 
 struct ThreadPage: Decodable {
@@ -177,4 +243,6 @@ struct ServerEvent: Decodable {
     var memory: [Memory]?
     var settings: Settings?
     var dator: Machine?
+    var rutiner: [Routine]?
+    var claude: ClaudeMemory?
 }

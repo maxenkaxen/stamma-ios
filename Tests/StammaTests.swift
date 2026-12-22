@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 import XCTest
 @testable import Stamma
 
@@ -241,5 +242,56 @@ final class StyleTests: XCTestCase {
         UIColor(color).resolvedColor(with: UITraitCollection(userInterfaceStyle: style)).getRed(&r, green: &g, blue: &b, alpha: &a)
         func linear(_ c: CGFloat) -> Double { c <= 0.03928 ? Double(c) / 12.92 : pow((Double(c) + 0.055) / 1.055, 2.4) }
         return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+}
+
+final class RoutineTests: XCTestCase {
+    private func routine(_ days: [Int]?, date: String? = nil, kind: String = "påminnelse") -> Routine {
+        Routine(id: "a", title: "Ring", text: "Ring Vera", kind: kind, time: "07:05", days: days, date: date, on: true, threadId: "allt")
+    }
+
+    func testWhen() {
+        XCTAssertEqual(routine([5]).when, "Fredagar kl. 07:05")
+        XCTAssertEqual(routine([1, 2, 3, 4, 5, 6, 7]).when, "Varje dag kl. 07:05")
+        XCTAssertEqual(routine([1, 4]).when, "Mån, tors kl. 07:05")
+        XCTAssertEqual(routine(nil, date: "2026-12-24").when, "24 december kl. 07:05")
+    }
+
+    @MainActor func testReminders() throws {
+        XCTAssertEqual(LocalAlerts.requests(for: routine([1, 2, 3, 4, 5, 6, 7])).count, 1)
+        let requests = LocalAlerts.requests(for: routine([1, 7]))
+        let parts = requests.compactMap { ($0.trigger as? UNCalendarNotificationTrigger)?.dateComponents }
+        XCTAssertEqual(parts.map(\.weekday), [2, 1])
+        XCTAssertEqual(parts.map(\.hour), [7, 7])
+        XCTAssertEqual(requests.first?.content.body, "Ring Vera")
+        let once = try XCTUnwrap(LocalAlerts.requests(for: routine(nil, date: "2026-12-24")).first)
+        XCTAssertEqual(once.trigger?.repeats, false)
+    }
+
+    func testOlderServerStillWorks() throws {
+        let raw = #"{"threads":[],"memory":[],"settings":{"name":"","brief":{"on":false,"time":"07:30"},"effort":"low"},"usage":null}"#
+        let state = try JSONDecoder().decode(Snapshot.self, from: Data(raw.utf8))
+        XCTAssertNil(state.rutiner)
+        XCTAssertNil(state.settings.night)
+    }
+}
+
+final class CurlTests: XCTestCase {
+    /// Linjen vänder bakåt högst en gång: en ögla, aldrig flera i rad.
+    func testNeverMoreThanOneLoop() {
+        for step in 0..<40 {
+            var backwards = 0
+            var going = false
+            var before = -Double.infinity
+            for i in 0...400 {
+                let u: Double = -0.74 + 1.48 * Double(i) / 400
+                let x = Double(Curl.point(u, r: 1, half: 0.74, turn: Double(step) / 40).x)
+                let back = x < before - 1e-9
+                if back, !going { backwards += 1 }
+                going = back
+                before = x
+            }
+            XCTAssertLessThanOrEqual(backwards, 1)
+        }
     }
 }

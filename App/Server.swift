@@ -143,6 +143,21 @@ struct Server: Codable, Equatable {
     }
     func forget(_ memory: String) async throws { try await load("DELETE", "/api/memory/\(memory)") }
     func change(_ settings: [String: Any]) async throws { try await load("PATCH", "/api/settings", settings) }
+    func change(routine id: String, _ body: [String: Any]) async throws { try await load("PATCH", "/api/rutiner/\(id)", body) }
+    func remove(routine id: String) async throws { try await load("DELETE", "/api/rutiner/\(id)") }
+    func search(_ words: String) async throws -> [SearchHit] {
+        struct Reply: Decodable { let hits: [SearchHit] }
+        return try JSONDecoder().decode(Reply.self, from: await load("POST", "/api/sok", ["q": words])).hits
+    }
+    /// Utan fil tas det hämtade minnet bort.
+    func claudeMemory(_ name: String?, _ data: Data?) async throws -> ClaudeMemory? {
+        struct Reply: Decodable { let claude: ClaudeMemory? }
+        let raw: Data
+        if let name, let data {
+            raw = try await load("POST", "/api/claude-minne", ["name": name, "data": data.base64EncodedString()])
+        } else { raw = try await load("DELETE", "/api/claude-minne") }
+        return try JSONDecoder().decode(Reply.self, from: raw).claude
+    }
     func file(_ path: String) async throws -> Data { try await load("GET", path) }
 
     func notices(after: Double) async throws -> [Notice] {

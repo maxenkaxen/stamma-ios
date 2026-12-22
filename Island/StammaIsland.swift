@@ -105,7 +105,7 @@ private struct MiniFigure: View {
     var body: some View {
         ZStack {
             Circle().fill(Ink.clay)
-            Loop(phase: Double(pose) * 0.9, energy: working ? 1 : 0)
+            Loop(phase: 0.3 + Double(pose) * 0.36, energy: working ? 1 : 0)
                 .stroke(Ink.dark, style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round))
         }
         .animation(.smooth(duration: 1), value: pose)
@@ -127,14 +127,14 @@ private struct Loop: Shape {
 
     func path(in rect: CGRect) -> Path {
         let r = Double(rect.width) / 2
-        let gap: Double = r * (0.92 - 0.42 * energy)
-        let tall: Double = r * (0.24 + 0.24 * energy)
+        let half: Double = r * 0.72
         var path = Path()
-        for i in 0...60 {
-            let u: Double = r * 0.62 * (Double(i) / 30 - 1)
-            let angle: Double = u / gap * 2 * Double.pi - phase
-            let x: Double = r + u + r * 0.2 * energy * sin(angle)
-            let y: Double = r + tall / 2 - tall * (1 - cos(angle)) / 2
+        for i in 0...90 {
+            let u: Double = half * (Double(i) / 45 - 1)
+            let curl = Curl.point(u, r: r, half: half, turn: phase)
+            let rest: Double = r * 0.1 * sin(u / r * 5)
+            let x: Double = r + u + (Double(curl.x) - u) * energy
+            let y: Double = r + rest + (Double(curl.y) - rest) * energy
             let point = CGPoint(x: Double(rect.minX) + x, y: Double(rect.minY) + y)
             if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
         }

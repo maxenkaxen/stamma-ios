@@ -16,6 +16,10 @@ protocol Backend {
     func save(doc: String, text: String, version: Int) async throws
     func forget(_ memory: String) async throws
     func change(_ settings: [String: Any]) async throws
+    func change(routine id: String, _ body: [String: Any]) async throws
+    func remove(routine id: String) async throws
+    func search(_ words: String) async throws -> [SearchHit]
+    func claudeMemory(_ name: String?, _ data: Data?) async throws -> ClaudeMemory?
     func file(_ path: String) async throws -> Data
     func machine(_ thread: String, _ action: String) async throws -> Machine
     func input(_ thread: String, _ body: [String: Any]) async throws -> Server.InputReply
@@ -59,12 +63,13 @@ struct Draft: Equatable {
 @MainActor @Observable
 final class Store {
     enum Sheet: Identifiable, Equatable {
-        case doc(String), settings, thread
+        case doc(String), settings, thread, routines
         var id: String {
             switch self {
             case .doc(let id): "doc." + id
             case .settings: "settings"
             case .thread: "thread"
+            case .routines: "routines"
             }
         }
     }
@@ -78,6 +83,10 @@ final class Store {
     private(set) var memory: [Memory] = []
     private(set) var settings = Settings()
     private(set) var usage: Usage?
+    private(set) var claude: ClaudeMemory?
+    private(set) var routines: [Routine] = []
+    /// Raden man letade upp med sök. Listan rullar dit och lyser upp den en stund.
+    private(set) var spot: String?
     private(set) var at = ChatThread.mainID
     private(set) var hasOlder: Set<String> = []
     private(set) var offline = false
@@ -187,6 +196,10 @@ final class Store {
         memory = []
         settings = Settings()
         usage = nil
+        claude = nil
+        spot = nil
+        if !isDemo { LocalAlerts.schedule([]) }
+        routines = []
         at = ChatThread.mainID
         drafts = [:]
         sheet = nil
@@ -298,6 +311,8 @@ final class Store {
         if oldMemory == memory { memory = state.memory }
         if oldSettings == settings { settings = state.settings }
         usage = state.usage
+        claude = state.claude
+        put(state.rutiner ?? [], again: true)
         if !isDemo { LockScreen.shared.sync(threads) }
         if threads[at] == nil { at = ChatThread.mainID }
         let sending = Set(pending.values.map(\.threadId))
@@ -400,6 +415,8 @@ final class Store {
         case "docdelta": if let id = event.id, let text = event.text, docs[id]?.editing == true { docs[id]?.text += text }
         case "memory": if let memory = event.memory { self.memory = memory }
         case "settings": if let settings = event.settings { self.settings = settings }
+        case "rutiner": if let list = event.rutiner { put(list) }
+        case "claude": claude = event.claude
         case "dator": if let machine = event.dator { put(machine) }
         default: break
         }
@@ -670,6 +687,7 @@ final class Store {
         edit(&settings)
         var body: [String: Any] = [:]
         if settings.name != old.name { body["name"] = settings.name }
+        if settings.night != old.night { body["night"] = ["on": settings.night?.on ?? true] }
         if settings.effort != old.effort { body["effort"] = settings.effort }
         if settings.brief != old.brief { body["brief"] = ["on": settings.brief.on, "time": settings.brief.time] }
         guard !body.isEmpty else { return }
@@ -680,6 +698,103 @@ final class Store {
         guard let backend else { return }
         memory.removeAll { $0.id == item.id }
         Task { await attempt { try await backend.forget(item.id) } }
+    }
+
+    // MARK: Rutiner, sök och minnet från Claude
+
+    /// Vid varje start läggs påminnelserna om, för en rutin kan ha försvunnit medan appen var stängd.
+    private func put(_ list: [Routine], again: Bool = false) {
+        guard again || list != routines else { return }
+        routines = list
+        if !isDemo { LocalAlerts.schedule(list) }
+    }
+
+    func change(_ routine: Routine) {
+        guard let backend, let index = routines.firstIndex(where: { $0.id == routine.id }) else { return }
+        let old = routines[index]
+        guard old != routine else { return }
+        var list = routines
+        list[index] = routine
+        put(list)
+        var body: [String: Any] = [:]
+        if old.on != routine.on { body["on"] = routine.on }
+        if old.time != routine.time { body["time"] = routine.time }
+        if old.days != routine.days, let days = routine.days { body["days"] = days }
+        if old.date != routine.date, let date = routine.date { body["date"] = date }
+        Task {
+            guard await attempt({ try await backend.change(routine: routine.id, body) }) == nil,
+                  let now = routines.firstIndex(where: { $0.id == routine.id }), routines[now] == routine else { return }
+            var list = routines
+            list[now] = old
+            put(list)
+        }
+    }
+
+    func remove(_ routine: Routine) {
+        guard let backend else { return }
+        Task {
+            guard await attempt({ try await backend.remove(routine: routine.id) }) != nil else { return }
+            put(routines.filter { $0.id != routine.id })
+        }
+    }
+
+    /// Nil: som i inställningarna.
+    func think(_ level: String?, in thread: String) {
+        guard let backend, let old = threads[thread], old.effort != level else { return }
+        threads[thread]?.effort = level
+        let wanted: Any = level.map { $0 as Any } ?? NSNull()
+        Task {
+            if await attempt({ try await backend.patch(thread, ["effort": wanted]) }) == nil,
+               threads[thread]?.effort == level { threads[thread]?.effort = old.effort }
+        }
+    }
+
+    func search(_ words: String) async -> [SearchHit]? {
+        guard let backend else { return nil }
+        return await attempt { try await backend.search(words) }
+    }
+
+    func open(_ hit: SearchHit) async {
+        menuOpen = false
+        banner = nil
+        spot = nil
+        guard threads[hit.threadId] != nil else { return }
+        at = hit.threadId
+        await read()
+        guard at == hit.threadId else { return }
+        if let doc = hit.docId {
+            if docs[doc] != nil { sheet = .doc(doc) }
+            return
+        }
+        guard let id = hit.messageId else { return }
+        for _ in 0..<40 {
+            guard at == hit.threadId else { return }
+            if let message = messages[at]?.first(where: { $0.id == id }) {
+                spot = message.row
+                do { try await Task.sleep(for: .seconds(2.4)) } catch {}
+                if spot == message.row { spot = nil }
+                return
+            }
+            let before = messages[at]?.count ?? 0
+            _ = await older()
+            guard (messages[hit.threadId]?.count ?? 0) > before else { return }
+        }
+    }
+
+    func fetchClaude(_ url: URL) async {
+        guard let backend else { return }
+        let open = url.startAccessingSecurityScopedResource()
+        defer { if open { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else { return say("Filen gick inte att läsa.") }
+        guard data.count < 2_500_000 else { return say("Filen är för stor.") }
+        guard let found = await attempt({ try await backend.claudeMemory(url.lastPathComponent, data) }) else { return }
+        claude = found
+        say("Nu känner jag till det Claude minns")
+    }
+
+    func dropClaude() {
+        guard let backend else { return }
+        Task { if await attempt({ try await backend.claudeMemory(nil, nil) }) != nil { claude = nil } }
     }
 
     // MARK: Webbläsaren

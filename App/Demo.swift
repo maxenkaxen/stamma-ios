@@ -9,7 +9,14 @@ final class Demo: Backend {
     private var docs: [String: Doc] = [:]
     private var machine: Machine?
     private var memory = [Memory(id: "m1", text: "Flyger helst på morgonen"), Memory(id: "m2", text: "Äter inte skaldjur")]
-    private var settings = Settings(name: "Kim", brief: Settings.Brief(on: true, time: "07:30"), effort: "low")
+    private var settings = Settings(name: "Kim", brief: Settings.Brief(on: true, time: "07:30"), effort: "low", night: .init(on: true))
+    private var claude: ClaudeMemory?
+    private var routines = [
+        Routine(id: "r1", title: "Veckans matpriser", text: "Jämför priset på det vi brukar köpa i tre butiker och visa var det är billigast.",
+                kind: "uppdrag", time: "10:00", days: [7], date: nil, on: true, threadId: "allt"),
+        Routine(id: "r2", title: "Ring farmor", text: "Ring farmor och fråga om lördagen", kind: "påminnelse", time: "15:00", days: nil, date: "2027-01-09", on: true, threadId: "tal"),
+        Routine(id: "r3", title: "Träning", text: "Packa träningsväskan", kind: "påminnelse", time: "07:15", days: [1, 3, 5], date: nil, on: false, threadId: "allt"),
+    ]
     private var listener: AsyncThrowingStream<ServerEvent, Error>.Continuation?
     private var viewers: [UUID: AsyncThrowingStream<Data, Error>.Continuation] = [:]
     private var running: [String: Task<Void, Never>] = [:]
@@ -64,6 +71,11 @@ final class Demo: Backend {
         var pick = MessageData()
         pick.options = ["Lugnare lördag", "Utflykt till Tivoli"]
         add("rom", .choice, "Vill du ha en lugnare lördag, eller en utflykt till Tivoli?", pick, at: now - 9 * minute + 1)
+
+        var weekly = MessageData()
+        weekly.kind = "uppdrag"
+        weekly.routineId = "r1"
+        add("tal", .rutin, "Veckans matpriser", weekly, at: now - 1580 * minute)
 
         add("cykel", .text, "Hjälp mig sälja cykeln. Jag vill ha minst 4 000", at: now - 300 * minute, mine: true)
         add("cykel", .text, "Vera bjuder 3 800 kr och kan hämta idag. Det är 200 kr under din gräns, så jag föreslår att du möter på mitten.", at: now - 38 * minute)
@@ -249,7 +261,7 @@ final class Demo: Backend {
 
     func state() async throws -> Snapshot {
         Snapshot(threads: Array(threads.values), memory: memory, settings: settings, usage: Usage(fiveHour: 0.34, week: 0.52),
-                 datorer: machine.map { [$0] })
+                 datorer: machine.map { [$0] }, rutiner: routines, claude: claude)
     }
 
     func open(_ thread: String, before: Double?) async throws -> ThreadPage {
@@ -272,6 +284,7 @@ final class Demo: Backend {
     func patch(_ thread: String, _ body: [String: Any]) async throws {
         if let title = body["title"] as? String { threads[thread]?.title = title }
         if body["read"] != nil { threads[thread]?.unread = 0 }
+        if body.keys.contains("effort") { threads[thread]?.effort = body["effort"] as? String }
         summarize(thread)
     }
 
@@ -310,6 +323,7 @@ final class Demo: Backend {
             switch message.sort {
             case .suggest where state == "started": _ = try await send(thread, ["text": message.data.prompt ?? message.text])
             case .choice: _ = try await send(thread, ["text": state])
+            case .rutin: try await remove(routine: message.data.routineId ?? "")
             case .approve: decided(thread, yes: state == "yes")
             default: break
             }
@@ -349,9 +363,39 @@ final class Demo: Backend {
     func change(_ body: [String: Any]) async throws {
         if let name = body["name"] as? String { settings.name = name }
         if let effort = body["effort"] as? String { settings.effort = effort }
+        if let night = body["night"] as? [String: Any], let on = night["on"] as? Bool { settings.night = .init(on: on) }
         if let brief = body["brief"] as? [String: Any], let on = brief["on"] as? Bool, let time = brief["time"] as? String {
             settings.brief = Settings.Brief(on: on, time: time)
         }
+    }
+    func change(routine id: String, _ body: [String: Any]) async throws {
+        guard let index = routines.firstIndex(where: { $0.id == id }) else { throw ServerError.refused(404, "Rutinen finns inte längre.") }
+        if let on = body["on"] as? Bool { routines[index].on = on }
+        if let time = body["time"] as? String { routines[index].time = time }
+        if let days = body["days"] as? [Int] { routines[index].days = days }
+        if let date = body["date"] as? String { routines[index].date = date }
+        listener?.yield(ServerEvent(type: "rutiner", rutiner: routines))
+    }
+    func remove(routine id: String) async throws {
+        routines.removeAll { $0.id == id }
+        listener?.yield(ServerEvent(type: "rutiner", rutiner: routines))
+    }
+    func search(_ words: String) async throws -> [SearchHit] {
+        let wanted = words.lowercased()
+        var hits: [SearchHit] = []
+        for message in messages.values.joined() where message.text.lowercased().contains(wanted) {
+            hits.append(SearchHit(id: message.id, threadId: message.threadId, thread: threads[message.threadId]?.title ?? "", messageId: message.id,
+                                  at: message.at, text: DocText.plain(message.text, limit: 130), kind: message.mine ? "jag" : "svar"))
+        }
+        for doc in docs.values where (doc.title + doc.text).lowercased().contains(wanted) {
+            hits.append(SearchHit(id: doc.id, threadId: doc.threadId, thread: threads[doc.threadId]?.title ?? "", docId: doc.id,
+                                  at: doc.updatedAt, text: doc.title, kind: "dokument"))
+        }
+        return hits.sorted { $0.at > $1.at }
+    }
+    func claudeMemory(_ name: String?, _ data: Data?) async throws -> ClaudeMemory? {
+        claude = name.map { ClaudeMemory(at: Clock.now, files: [$0]) }
+        return claude
     }
     func file(_ path: String) async throws -> Data { page.jpeg() }
 

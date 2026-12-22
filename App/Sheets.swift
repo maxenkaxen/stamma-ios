@@ -1,10 +1,14 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: Menyn
 
 struct MenuView: View {
     let store: Store
     @State private var adding = false
+    @State private var words = ""
+    @State private var hits: [SearchHit]?
+    @FocusState private var searching: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -16,35 +20,105 @@ struct MenuView: View {
             .padding(.leading, 22)
             .padding(.trailing, 14)
             .padding(.vertical, 12)
+            field
             ScrollView {
                 VStack(spacing: 2) {
-                    ForEach(store.ordered) { thread in
-                        ThreadLine(thread: thread, here: thread.id == store.at) {
-                            Haptics.tap()
-                            store.go(thread.id)
-                        }
-                    }
+                    if clean.isEmpty { threads } else { results }
                 }
                 .padding(.horizontal, 10)
                 .padding(.bottom, 20)
             }
             .scrollIndicators(.hidden)
-            Button {
-                store.menuOpen = false
-                store.sheet = .settings
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "gearshape").font(.system(size: 18))
-                    Text("Inställningar").font(Look.sans(16.5))
-                    Spacer()
-                }
-                .foregroundStyle(Look.ink)
-                .padding(.horizontal, 24)
-                .frame(minHeight: 52)
-                .contentShape(.rect)
+            .scrollDismissesKeyboard(.immediately)
+            if !searching {
+                foot("Rutiner", "clock", .routines)
+                foot("Inställningar", "gearshape", .settings)
             }
-            .buttonStyle(.plain)
         }
+        .task(id: clean) {
+            guard !clean.isEmpty else {
+                hits = nil
+                return
+            }
+            do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
+            let found = await store.search(clean)
+            if !Task.isCancelled { hits = found ?? [] }
+        }
+        .onChange(of: store.menuOpen) {
+            guard !store.menuOpen else { return }
+            searching = false
+            words = ""
+        }
+        .onAppear { if store.isDemo, ProcessInfo.processInfo.arguments.contains("sok") { words = "Vera" } }
+    }
+
+    private var clean: String { words.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var field: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .medium)).foregroundStyle(Look.faint)
+            TextField("Sök i alla trådar", text: $words)
+                .font(Look.sans(16))
+                .focused($searching)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+                .tint(Look.accent)
+                .accessibilityIdentifier("sok")
+            if !words.isEmpty {
+                Button("Rensa", systemImage: "xmark.circle.fill") { words = "" }
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(Look.faint)
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 42)
+        .background(Look.selected, in: .capsule)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 10)
+    }
+
+    private var threads: some View {
+        ForEach(store.ordered) { thread in
+            ThreadLine(thread: thread, here: thread.id == store.at) {
+                Haptics.tap()
+                store.go(thread.id)
+            }
+        }
+    }
+
+    @ViewBuilder private var results: some View {
+        if let hits {
+            ForEach(hits) { hit in
+                HitLine(hit: hit) {
+                    Haptics.tap()
+                    Task { await store.open(hit) }
+                }
+            }
+            if hits.isEmpty {
+                Text("Inget hittades. Prova ett annat ord.")
+                    .font(Look.sans(15, relativeTo: .subheadline))
+                    .foregroundStyle(Look.muted)
+                    .padding(.top, 24)
+            }
+        }
+    }
+
+    private func foot(_ title: String, _ symbol: String, _ sheet: Store.Sheet) -> some View {
+        Button {
+            store.menuOpen = false
+            store.sheet = sheet
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: symbol).font(.system(size: 18)).frame(width: 24)
+                Text(title).font(Look.sans(16.5))
+                Spacer()
+            }
+            .foregroundStyle(Look.ink)
+            .padding(.horizontal, 22)
+            .frame(minHeight: 48)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
     }
 
     private func add() {
@@ -52,6 +126,48 @@ struct MenuView: View {
         Task {
             _ = await store.newThread()
             adding = false
+        }
+    }
+}
+
+private struct HitLine: View {
+    let hit: SearchHit
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: symbol).font(.system(size: 15)).foregroundStyle(Look.faint).frame(width: 20).padding(.top, 3)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text(hit.thread).font(Look.sans(15.5, .semibold, relativeTo: .headline)).foregroundStyle(Look.ink)
+                        Spacer(minLength: 0)
+                        Text(Clock.day(hit.at)).font(Look.sans(12.5, relativeTo: .caption)).foregroundStyle(Look.faint)
+                    }
+                    .lineLimit(1)
+                    if !hit.text.isEmpty {
+                        Text(hit.text)
+                            .font(Look.sans(14.5, relativeTo: .subheadline))
+                            .foregroundStyle(Look.muted)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .contentShape(.rect)
+        }
+        .buttonStyle(Press(scale: 0.98))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var symbol: String {
+        switch hit.kind {
+        case "dokument": "doc.text"
+        case "tråd": "bubble.left.and.bubble.right"
+        case "jag": "person"
+        default: "bubble.left"
         }
     }
 }
@@ -138,6 +254,7 @@ struct SheetView: View {
         case .doc(let id): DocSheet(store: store, id: id)
         case .settings: SettingsSheet(store: store)
         case .thread: ThreadSheet(store: store)
+        case .routines: RoutineSheet(store: store)
         }
     }
 }
@@ -294,6 +411,9 @@ private struct ThreadSheet: View {
                                 .onSubmit { store.rename(name) }
                         }
                     }
+                    if let thread {
+                        Section { ThinkPicker(store: store, thread: thread, title: "Hur mycket den tänker") }
+                    }
                     Section("Skapat här") {
                         if docs.isEmpty { Text("Inget än").foregroundStyle(Look.muted) }
                         ForEach(docs) { doc in
@@ -339,6 +459,7 @@ private struct SettingsSheet: View {
     let store: Store
     @State private var name = ""
     @State private var unpairing = false
+    @State private var picking = false
     @AppStorage(Style.key) private var style = Style.light
     @Environment(\.dismiss) private var dismiss
 
@@ -349,6 +470,7 @@ private struct SettingsSheet: View {
                     about
                     appearance
                     memories
+                    claude
                     Section {
                         NavigationLink { WatchPage() } label: { Label("Klockan", systemImage: "applewatch") }
                     }
@@ -417,6 +539,29 @@ private struct SettingsSheet: View {
                 .pickerStyle(.segmented)
             }
             .padding(.vertical, 4)
+            if let main = store.threads[ChatThread.mainID] { ThinkPicker(store: store, thread: main, title: "I Allt och på klockan") }
+            Toggle("Arbeta på natten", isOn: Binding(get: { store.settings.night?.on ?? true }, set: { on in store.change { $0.night = .init(on: on) } }))
+        } footer: {
+            Text("På natten förbereder jag morgonen och städar minnet, alltid på nivån Snabb. Varje tråd kan ha en egen nivå under trådens namn.")
+        }
+    }
+
+    private var claude: some View {
+        Section {
+            if let found = store.claude {
+                HStack {
+                    Text(found.files.count == 1 ? "1 ämne" : "\(found.files.count) ämnen")
+                    Spacer()
+                    Text("Hämtat " + Clock.day(found.at).lowercased()).foregroundStyle(Look.muted)
+                }
+                Button("Ta bort det hämtade", role: .destructive) { store.dropClaude() }
+            }
+            Button(store.claude == nil ? "Välj filen från Claude" : "Hämta på nytt", systemImage: "square.and.arrow.down") { picking = true }
+        } header: { Text("Minnet från Claude") } footer: {
+            Text("Öppna Claude på datorn: Settings, Your Claude, Export memory. Spara filen i iCloud Drive och välj den här.")
+        }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.zip, .plainText, UTType(filenameExtension: "md") ?? .text]) { result in
+            if case .success(let url) = result { Task { await store.fetchClaude(url) } }
         }
     }
 
@@ -468,6 +613,155 @@ private struct SettingsSheet: View {
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct ThinkPicker: View {
+    let store: Store
+    let thread: ChatThread
+    let title: String
+
+    var body: some View {
+        Picker(title, selection: Binding(get: { thread.effort ?? "" }, set: { store.think($0.isEmpty ? nil : $0, in: thread.id) })) {
+            Text("Som vanligt").tag("")
+            Text("Snabb").tag("low")
+            Text("Lagom").tag("medium")
+            Text("Grundlig").tag("high")
+        }
+        .pickerStyle(.menu)
+    }
+}
+
+// MARK: Rutiner
+
+private struct RoutineSheet: View {
+    let store: Store
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if store.routines.isEmpty { Text("Inga rutiner än").foregroundStyle(Look.muted) }
+                    ForEach(store.routines) { row($0) }
+                } footer: { Text(hint) }
+                .listRowBackground(Look.card)
+            }
+            .scrollContentBackground(.hidden)
+            .background(Look.page)
+            .navigationTitle("Rutiner")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Stäng", systemImage: "xmark") { dismiss() } } }
+        }
+        .tint(Look.accentText)
+        .presentationBackground(Look.page)
+        .presentationCornerRadius(34)
+    }
+
+    private let hint = "Be om en ny i chatten, till exempel ”påminn mig i morgon kl. 15” eller ”kolla veckans matpriser varje söndag”."
+
+    private func row(_ routine: Routine) -> some View {
+        NavigationLink { RoutinePage(store: store, id: routine.id) } label: {
+            HStack(spacing: 14) {
+                Image(systemName: routine.symbol).font(.system(size: 17)).foregroundStyle(routine.on ? Look.accentText : Look.faint).frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(routine.title).foregroundStyle(routine.on ? Look.ink : Look.faint)
+                    Text(routine.on ? routine.when : "Avstängd").font(Look.sans(14.5, relativeTo: .subheadline)).foregroundStyle(Look.muted)
+                }
+            }
+            .padding(.vertical, 3)
+        }
+    }
+}
+
+private struct RoutinePage: View {
+    let store: Store
+    let id: String
+    @State private var draft: Routine?
+    @Environment(\.dismiss) private var dismiss
+
+    private var saved: Routine? { store.routines.first { $0.id == id } }
+
+    var body: some View {
+        List {
+            if let routine = draft ?? saved {
+                Group {
+                    Section { Toggle("På", isOn: Binding(get: { routine.on }, set: { on in edit { $0.on = on } })) }
+                    Section("När") {
+                        DatePicker("Tid", selection: time(routine), displayedComponents: routine.date == nil ? [.hourAndMinute] : [.date, .hourAndMinute])
+                        if let days = routine.days { week(days) }
+                    }
+                    Section(routine.isTask ? "Uppdraget" : "Påminnelsen") {
+                        Text(routine.text).textSelection(.enabled)
+                        if let thread = store.threads[routine.threadId] {
+                            HStack {
+                                Text("Tråd")
+                                Spacer()
+                                Text(thread.title).foregroundStyle(Look.muted)
+                            }
+                        }
+                    }
+                    Section {
+                        Button("Ta bort", role: .destructive) {
+                            draft = nil
+                            store.remove(routine)
+                            dismiss()
+                        }
+                    }
+                }
+                .listRowBackground(Look.card)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Look.page)
+        .navigationTitle(saved?.title ?? "Rutin")
+        .navigationBarTitleDisplayMode(.inline)
+        .onDisappear { if let draft { store.change(draft) } }
+    }
+
+    /// Sparas när man lämnar sidan, så att servern inte får varje steg på hjulet.
+    private func edit(_ change: (inout Routine) -> Void) {
+        guard var next = draft ?? saved else { return }
+        change(&next)
+        draft = next
+    }
+
+    private func time(_ routine: Routine) -> Binding<Date> {
+        let form = DateFormatter()
+        form.locale = Locale(identifier: "en_US_POSIX")
+        form.dateFormat = "yyyy-MM-dd HH:mm"
+        return Binding {
+            form.date(from: (routine.date ?? "2026-01-01") + " " + routine.time) ?? Date()
+        } set: { date in
+            let parts = form.string(from: date).split(separator: " ").map(String.init)
+            edit {
+                $0.time = parts[1]
+                if $0.date != nil { $0.date = parts[0] }
+            }
+        }
+    }
+
+    private func week(_ days: [Int]) -> some View {
+        HStack(spacing: 6) {
+            ForEach(1...7, id: \.self) { day in
+                let on = days.contains(day)
+                Button {
+                    Haptics.tap()
+                    let next = on ? days.filter { $0 != day } : (days + [day]).sorted()
+                    if !next.isEmpty { edit { $0.days = next } }
+                } label: {
+                    Text(Routine.short[day - 1].prefix(2).capitalized)
+                        .font(Look.sans(14, .medium, relativeTo: .footnote))
+                        .foregroundStyle(on ? Look.onInk : Look.ink)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(on ? Look.ink : Look.bubble, in: .capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Routine.short[day - 1])
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(.vertical, 4)
     }
 }
 

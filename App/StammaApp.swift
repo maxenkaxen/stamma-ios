@@ -57,7 +57,8 @@ struct StammaApp: App {
             for _ in 0..<200 where store.list == nil { try? await Task.sleep(for: .milliseconds(50)) }
             guard store.isDemo, store.list != nil else { return }
             switch view {
-            case "meny": store.menuOpen = true
+            case "meny", "sok": store.menuOpen = true
+            case "rutiner": store.sheet = .routines
             case "prata": store.talking = true
             case "installningar": store.sheet = .settings
             case "dator":

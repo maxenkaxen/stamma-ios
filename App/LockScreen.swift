@@ -68,6 +68,54 @@ enum LocalAlerts {
         try? await UNUserNotificationCenter.current().add(request)
     }
 
+    /// Påminnelser ligger i telefonen, så att de kommer även när appen är stängd eller utan nät.
+    static func schedule(_ routines: [Routine]) {
+        let wanted = routines.filter { $0.on && (!$0.isTask || $0.hour >= 6) }
+        if !wanted.isEmpty { prepare() }
+        let before = planning
+        planning = Task {
+            await before?.value
+            let center = UNUserNotificationCenter.current()
+            let old = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("rutin-") }
+            center.removePendingNotificationRequests(withIdentifiers: old)
+            for request in wanted.flatMap({ requests(for: $0) }).prefix(60) { try? await center.add(request) }
+        }
+    }
+
+    private static var planning: Task<Void, Never>?
+
+    static func requests(for routine: Routine) -> [UNNotificationRequest] {
+        let content = UNMutableNotificationContent()
+        content.title = routine.isTask ? routine.title : "Påminnelse"
+        content.body = routine.isTask ? "Jag kör det här nu. Öppna för att se svaret." : shorten(routine.text, 180)
+        content.sound = .default
+        content.userInfo = ["link": "stamma://trad/\(routine.threadId)"]
+        func request(_ parts: DateComponents, _ name: String, repeats: Bool) -> UNNotificationRequest {
+            UNNotificationRequest(identifier: "rutin-\(routine.id)-\(name)", content: content,
+                                  trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: repeats))
+        }
+        var parts = DateComponents()
+        parts.timeZone = TimeZone(identifier: "Europe/Stockholm")
+        parts.hour = routine.hour
+        parts.minute = routine.minute
+        if let date = routine.date {
+            let numbers = date.split(separator: "-").compactMap { Int($0) }
+            guard numbers.count == 3 else { return [] }
+            parts.year = numbers[0]
+            parts.month = numbers[1]
+            parts.day = numbers[2]
+            return [request(parts, "en", repeats: false)]
+        }
+        let days = Set(routine.days ?? [])
+        if days.count == 7 { return [request(parts, "alla", repeats: true)] }
+        return days.sorted().map { day in
+            var one = parts
+            // Hos Apple är söndag dag 1.
+            one.weekday = day % 7 + 1
+            return request(one, "\(day)", repeats: true)
+        }
+    }
+
     static func clear() { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
 }
 
