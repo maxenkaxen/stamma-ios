@@ -570,7 +570,7 @@ private struct SettingsSheet: View {
             }
         } header: { Text("Notiser") } footer: {
             Text(store.barkOn
-                ? "Notiserna kommer via appen Bark, även när Duet är stängd. Håll Duet vaken behövs bara om klockan ska få dem direkt. Då spelas ett helt tyst ljud i bakgrunden, och det drar lite mer batteri."
+                ? "Notiserna kommer via appen Bark, även när Duet är stängd. Följ sista steget i guiden så väcks Duet och visar dem själv. Håll Duet vaken behövs då inte. Det spelar ett helt tyst ljud i bakgrunden och drar lite mer batteri."
                 : "Med appen Bark kommer notiserna även när Duet är stängd. Håll Duet vaken spelar i stället ett helt tyst ljud i bakgrunden. Det drar lite mer batteri och slutar fungera om du sveper bort appen.")
         }
     }

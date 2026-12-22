@@ -172,14 +172,24 @@ struct Server: Codable, Equatable {
 
     private struct NewsReply: Decodable { let notiser: [Notice] }
 
-    func notices(seen: [String]) async throws -> [Notice] {
-        try JSONDecoder().decode(NewsReply.self, from: await load("POST", "/api/notiser", ["sedda": seen, "bark": LocalAlerts.viaBark])).notiser
+    /// `signal`: Genvägar väckte appen efter en signal från servern.
+    func notices(seen: [String], signal: Bool = false) async throws -> [Notice] {
+        try JSONDecoder().decode(NewsReply.self, from: await load("POST", "/api/notiser", ["sedda": seen, "signal": signal])).notiser
+    }
+    /// Appen tar hand om de här nyheterna. Svarar med dem som Bark redan har visat.
+    func claim(_ ids: [String]) async throws -> [String] {
+        struct Reply: Decodable { let redan: [String] }
+        var asking = request("POST", "/api/notiser/visad", ["ids": ids])
+        asking.timeoutInterval = 6
+        let (data, response) = try await URLSession.shared.data(for: asking)
+        try Self.check(response)
+        return try JSONDecoder().decode(Reply.self, from: data).redan
     }
     /// Svarar när något nytt har hänt, annars tomt efter fyra minuter. `pulse` körs varje gång servern hör av sig.
     func awaitNotices(seen: [String], pulse: @MainActor () -> Void) async throws -> [Notice] {
         var data = Data()
         do {
-            let (bytes, response) = try await Self.waiting.bytes(for: request("POST", "/api/notiser", ["sedda": seen, "vanta": true, "bark": LocalAlerts.viaBark]))
+            let (bytes, response) = try await Self.waiting.bytes(for: request("POST", "/api/notiser", ["sedda": seen, "vanta": true]))
             try Self.check(response)
             for try await byte in bytes {
                 if data.isEmpty { await pulse() }

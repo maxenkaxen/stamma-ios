@@ -31,7 +31,7 @@ enum LocalAlerts {
     // När iOS startar appen kan trycket komma innan den första vyn har skapats.
     private static var pending: URL?
 
-    /// Servern når telefonen via appen Bark. Då är Duet tyst på telefonen, så att inget hörs två gånger. Klockan får sitt som vanligt.
+    /// Servern når telefonen via appen Bark när Duet sover. Innan Duet visar något själv frågar den om Bark redan har gjort det.
     nonisolated static var viaBark: Bool { UserDefaults.standard.bool(forKey: "bark") }
 
     static func bark(_ on: Bool) {
@@ -81,7 +81,7 @@ enum LocalAlerts {
     /// En notis per tråd. En ny ersätter den gamla.
     @discardableResult
     static func notify(thread: String, title: String, body: String) async -> Bool {
-        guard UIApplication.shared.applicationState != .active, !viaBark else { return true }
+        guard UIApplication.shared.applicationState != .active else { return true }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = shorten(body, 180)
@@ -307,16 +307,23 @@ final class LockScreen {
         let errand = Errand()
         defer { errand.end() }
         if thread == ChatThread.mainID { await LocalAlerts.morningHeard() }
+        let heard = await heardFromBark(id)
         guard let live = activity(thread), live.content.state.answer == nil else {
-            if await !LocalAlerts.notify(thread: thread, title: title, body: body), !id.isEmpty { NewsLog.shared.failed(id, .phone) }
+            if !heard, await !LocalAlerts.notify(thread: thread, title: title, body: body), !id.isEmpty { NewsLog.shared.failed(id, .phone) }
             return
         }
         var state = live.content.state
         state.answer = body
         state.needs = needs
         let content = ActivityContent(state: state, staleDate: nil)
-        await live.update(content, alertConfiguration: LocalAlerts.viaBark ? nil : AlertConfiguration(title: "\(title)", body: "\(body)", sound: .default))
+        await live.update(content, alertConfiguration: heard ? nil : AlertConfiguration(title: "\(title)", body: "\(body)", sound: .default))
         await live.end(content, dismissalPolicy: .after(.now + 30 * 60))
+    }
+
+    /// Säger till servern att Duet visar nyheten, så att Bark låter bli. Utan svar visas den hellre två gånger än ingen.
+    private func heardFromBark(_ id: String) async -> Bool {
+        guard LocalAlerts.viaBark, !id.isEmpty, let server = Keychain.load() else { return false }
+        return (try? await server.claim([id]))?.contains(id) ?? false
     }
 
     func lost(_ thread: String) async {

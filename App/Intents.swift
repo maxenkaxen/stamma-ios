@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import UIKit
 
 /// För åtgärdsknappen, Siri och Genvägar. Kräver inget betalt utvecklarkonto.
 struct TalkIntent: AppIntent {
@@ -27,6 +28,25 @@ struct AskIntent: AppIntent {
         guard let server = Keychain.load() else { return .result(dialog: "Koppla Duet till servern först.") }
         _ = try await server.send(ChatThread.mainID, ["text": String(clean.prefix(8000)), "clientId": UUID().uuidString])
         return .result(dialog: "Skickat till Duet.")
+    }
+}
+
+/// Körs av en automation i Genvägar när servern skickar en tyst signal via Bark. Då vaknar Duet och visar sin egen notis.
+struct NewsIntent: AppIntent {
+    static let title: LocalizedStringResource = "Hämta nyheter"
+    static let description = IntentDescription("Hämtar det som är nytt och visar det som notiser från Duet.")
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        guard let server = Keychain.load() else { return .result() }
+        let time = Errand("signal")
+        defer { time.end() }
+        let news = try await server.notices(seen: WatchLink.shared.seenNews, signal: true)
+        await WatchLink.shared.deliver(news)
+        // Det som redan syns i appen ska inte heller komma via Bark.
+        let handled = news.map(\.id).filter { UIApplication.shared.applicationState == .active || NewsLog.shared.has($0, .phone) }
+        if !handled.isEmpty { _ = try? await server.claim(handled) }
+        return .result()
     }
 }
 
