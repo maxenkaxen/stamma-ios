@@ -4,7 +4,9 @@ SNABBT="CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION
 mkdir -p ut logg vyer
 fel() { { grep -E -A40 "FELSÖK" "$1" | head -120; grep -E "error:|warning:|failed|passed|\*\* " "$1" | sort -u | head -150; tail -60 "$1"; } > "$2" || true; }
 # Tester och bilder tar det mesta av gratistiden, så de körs bara när commiten säger [bilder].
-bilder() { git log -1 --format=%B | grep -q '\[bilder\]'; }
+bilder() { git log -1 --format=%B | grep -qE '\[(bilder|prov)\]'; }
+# [prov] kör testerna men hoppar över bilderna av varje vy och filmen.
+bara_prov() { git log -1 --format=%B | grep -q '\[prov\]'; }
 
 case "$1" in
   forbered)
@@ -62,6 +64,7 @@ J
       sleep 7
       xcrun simctl io "$ID" screenshot "vyer/$1.png" || true
     }
+    if ! bara_prov; then
     N=1
     for vy in allt meny sok rutiner rom bord cykel tal plan dator prata installningar; do ta "$(printf %02d $N)-$vy" $vy; N=$((N+1)); done
     for vy in allt meny rutiner rom cykel tal plan dator installningar; do ta "morkt-$vy" $vy -utseende morkt; done
@@ -75,9 +78,10 @@ J
     sleep 9
     kill -INT $FILM; wait $FILM || true
     mkdir -p film && swift .circleci/film.swift on.mp4 film || true
-    # Annars öppnar testet appen från Inställningar, utan påhittat innehåll.
-    xcrun simctl terminate "$ID" com.apple.Preferences || true
-    xcrun simctl terminate "$ID" se.stamma.app || true
+    fi
+    # Testerna börjar från noll, utan aktiviteter och behörigheter som ligger kvar.
+    xcrun simctl terminate "$ID" com.apple.Preferences 2>/dev/null || true
+    xcrun simctl uninstall "$ID" se.stamma.app || true
     # shellcheck disable=SC2086
     xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" -only-testing:StammaUITests -parallel-testing-enabled NO -derivedDataPath build -resultBundlePath build/Bilder.xcresult $SNABBT > bild.log 2>&1 || touch bildfel
     grep -E "error:|\*\* |Executed" bild.log | sort -u | tail -40 || true ;;
