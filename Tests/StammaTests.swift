@@ -1,0 +1,181 @@
+import XCTest
+@testable import Stamma
+
+final class PairTests: XCTestCase {
+    func testLinks() {
+        let link = PairLink(link: "stamma://koppla?adress=https://exempel.ts.net:10000&kod=123456")
+        XCTAssertEqual(link?.base.absoluteString, "https://exempel.ts.net:10000")
+        XCTAssertEqual(link?.code, "123456")
+        XCTAssertEqual(PairLink(link: "https://exempel.ts.net:10000/?kod=123456"), link)
+        XCTAssertEqual(PairLink(address: "exempel.ts.net:10000", code: "123456"), link)
+    }
+
+    func testRefusesUnsafeLinks() {
+        XCTAssertNil(PairLink(link: "stamma://koppla?adress=http://exempel.ts.net&kod=123456"))
+        XCTAssertNil(PairLink(link: "stamma://koppla?adress=https://exempel.ts.net&kod=12345"))
+        XCTAssertNil(PairLink(address: "https://a:b@exempel.ts.net", code: "123456")) // hemlighetskoll:ok (påhittad adress)
+        XCTAssertNil(PairLink(link: "stamma://annat?adress=https://exempel.ts.net&kod=123456"))
+    }
+
+    func testRequestsCarryTheKeyOnlyInTheHeader() {
+        let server = Server(base: URL(string: "https://exempel.ts.net:10000")!, token: "x")
+        let request = server.request("GET", "/api/state")
+        XCTAssertEqual(request.url?.absoluteString, "https://exempel.ts.net:10000/api/state")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer x")
+    }
+}
+
+final class ServerDataTests: XCTestCase {
+    func testMessageWithUnknownFields() throws {
+        let json = #"{"type":"message","message":{"id":"a","threadId":"allt","role":"ai","kind":"dator","at":1,"text":"Hej","data":{"steps":[{"at":1,"text":"Öppnar"}],"nytt":1},"state":null,"reaction":null,"streaming":false}}"#
+        let event = try JSONDecoder().decode(ServerEvent.self, from: Data(json.utf8))
+        XCTAssertEqual(event.message?.sort, .dator)
+        XCTAssertEqual(event.message?.data.steps?.first?.text, "Öppnar")
+        XCTAssertEqual(event.message?.row, "a")
+    }
+
+    func testMachineStates() throws {
+        for (raw, mode) in [("\"jobbar\"", Machine.Mode.working), ("\"väntar\"", .waiting), ("\"din\"", .yours), ("\"klar\"", .done)] {
+            let json = #"{"threadId":"a","state":"# + raw + #","url":"https://www.example.com/x","title":"","step":null,"reason":null,"w":390,"h":720,"at":1}"#
+            let machine = try JSONDecoder().decode(Machine.self, from: Data(json.utf8))
+            XCTAssertEqual(machine.state, mode)
+            XCTAssertEqual(machine.host, "example.com")
+        }
+    }
+
+    func testFramesSplitAnywhere() {
+        func frame(_ size: Int) -> Data { Data([0, 0, UInt8(size >> 8), UInt8(size & 255)]) + Data(repeating: 7, count: size) }
+        let all = frame(3) + frame(700) + frame(1)
+        for step in [1, 2, 5, 64, all.count] {
+            var splitter = FrameSplitter()
+            var sizes: [Int] = []
+            var offset = 0
+            while offset < all.count {
+                let next = min(all.count, offset + step)
+                sizes += (splitter.add(all.subdata(in: offset..<next)) ?? []).map(\.count)
+                offset = next
+            }
+            XCTAssertEqual(sizes, [3, 700, 1], "bitar om \(step)")
+        }
+        var broken = FrameSplitter()
+        XCTAssertNil(broken.add(Data([255, 255, 255, 255])))
+    }
+}
+
+final class WatchTests: XCTestCase {
+    private func approve(_ text: String = "Bokar bord", state: String? = nil) -> Message {
+        var data = MessageData()
+        data.host = "trattoria.example"
+        data.button = "Boka"
+        return Message(id: "m", threadId: "bord", role: "ai", kind: .approve, at: 1, text: text, data: data, state: state)
+    }
+
+    func testPackets() {
+        XCTAssertEqual(WatchPacket(Data([1])), .start)
+        XCTAssertEqual(WatchPacket(Data([2, 9, 1, 2])), .audio(seq: 9, adpcm: Data([1, 2])))
+        XCTAssertEqual(WatchPacket(Data([0x19]) + Data("4".utf8)), .choose(4))
+        XCTAssertNil(WatchPacket(Data([0x19]) + Data("6".utf8)))
+        XCTAssertEqual(WatchPacket(Data([0x11]) + Data("0123456789abcdef".utf8)), .decide("0123456789abcdef", true))
+        XCTAssertNil(WatchPacket(Data([0x11]) + Data("kort".utf8)))
+        XCTAssertEqual(WatchPacket(Data([0x17]) + Data("-1001".utf8)), .noticeShown(-1001))
+        XCTAssertEqual(WatchPacket(Data([0x1A])), .stop)
+        XCTAssertNil(WatchPacket(Data([0x1A, 1])))
+        XCTAssertNil(WatchPacket(Data()))
+    }
+
+    func testLongTextIsSplitAndPutTogether() {
+        let text = String(repeating: "åäö ", count: 60)
+        let packets = WatchText.frames("S", text, limit: 20)
+        XCTAssertTrue(packets.allSatisfy { $0.count <= 20 })
+        XCTAssertEqual(packets.last?.first, UInt8(ascii: "S"))
+        XCTAssertTrue(packets.dropLast().allSatisfy { $0.first == UInt8(ascii: "s") })
+        let joined = packets.reduce(into: Data()) { $0.append($1.dropFirst()) }
+        XCTAssertEqual(String(data: joined, encoding: .utf8), text)
+        let cut = WatchText.frames("S", String(repeating: "ö", count: 400), limit: 512)
+        XCTAssertNotNil(String(data: Data(cut[0].dropFirst()), encoding: .utf8))
+    }
+
+    func testThreadList() {
+        func thread(_ id: String, _ title: String, busy: Bool = false, needs: Bool = false, unread: Int = 0) -> ChatThread {
+            ChatThread(id: id, title: title, main: id == "allt", busy: busy, status: nil, unread: unread, needs: needs, updatedAt: 1, last: "")
+        }
+        let list = WatchText.threads([thread("allt", "Allt"), thread("a", "Rom", busy: true), thread("b", "Bord\npå fredag", busy: true, needs: true), thread("c", "Tal", unread: 2)])
+        XCTAssertEqual(list, "0.Allt\n1*Rom\n2?Bord på fredag\n3+Tal")
+    }
+
+    func testProposalOnlyAcceptsWhatWasShown() throws {
+        let now = Date()
+        let message = approve()
+        let proposal = try XCTUnwrap(WatchProposal(message, index: 0, total: 2, now: now))
+        XCTAssertTrue(proposal.packet.contains("1/2 Bokar bord\nPå trattoria.example"))
+        XCTAssertTrue(proposal.accepts(proposal.tag, current: message, now: now.addingTimeInterval(60)))
+        XCTAssertFalse(proposal.accepts(proposal.tag, current: message, now: now.addingTimeInterval(121)))
+        XCTAssertFalse(proposal.accepts("0000000000000000", current: message, now: now))
+        XCTAssertFalse(proposal.accepts(proposal.tag, current: approve("Bokar tio bord"), now: now))
+        XCTAssertFalse(proposal.accepts(proposal.tag, current: nil, now: now))
+        XCTAssertNil(WatchProposal(approve(state: "yes"), index: 0, total: 1, now: now))
+        XCTAssertNil(WatchProposal(approve(String(repeating: "x", count: 600)), index: 0, total: 1, now: now))
+        XCTAssertNil(WatchProposal(approve("Skicka\u{202E}apmäts"), index: 0, total: 1, now: now))
+    }
+
+    func testSilenceDecodesToSilence() {
+        var audio = WatchAudio()
+        let samples = audio.decode([UInt8](repeating: 0, count: 40))
+        XCTAssertEqual(samples.count, 80)
+        XCTAssertTrue(samples.allSatisfy { abs(Int($0)) < 20 })
+    }
+}
+
+final class VoiceTests: XCTestCase {
+    func testSentencesWaitUntilTheyAreFinished() {
+        XCTAssertEqual(Mouth.sentences("Jag kollar det", all: false).count, 0)
+        XCTAssertEqual(Mouth.sentences("Tåget går snart. Du hin", all: false).spoken, "Tåget går snart.")
+        XCTAssertEqual(Mouth.sentences("Det går kl. 9 och", all: false).count, 0)
+        XCTAssertEqual(Mouth.sentences("Klart", all: true).spoken, "Klart")
+    }
+
+    func testTranscriptStartsOverWithoutRepeating() {
+        var words = Transcript()
+        words.hear("Hej på dig", closes: true, firstSound: 0.4)
+        words.hear("Hej på dig igen", closes: false, firstSound: 0.4)
+        XCTAssertEqual(words.words.joined(separator: " "), "Hej på dig igen")
+    }
+}
+
+@MainActor
+final class StoreTests: XCTestCase {
+    private func ready() async throws -> Store {
+        let store = Store(demo: true)
+        for _ in 0..<100 where store.list == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNotNil(store.list)
+        return store
+    }
+
+    func testSendingShowsTheMessageOnceAndClearsTheField() async throws {
+        let store = try await ready()
+        store.draft.text = "  Hej där  "
+        store.send()
+        XCTAssertTrue(store.draft.empty)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(store.list?.filter { $0.text == "Hej där" }.count, 1)
+        store.sleep()
+    }
+
+    func testDraftsStayInTheirThread() async throws {
+        let store = try await ready()
+        store.draft.text = "Påbörjat"
+        store.go("rom")
+        XCTAssertTrue(store.draft.empty)
+        store.go(ChatThread.mainID)
+        XCTAssertEqual(store.draft.text, "Påbörjat")
+        store.sleep()
+    }
+
+    func testNothingIsKeptAfterUnpairing() async throws {
+        let store = try await ready()
+        store.unpair()
+        XCTAssertFalse(store.paired)
+        XCTAssertTrue(store.threads.isEmpty)
+        XCTAssertTrue(store.messages.isEmpty)
+    }
+}

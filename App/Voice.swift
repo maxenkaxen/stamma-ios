@@ -1,0 +1,596 @@
+import AVFoundation
+import Speech
+import SwiftUI
+import UIKit
+
+// MARK: Örat (från Butlern)
+
+/// Orden som har hörts. Taligenkänningen skriver om sig själv hela tiden och börjar ibland om från noll efter en paus.
+struct Transcript {
+    private var done: [String] = []
+    private var starts: [(time: TimeInterval, index: Int)] = []
+    private var current: [String] = []
+    var words: [String] { done + current }
+
+    private static func bare(_ word: String) -> String { word.lowercased().filter { $0.isLetter || $0.isNumber } }
+
+    mutating func hear(_ text: String, closes: Bool, firstSound: TimeInterval? = nil) {
+        let new = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !new.isEmpty else { return }
+        if let firstSound, let match = starts.firstIndex(where: { abs($0.time - firstSound) <= 0.12 }) {
+            done.removeSubrange(starts[match].index...)
+            starts.removeSubrange(match...)
+        } else if !done.isEmpty, firstSound == nil || starts.isEmpty {
+            let prefix = done.prefix(3).map(Self.bare)
+            if new.count >= done.count, new.prefix(prefix.count).map(Self.bare) == prefix {
+                done = []
+                starts = []
+            }
+        }
+        current = new
+        if closes {
+            if let firstSound { starts.append((firstSound, done.count)) }
+            done += current
+            current = []
+        }
+    }
+}
+
+/// Gör ljudstyrkan till 0–1 och anpassar sig efter rummet och hur högt man pratar.
+struct Loudness {
+    private var quiet = -48.0
+    private var loud = -26.0
+
+    mutating func level(rms: Float) -> Double {
+        let db = 20 * log10(Double(max(rms, 0.000_001)))
+        quiet += (db < quiet ? 0.25 : 0.003) * (db - quiet)
+        quiet = min(-34, max(-72, quiet))
+        loud = max(db, loud - 0.05, quiet + 18)
+        return min(1, max(0, (db - quiet - 6) / (loud - quiet - 6)))
+    }
+}
+
+/// Skrivs av ljudtråden och läses av figuren.
+final class Level: @unchecked Sendable {
+    private let lock = NSLock()
+    private var loudness = Loudness()
+    private var current = 0.0
+
+    var value: Double { lock.withLock { current } }
+    func set(_ value: Double) { lock.withLock { current = value } }
+    func reset() { lock.withLock { current = 0; loudness = Loudness() } }
+    func hear(_ buffer: AVAudioPCMBuffer) {
+        guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+        var sum: Float = 0
+        for i in 0..<Int(buffer.frameLength) { sum += samples[i] * samples[i] }
+        let rms = (sum / Float(buffer.frameLength)).squareRoot()
+        lock.withLock { current = loudness.level(rms: rms) }
+    }
+}
+
+/// Korta pauser mitt i en mening ska inte räknas som att man har pratat klart.
+struct TurnSilence {
+    private var lastWords = ""
+    private var changed: TimeInterval = 0
+    private var sound: TimeInterval = 0
+
+    mutating func ready(_ words: String, level: Double, at time: TimeInterval) -> Bool {
+        if words != lastWords {
+            lastWords = words
+            changed = time
+        }
+        if level > 0.32 { sound = time }
+        guard !words.isEmpty else { return false }
+        let stable = time - changed
+        return stable >= 1.15 && (time - sound >= 0.85 || stable >= 3.5)
+    }
+}
+
+/// Mikrofonen och taligenkänningen. Används både av dikteringen och samtalet.
+@MainActor @Observable
+final class Ear {
+    enum Problem: LocalizedError {
+        case notAllowed, unavailable
+        var errorDescription: String? {
+            switch self {
+            case .notAllowed: "Tillåt mikrofon och taligenkänning för Stämma i Inställningar."
+            case .unavailable: "Mikrofonen gick inte att starta. Försök igen."
+            }
+        }
+    }
+
+    private(set) var words: [String] = []
+    private(set) var on = false
+    /// Igenkänningen slutade av sig själv.
+    private(set) var ended = false
+    @ObservationIgnored let level = Level()
+    @ObservationIgnored private var transcript = Transcript()
+    @ObservationIgnored private var engine: AVAudioEngine?
+    @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
+    @ObservationIgnored private var task: SFSpeechRecognitionTask?
+    @ObservationIgnored private var session = 0
+    @ObservationIgnored private var talkback = false
+    /// Ljudet startas och stängs här, utanför huvudtråden, så att animationerna aldrig fastnar.
+    nonisolated private static let audioQueue = DispatchQueue(label: "stamma.ljud", qos: .userInitiated)
+    private static let swedish = SFSpeechRecognizer(locale: Locale(identifier: "sv-SE"))
+
+    var text: String { words.joined(separator: " ") }
+
+    /// `talkback`: svaret läses upp i samma samtal, så ljudet ställs in för båda hållen.
+    func start(talkback: Bool = false) async throws {
+        stop(keepSession: true)
+        session += 1
+        let current = session
+        self.talkback = talkback
+        guard await Self.allowed() else { throw Problem.notAllowed }
+        guard current == session else { throw CancellationError() }
+        guard let recognizer = Self.swedish, recognizer.isAvailable else { throw Problem.unavailable }
+        transcript = Transcript()
+        words = []
+        ended = false
+        level.reset()
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.addsPunctuation = true
+        request.taskHint = .dictation
+        // Finns svenska i telefonen så lämnar ljudet den aldrig.
+        request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+        self.request = request
+        let started: AVAudioEngine
+        do { started = try await Self.startAudio(request: request, level: level, talkback: talkback) } catch {
+            if request === self.request { self.request = nil }
+            throw Problem.unavailable
+        }
+        guard current == session, request === self.request else {
+            Self.audioQueue.async {
+                started.inputNode.removeTap(onBus: 0)
+                started.stop()
+            }
+            throw CancellationError()
+        }
+        engine = started
+        on = true
+        task = recognizer.recognitionTask(with: request, resultHandler: Self.results { [weak self] text, first, closes, ended in
+            self?.heard(text, first: first, closes: closes, ended: ended, session: current)
+        })
+    }
+
+    private func heard(_ text: String?, first: TimeInterval?, closes: Bool, ended: Bool, session: Int) {
+        guard session == self.session else { return }
+        if let text {
+            transcript.hear(text, closes: closes, firstSound: first)
+            words = transcript.words
+        }
+        if ended { self.ended = true }
+    }
+
+    /// Stänger mikrofonen men väntar in de sista orden.
+    func finish() async -> String {
+        let current = session
+        silence()
+        for _ in 0..<14 where !ended && request != nil {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
+        }
+        guard current == session else { return "" }
+        let said = text
+        stop(keepSession: true)
+        return said
+    }
+
+    func stop(keepSession: Bool = false) {
+        session += 1
+        silence()
+        task?.cancel()
+        task = nil
+        request = nil
+        guard !keepSession else { return }
+        Self.audioQueue.async { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+    }
+
+    private func silence() {
+        level.set(0)
+        on = false
+        if let engine {
+            engine.inputNode.removeTap(onBus: 0)
+            Self.audioQueue.async { engine.stop() }
+        }
+        engine = nil
+        request?.endAudio()
+    }
+
+    /// För provläget, som varken har mikrofon eller server.
+    func pretend(_ word: String) {
+        words.append(word)
+        on = true
+        level.set(words.count.isMultiple(of: 2) ? 0.45 : 0.85)
+    }
+    func pretendReset() {
+        words = []
+        level.set(0)
+    }
+
+    nonisolated private static func startAudio(request: SFSpeechAudioBufferRecognitionRequest, level: Level, talkback: Bool) async throws -> AVAudioEngine {
+        try await withCheckedThrowingContinuation { done in
+            audioQueue.async {
+                do {
+                    let audio = AVAudioSession.sharedInstance()
+                    if talkback {
+                        try audio.setCategory(.playAndRecord, mode: .default, options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP])
+                    } else {
+                        try audio.setCategory(.record, mode: .default, options: .duckOthers)
+                    }
+                    try? audio.setAllowHapticsAndSystemSoundsDuringRecording(true)
+                    try audio.setActive(true)
+                    let engine = AVAudioEngine()
+                    let format = engine.inputNode.outputFormat(forBus: 0)
+                    guard format.sampleRate > 0, format.channelCount > 0 else { throw CancellationError() }
+                    engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format, block: tap(request, level))
+                    engine.prepare()
+                    try engine.start()
+                    done.resume(returning: engine)
+                } catch { done.resume(throwing: error) }
+            }
+        }
+    }
+
+    // De här körs utanför huvudtråden och får därför inte höra till den.
+    nonisolated private static func tap(_ request: SFSpeechAudioBufferRecognitionRequest, _ level: Level) -> AVAudioNodeTapBlock {
+        { buffer, _ in
+            request.append(buffer)
+            level.hear(buffer)
+        }
+    }
+
+    nonisolated private static func results(_ heard: @escaping @MainActor (String?, TimeInterval?, Bool, Bool) -> Void) -> (SFSpeechRecognitionResult?, Error?) -> Void {
+        { result, error in
+            let text = result?.bestTranscription.formattedString
+            let first = result?.bestTranscription.segments.first
+            let firstSound = (first?.duration ?? 0) > 0 ? first?.timestamp : nil
+            let closes = result?.speechRecognitionMetadata != nil || result?.isFinal == true
+            let ended = error != nil || result?.isFinal == true
+            Task { @MainActor in heard(text, firstSound, closes, ended) }
+        }
+    }
+
+    nonisolated private static func allowed() async -> Bool {
+        let speech = await withCheckedContinuation { done in
+            SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0 == .authorized) }
+        }
+        guard speech else { return false }
+        return await AVAudioApplication.requestRecordPermission()
+    }
+}
+
+/// Pratar in i skrivfältet.
+@MainActor @Observable
+final class Dictation {
+    private(set) var on = false
+    @ObservationIgnored private let ear = Ear()
+    @ObservationIgnored private var following: Task<Void, Never>?
+
+    func start(_ update: @escaping (String) -> Void, problem: @escaping (String) -> Void) {
+        guard !on else { return }
+        on = true
+        following = Task {
+            do {
+                try await ear.start()
+                var shown = ""
+                while !Task.isCancelled {
+                    if ear.text != shown {
+                        shown = ear.text
+                        update(shown)
+                    }
+                    if ear.ended || UIApplication.shared.applicationState == .background { break }
+                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                }
+            } catch is CancellationError {} catch {
+                problem((error as? LocalizedError)?.errorDescription ?? "Mikrofonen gick inte att starta.")
+            }
+            guard !Task.isCancelled else { return }
+            ear.stop()
+            on = false
+        }
+    }
+
+    func stop() {
+        guard on else { return }
+        following?.cancel()
+        following = nil
+        ear.stop()
+        on = false
+    }
+}
+
+// MARK: Munnen
+
+/// Läser upp svaret mening för mening medan det skrivs.
+@MainActor
+final class Mouth: NSObject, AVSpeechSynthesizerDelegate {
+    private let synthesizer = AVSpeechSynthesizer()
+    private var waiting = 0
+    private var beat = Date.distantPast
+    var busy: Bool { waiting > 0 }
+
+    /// Rösten ger ingen ljudstyrka, så varje nytt ord blir en puls som klingar av.
+    var level: Double { busy ? 0.18 + 0.72 * exp(-Date().timeIntervalSince(beat) * 4.5) : 0.1 }
+
+    /// Den bästa svenska rösten som finns nedladdad i telefonen.
+    static let voice: AVSpeechSynthesisVoice? = {
+        let swedish = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == "sv-SE" }
+        return swedish.max { $0.quality.rawValue < $1.quality.rawValue } ?? AVSpeechSynthesisVoice(language: "sv-SE")
+    }()
+
+    override init() {
+        super.init()
+        synthesizer.delegate = self
+    }
+
+    func say(_ text: String) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        let utterance = AVSpeechUtterance(string: clean)
+        utterance.voice = Self.voice
+        waiting += 1
+        synthesizer.speak(utterance)
+    }
+
+    func stop() {
+        waiting = 0
+        synthesizer.stopSpeaking(at: .immediate)
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.beat = Date() }
+    }
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.waiting = max(0, self.waiting - 1) }
+    }
+
+    /// Hela meningar från början av texten, och hur många tecken de tog. Resten väntar tills den är färdigskriven.
+    nonisolated static func sentences(_ text: String, all: Bool) -> (spoken: String, count: Int) {
+        if all { return (text, text.count) }
+        var end = 0
+        let letters = Array(text)
+        for (index, letter) in letters.enumerated() {
+            if letter == "\n" { end = index + 1 }
+            guard ".!?".contains(letter), index + 1 < letters.count, letters[index + 1].isWhitespace else { continue }
+            // ”kl. 9” och ”2.” är inte slutet på en mening.
+            let word = letters[..<index].reversed().prefix { !$0.isWhitespace }
+            if letter == ".", word.count < 4 || word.allSatisfy(\.isNumber) { continue }
+            end = index + 1
+        }
+        return (String(letters[..<end]), end)
+    }
+}
+
+// MARK: Samtalet
+
+@MainActor @Observable
+final class Talk {
+    enum Mode { case starting, listening, thinking, speaking, paused }
+    private(set) var mode = Mode.starting
+    private(set) var caption = ""
+    private(set) var note: String?
+    @ObservationIgnored let ear = Ear()
+    @ObservationIgnored let mouth = Mouth()
+    @ObservationIgnored private var round: Task<Void, Never>?
+    @ObservationIgnored private unowned let store: Store
+    @ObservationIgnored private let thread: String
+
+    init(_ store: Store) {
+        self.store = store
+        thread = store.at
+    }
+
+    var level: Double { mode == .speaking ? mouth.level : mode == .listening ? ear.level.value : 0.12 }
+    var words: String { mode == .listening ? ear.text : caption }
+
+    func start() {
+        round?.cancel()
+        mouth.stop()
+        note = nil
+        round = Task {
+            if store.isDemo { return await pretend() }
+            while !Task.isCancelled {
+                guard let said = await listen(), !Task.isCancelled else { return }
+                await answer(to: said)
+                if mode == .paused { return }
+            }
+        }
+    }
+
+    func end() {
+        round?.cancel()
+        mouth.stop()
+        ear.stop()
+    }
+
+    func pause(_ text: String? = nil) {
+        round?.cancel()
+        mouth.stop()
+        ear.stop()
+        mode = .paused
+        note = text
+    }
+
+    /// Tryck på figuren: avbryt den som pratar, eller fortsätt efter en paus.
+    func tap() {
+        Haptics.tap()
+        switch mode {
+        case .paused, .speaking: start()
+        case .thinking:
+            store.stop(thread)
+            start()
+        case .listening: pause()
+        case .starting: break
+        }
+    }
+
+    private func listen() async -> String? {
+        caption = ""
+        mode = .starting
+        do { try await ear.start(talkback: true) } catch is CancellationError { return nil } catch {
+            pause((error as? LocalizedError)?.errorDescription)
+            return nil
+        }
+        mode = .listening
+        let start = ProcessInfo.processInfo.systemUptime
+        var silence = TurnSilence()
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .milliseconds(110)) } catch { return nil }
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            let text = ear.text
+            if silence.ready(text, level: ear.level.value, at: elapsed) || ear.ended || (elapsed > 55 && !text.isEmpty) {
+                let said = await ear.finish()
+                guard !Task.isCancelled else { return nil }
+                if !said.isEmpty { return said }
+                pause("Jag hörde inget.")
+                return nil
+            }
+            if elapsed > 40, text.isEmpty {
+                pause("Pausat efter en stunds tystnad.")
+                return nil
+            }
+        }
+        return nil
+    }
+
+    private func answer(to said: String) async {
+        mode = .thinking
+        caption = said
+        guard let mine = await store.post(said, to: thread) else { return pause("Det gick inte fram.") }
+        var spoken: [String: Int] = [:]
+        var quiet = 0
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            let busy = store.threads[thread]?.busy == true
+            for message in store.messages[thread] ?? [] where !message.mine && message.at > mine.at {
+                guard message.sort != .dator, message.sort != .doc else { continue }
+                let text = DocText.plain(message.text, limit: 1_000_000)
+                let done = spoken[message.id] ?? 0
+                guard text.count > done else { continue }
+                let next = Mouth.sentences(String(text.dropFirst(done)), all: !message.streaming)
+                guard next.count > 0 else { continue }
+                spoken[message.id] = done + next.count
+                caption = next.spoken.trimmingCharacters(in: .whitespacesAndNewlines)
+                mode = .speaking
+                mouth.say(next.spoken)
+            }
+            if mouth.busy { quiet = 0; continue }
+            if mode == .speaking, busy { mode = .thinking }
+            if store.threads[thread]?.needs == true, !spoken.isEmpty, waitsForTap { return pause("Svara i chatten när du vill.") }
+            // Svaret kan vara klart innan servern har sagt att tråden är det.
+            quiet = busy ? 0 : quiet + 1
+            if quiet > 8 { return }
+        }
+    }
+
+    /// Godkännanden och utkast avgörs med en knapp, inte med rösten.
+    private var waitsForTap: Bool {
+        store.messages[thread]?.contains { ($0.sort == .approve || $0.sort == .draft) && $0.state == nil } == true
+    }
+
+    private func pretend() async {
+        mode = .listening
+        ear.pretendReset()
+        do {
+            for word in "Hur går det med resan till Rom?".split(separator: " ") {
+                try await Task.sleep(for: .milliseconds(330))
+                ear.pretend(String(word))
+            }
+            try await Task.sleep(for: .milliseconds(700))
+            mode = .thinking
+            caption = "Hur går det med resan till Rom?"
+            try await Task.sleep(for: .seconds(1.6))
+            mode = .speaking
+            caption = "Den är klar, och du ligger 1 200 kronor under budget."
+            try await Task.sleep(for: .seconds(4))
+            pause()
+        } catch {}
+    }
+}
+
+/// Helskärmen när man pratar. Figuren är hela gränssnittet.
+struct TalkView: View {
+    let store: Store
+    @State private var talk: Talk
+
+    init(store: Store) {
+        self.store = store
+        _talk = State(initialValue: Talk(store))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                RoundButton(symbol: "keyboard", label: "Tillbaka till chatten") { close() }
+            }
+            Spacer()
+            Button { talk.tap() } label: {
+                Figure(mode: figure, size: 260, level: { talk.level })
+            }
+            .buttonStyle(Press(scale: 0.96))
+            .accessibilityLabel(hint)
+            Text(talk.words.isEmpty ? hint : talk.words)
+                .font(Look.serif(24, relativeTo: .title2))
+                .foregroundStyle(talk.words.isEmpty ? Look.faint : Look.ink)
+                .multilineTextAlignment(.center)
+                .lineLimit(6)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: 320, minHeight: 150, alignment: .top)
+                .padding(.top, 20)
+                .animation(.easeOut(duration: 0.18), value: talk.words)
+            Spacer()
+            if let note = talk.note {
+                Text(note).font(Look.sans(15.5, relativeTo: .subheadline)).foregroundStyle(Look.muted).multilineTextAlignment(.center).padding(.bottom, 16)
+            }
+            Button { close() } label: {
+                Image(systemName: "xmark").font(.system(size: 22, weight: .medium)).foregroundStyle(.white)
+                    .frame(width: 66, height: 66).background(Look.ink, in: .circle)
+            }
+            .buttonStyle(Press())
+            .accessibilityLabel("Avsluta")
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Look.page.ignoresSafeArea())
+        .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = true
+            talk.start()
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            talk.end()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in talk.pause() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            if raw == AVAudioSession.InterruptionType.began.rawValue { talk.pause() }
+        }
+    }
+
+    private var figure: Figure.Mode {
+        switch talk.mode {
+        case .listening, .speaking: .voice
+        case .thinking, .starting: .think
+        case .paused: .idle
+        }
+    }
+
+    private var hint: String {
+        switch talk.mode {
+        case .starting: "Ett ögonblick"
+        case .listening: "Jag lyssnar"
+        case .thinking: "Tänker"
+        case .speaking: ""
+        case .paused: "Tryck för att fortsätta"
+        }
+    }
+
+    private func close() {
+        talk.end()
+        store.talking = false
+    }
+}

@@ -1,0 +1,804 @@
+import SwiftUI
+import UIKit
+
+/// En rad i samtalet: tid, citat, bilder, bubbla eller kort, och reaktion.
+struct MessageRow: View {
+    let store: Store
+    let message: Message
+    let before: Message?
+    let tail: Bool
+    @Binding var held: HeldBubble?
+
+    private var gap: Bool { before.map { message.at - $0.at > 25 * 60_000 } ?? true }
+    private var hidden: Bool {
+        switch message.sort {
+        case .suggest, .thread: message.state == "hidden"
+        case .error: message.state == "retried"
+        default: false
+        }
+    }
+
+    var body: some View {
+        if !hidden {
+            VStack(alignment: message.mine ? .trailing : .leading, spacing: 0) {
+                if gap { stamp }
+                quote
+                content
+                reaction
+            }
+            .frame(maxWidth: .infinity, alignment: message.mine ? .trailing : .leading)
+            .padding(.top, top)
+            .modifier(Entrance(fresh: store.fresh.contains(message.row), mine: message.mine))
+        }
+    }
+
+    private var top: CGFloat {
+        if gap { return 0 }
+        return before?.role == message.role ? 8 : 18
+    }
+
+    private var stamp: some View {
+        Text(Clock.day(message.at) + " " + Clock.time(message.at))
+            .font(Look.sans(12.5, .medium, relativeTo: .caption))
+            .foregroundStyle(Look.faint)
+            .frame(maxWidth: .infinity)
+            .padding(.top, before == nil ? 4 : 20)
+            .padding(.bottom, 12)
+    }
+
+    @ViewBuilder private var quote: some View {
+        if let id = message.data.replyTo, let old = store.messages[message.threadId]?.first(where: { $0.id == id }) {
+            Label(DocText.plain(old.text, limit: 60), systemImage: "arrowshape.turn.up.left")
+                .font(Look.sans(13.5, relativeTo: .footnote))
+                .foregroundStyle(Look.faint)
+                .lineLimit(1)
+                .padding(.horizontal, 6)
+                .padding(.bottom, 4)
+        }
+    }
+
+    @ViewBuilder private var reaction: some View {
+        if let face = message.reaction {
+            Text(face)
+                .font(.system(size: 14.5))
+                .padding(.horizontal, 8)
+                .frame(height: 27)
+                .background(.white, in: .capsule)
+                .overlay { Capsule().strokeBorder(Look.ink.opacity(0.06), lineWidth: 1) }
+                .shadow(color: Look.ink.opacity(0.09), radius: 4, y: 2)
+                .padding(.horizontal, 10)
+                .padding(.top, -7)
+                .transition(.scale)
+                .accessibilityLabel("Reaktion " + face)
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch message.sort {
+        case .text: TextRow(message: message, tail: tail, held: $held)
+        case .suggest: SuggestCard(store: store, message: message)
+        case .choice: ChoiceRow(store: store, message: message)
+        case .draft: DraftCard(store: store, message: message)
+        case .doc: DocCard(store: store, message: message)
+        case .thread: ThreadCard(store: store, message: message)
+        case .error: ErrorRow(store: store, message: message)
+        case .dator: MachineCard(store: store, message: message)
+        case .approve: ApproveCard(store: store, message: message)
+        }
+    }
+}
+
+/// Det som kommer medan man tittar på glider in. Annat står bara där.
+private struct Entrance: ViewModifier {
+    let fresh: Bool
+    let mine: Bool
+    @State private var landed = false
+    @Environment(\.accessibilityReduceMotion) private var calm
+
+    func body(content: Content) -> some View {
+        let away = fresh && !landed
+        content
+            .opacity(away ? 0 : 1)
+            .scaleEffect(away && mine && !calm ? 0.92 : 1, anchor: .bottomTrailing)
+            .offset(y: away && !calm ? (mine ? 34 : 12) : 0)
+            .onAppear {
+                guard fresh else { return }
+                withAnimation(Look.spring) { landed = true }
+            }
+    }
+}
+
+// MARK: Bubblor
+
+/// Bubblans form, med en liten svans på min sista.
+struct BubbleShape: Shape {
+    let tail: Bool
+
+    func path(in rect: CGRect) -> Path {
+        let radii = RectangleCornerRadii(topLeading: 19, bottomLeading: 19, bottomTrailing: tail ? 0 : 19, topTrailing: 19)
+        var path = Path(roundedRect: rect, cornerRadii: radii)
+        guard tail else { return path }
+        let x = rect.maxX - 0.5
+        let y = rect.maxY - 13
+        path.move(to: CGPoint(x: x, y: y))
+        path.addCurve(to: CGPoint(x: x + 7.5, y: y + 12.2), control1: CGPoint(x: x + 0.4, y: y + 6.5), control2: CGPoint(x: x + 3, y: y + 10.8))
+        path.addCurve(to: CGPoint(x: x + 7.3, y: y + 13), control1: CGPoint(x: x + 7.9, y: y + 12.4), control2: CGPoint(x: x + 7.8, y: y + 13))
+        path.addLine(to: CGPoint(x: x, y: y + 13))
+        path.closeSubpath()
+        return path
+    }
+}
+
+enum BubbleText {
+    /// Fet, länkar och enkla listor. Listorna får punkter och ett litet avstånd.
+    static func make(_ text: String) -> AttributedString {
+        let lines = text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
+        var out = AttributedString()
+        for (index, line) in lines.enumerated() {
+            if index > 0 { out += AttributedString("\n") }
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+                out += AttributedString("•  ")
+                out += DocText.inline(String(trimmed.dropFirst(2)))
+            } else {
+                out += DocText.inline(line)
+            }
+        }
+        return out
+    }
+
+    /// Klipper vid ett ord, så att halva ord inte blinkar till.
+    static func cut(_ text: String, _ count: Int) -> String {
+        guard count < text.count else { return text }
+        let part = text.prefix(count)
+        guard let space = part.lastIndex(of: " ") else { return String(part) }
+        return String(part[..<space])
+    }
+}
+
+struct Bubble: View {
+    let text: AttributedString
+    let mine: Bool
+    var tail = false
+
+    var body: some View {
+        Text(text)
+            .font(Look.sans(17))
+            .lineSpacing(2)
+            .foregroundStyle(Look.ink)
+            .tint(Look.blue)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(mine ? Look.mine : Look.bubble, in: BubbleShape(tail: tail))
+    }
+}
+
+private struct TextRow: View {
+    let message: Message
+    let tail: Bool
+    @Binding var held: HeldBubble?
+    /// Hur mycket av texten som syns. Texten kommer i ryck men visas i jämn takt.
+    @State private var shown: Int
+    @State private var pressed = false
+    @State private var frame = FrameBox()
+
+    init(message: Message, tail: Bool, held: Binding<HeldBubble?>) {
+        self.message = message
+        self.tail = tail
+        _held = held
+        _shown = State(initialValue: message.streaming ? 0 : Int.max)
+    }
+
+    private struct Beat: Equatable {
+        let count: Int
+        let streaming: Bool
+    }
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            if let images = message.data.images, !images.isEmpty { SentPictures(paths: images) }
+            if !message.text.isEmpty, shown > 0 { bubble }
+        }
+        .task(id: Beat(count: message.text.count, streaming: message.streaming)) { await flow() }
+    }
+
+    private var bubble: some View {
+        let text = shown == Int.max ? message.text : BubbleText.cut(message.text, shown)
+        return Bubble(text: BubbleText.make(text), mine: message.mine, tail: tail)
+            .scaleEffect(pressed ? 0.97 : 1)
+            .animation(Look.spring, value: pressed)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame.value = $0 }
+            .onLongPressGesture(minimumDuration: 0.38, maximumDistance: 10) {
+                Haptics.hold()
+                held = HeldBubble(message: message, frame: frame.value)
+            } onPressingChanged: { pressed = $0 }
+            .frame(maxWidth: 312, alignment: message.mine ? .trailing : .leading)
+            .accessibilityAction(named: "Fler val") { held = HeldBubble(message: message, frame: frame.value) }
+    }
+
+    private func flow() async {
+        guard shown != Int.max else { return }
+        let count = message.text.count
+        while shown < count {
+            let left = count - shown
+            shown += min(left, max(3, Int(Double(left) * 0.13)))
+            do { try await Task.sleep(for: .milliseconds(42)) } catch { return }
+        }
+        if !message.streaming { shown = Int.max }
+    }
+}
+
+/// Bubblans plats på skärmen. Ritar inte om något när den ändras.
+final class FrameBox { var value = CGRect.zero }
+
+private struct SentPictures: View {
+    let paths: [String]
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(Array(paths.enumerated()), id: \.offset) { _, path in
+                RemotePicture(path: path)
+                    .frame(width: paths.count == 1 ? 200 : 118, height: paths.count == 1 ? 200 : 118)
+                    .clipShape(.rect(cornerRadius: 18))
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(paths.count == 1 ? "Bild du skickade" : "\(paths.count) bilder du skickade")
+    }
+}
+
+/// En bild från servern, eller en som just skickats och redan finns i telefonen.
+struct RemotePicture: View {
+    let path: String
+    @Environment(\.backend) private var backend
+    @State private var image: UIImage?
+    private static let cache = NSCache<NSString, UIImage>()
+
+    var body: some View {
+        Rectangle()
+            .fill(Look.panel)
+            .overlay {
+                if let image { Image(uiImage: image).resizable().scaledToFill() }
+            }
+            .task(id: path) { await load() }
+    }
+
+    private func load() async {
+        let key = String(path.prefix(200) + "\(path.count)") as NSString
+        if let known = Self.cache.object(forKey: key) {
+            image = known
+            return
+        }
+        var data: Data?
+        if path.hasPrefix("data:"), let comma = path.firstIndex(of: ",") {
+            data = Data(base64Encoded: String(path[path.index(after: comma)...]))
+        } else if path.hasPrefix("/api/files/") {
+            data = try? await backend?.file(path)
+        }
+        guard let data, let found = await UIImage(data: data)?.byPreparingForDisplay() else { return }
+        Self.cache.setObject(found, forKey: key)
+        image = found
+    }
+}
+
+private struct BackendKey: EnvironmentKey { static let defaultValue: Backend? = nil }
+extension EnvironmentValues {
+    var backend: Backend? {
+        get { self[BackendKey.self] }
+        set { self[BackendKey.self] = newValue }
+    }
+}
+
+// MARK: Kort
+
+struct CardHead: View {
+    let symbol: String
+    let title: String
+    let why: String?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Look.accentText)
+                .frame(width: 38, height: 38)
+                .background(Color(red: 0.973, green: 0.902, blue: 0.871), in: .rect(cornerRadius: 11))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(Look.sans(17, .semibold, relativeTo: .headline))
+                    .foregroundStyle(Look.ink)
+                if let why {
+                    Text(why)
+                        .font(Look.sans(15, relativeTo: .subheadline))
+                        .foregroundStyle(Look.muted)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+struct DoneLine: View {
+    let text: String
+    var good = true
+
+    var body: some View {
+        HStack(spacing: 7) {
+            if good { Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold)) }
+            Text(text).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(Look.sans(14.5, relativeTo: .subheadline))
+        .foregroundStyle(good ? Look.green : Look.muted)
+    }
+}
+
+private struct SuggestCard: View {
+    let store: Store
+    let message: Message
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            CardHead(symbol: "lightbulb", title: message.text, why: message.data.why)
+            if message.state == "started" {
+                DoneLine(text: "Igång")
+            } else {
+                HStack(spacing: 8) {
+                    Pill(title: "Dölj") { store.act(message, state: "hidden") }
+                    Pill(title: "Starta", kind: .go) { store.act(message, state: "started") }
+                }
+            }
+        }
+        .padding(16)
+        .cardSurface()
+    }
+}
+
+private struct ThreadCard: View {
+    let store: Store
+    let message: Message
+
+    var body: some View {
+        if message.state == "started" {
+            started
+        } else {
+            VStack(alignment: .leading, spacing: 14) {
+                CardHead(symbol: "bubble.left", title: message.text, why: "Jag tar det i en egen tråd, så blir det lugnt här.")
+                HStack(spacing: 8) {
+                    Pill(title: "Dölj") { store.act(message, state: "hidden") }
+                    Pill(title: "Starta", kind: .go) { store.act(message, state: "started") }
+                }
+            }
+            .padding(16)
+            .cardSurface()
+        }
+    }
+
+    private var started: some View {
+        let thread = message.data.threadId.flatMap { store.threads[$0] }
+        return Button {
+            if let thread { store.go(thread.id) }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.turn.down.right").foregroundStyle(Look.faint)
+                Text(message.text).foregroundStyle(Look.ink).lineLimit(1)
+                if let note = note(thread) { Text(note.text).foregroundStyle(note.color) }
+            }
+            .font(Look.sans(16, relativeTo: .callout))
+            .frame(minHeight: 44)
+            .padding(.leading, 8)
+        }
+        .buttonStyle(Press())
+        .disabled(thread == nil)
+    }
+
+    private func note(_ thread: ChatThread?) -> (text: String, color: Color)? {
+        guard let thread else { return nil }
+        if thread.needs { return ("behöver dig", Look.amber) }
+        if thread.busy { return ("jobbar", Look.blue) }
+        return thread.unread > 0 ? ("nya svar", Look.blue) : nil
+    }
+}
+
+private struct ChoiceRow: View {
+    let store: Store
+    let message: Message
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Bubble(text: BubbleText.make(message.text), mine: false)
+                .frame(maxWidth: 312, alignment: .leading)
+            Flow(spacing: 8) {
+                ForEach(message.data.options ?? [], id: \.self) { option in
+                    Pill(title: option, kind: message.state == option ? .go : .plain, wide: false) {
+                        store.act(message, state: option)
+                    }
+                    .opacity(message.state == nil || message.state == option ? 1 : 0.42)
+                    .disabled(message.state != nil)
+                }
+            }
+        }
+    }
+}
+
+/// Lägger knapparna på rad och bryter när det blir fullt.
+struct Flow: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let frames = place(proposal.width ?? 340, subviews)
+        let width = frames.map(\.maxX).max() ?? 0
+        let height = frames.map(\.maxY).max() ?? 0
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, frame) in zip(subviews, place(bounds.width, subviews)) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func place(_ width: CGFloat, _ subviews: Subviews) -> [CGRect] {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var row: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            let fit = CGSize(width: min(size.width, width), height: size.height)
+            if x > 0, x + fit.width > width {
+                x = 0
+                y += row + spacing
+                row = 0
+            }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: fit))
+            x += fit.width + spacing
+            row = max(row, fit.height)
+        }
+        return frames
+    }
+}
+
+private struct ErrorRow: View {
+    let store: Store
+    let message: Message
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(message.text).font(Look.sans(17)).foregroundStyle(Look.ink)
+            if message.data.retry == true {
+                Pill(title: "Försök igen", wide: false) { store.act(message, state: "retried") }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(14)
+        .background(Look.bubble, in: .rect(cornerRadius: 19))
+        .frame(maxWidth: 312, alignment: .leading)
+    }
+}
+
+private struct DraftCard: View {
+    let store: Store
+    let message: Message
+    @State private var editing = false
+    @State private var text = ""
+    @FocusState private var focused: Bool
+    @Environment(\.openURL) private var openURL
+
+    private var kind: String { message.data.kind ?? "text" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            bar
+            letter
+            buttons.padding(14)
+        }
+        .cardSurface()
+    }
+
+    private var bar: some View {
+        HStack(spacing: 9) {
+            Image(systemName: kind == "mejl" ? "envelope" : kind == "sms" ? "message" : "text.alignleft")
+            Text(kind == "mejl" ? "Mejl" : kind == "sms" ? "Sms" : "Text").fontWeight(.medium)
+            Spacer()
+            small("doc.on.doc", "Kopiera") {
+                UIPasteboard.general.string = editing ? text : message.text
+                store.say("Kopierat")
+            }
+            if message.state == nil {
+                small(editing ? "checkmark" : "pencil", editing ? "Spara texten" : "Ändra texten") { editing ? save() : edit() }
+            }
+        }
+        .font(Look.sans(15.5, relativeTo: .subheadline))
+        .foregroundStyle(Look.muted)
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+        .padding(.top, 6)
+    }
+
+    private func small(_ symbol: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 16)).frame(width: 44, height: 44).contentShape(.rect)
+        }
+        .buttonStyle(Press())
+        .accessibilityLabel(label)
+    }
+
+    private var letter: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if let to = message.data.to, !to.isEmpty { meta("Till: " + to) }
+            if let subject = message.data.subject, !subject.isEmpty { meta("Ämne: " + subject) }
+            if editing {
+                TextField("Text", text: $text, axis: .vertical)
+                    .focused($focused)
+                    .padding(9)
+                    .background(.white, in: .rect(cornerRadius: 8))
+                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Look.accent, lineWidth: 2) }
+            } else {
+                Text(message.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(Look.sans(16))
+        .foregroundStyle(Look.ink)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Look.panel, in: .rect(cornerRadius: 15))
+        .padding(.horizontal, 14)
+    }
+
+    private func meta(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(text).font(Look.sans(15, relativeTo: .subheadline)).foregroundStyle(Look.faint)
+            Rectangle().fill(Look.line).frame(height: 1)
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        if message.state == "sent" {
+            DoneLine(text: kind == "mejl" ? "Öppnat i Mail. Du skickar det själv där."
+                : kind == "sms" ? "Öppnat i Meddelanden. Du skickar det själv där." : "Kopierad")
+        } else if message.state != nil {
+            DoneLine(text: "Sparat till senare", good: false)
+        } else {
+            HStack(spacing: 8) {
+                Pill(title: "Inte nu") { store.act(message, state: "dismissed") }
+                Pill(title: kind == "mejl" ? "Öppna i Mail" : kind == "sms" ? "Öppna sms" : "Kopiera", kind: .go) { open() }
+            }
+        }
+    }
+
+    private func edit() {
+        text = message.text
+        editing = true
+        focused = true
+    }
+
+    private func save() {
+        editing = false
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty, clean != message.text { store.act(message, text: clean) }
+    }
+
+    /// Appen skickar aldrig själv. Den öppnar Mail eller Meddelanden med texten ifylld.
+    private func open() {
+        let clean = editing ? text.trimmingCharacters(in: .whitespacesAndNewlines) : message.text
+        editing = false
+        let changed = clean != message.text && !clean.isEmpty ? clean : nil
+        let body = changed ?? message.text
+        if kind == "text" {
+            UIPasteboard.general.string = body
+            return store.act(message, state: "sent", text: changed)
+        }
+        guard let url = Self.link(kind: kind, to: message.data.to ?? "", subject: message.data.subject ?? "", body: body) else {
+            return store.say("Det gick inte att öppna.")
+        }
+        openURL(url) { done in
+            if done {
+                store.act(message, state: "sent", text: changed)
+            } else {
+                UIPasteboard.general.string = body
+                store.say("Ingen app tog emot texten. Den är kopierad.")
+            }
+        }
+    }
+
+    static func link(kind: String, to: String, subject: String, body: String) -> URL? {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        func safe(_ text: String) -> String { text.addingPercentEncoding(withAllowedCharacters: allowed) ?? "" }
+        let digits = to.filter { $0.isNumber || $0 == "+" }
+        if kind == "sms" { return URL(string: "sms:\(digits.count > 5 ? digits : "")&body=\(safe(body))") }
+        let address = to.contains("@") ? safe(to).replacingOccurrences(of: "%40", with: "@") : ""
+        return URL(string: "mailto:\(address)?subject=\(safe(subject))&body=\(safe(body))")
+    }
+}
+
+private struct DocCard: View {
+    let store: Store
+    let message: Message
+
+    var body: some View {
+        let doc = message.data.docId.flatMap { store.docs[$0] }
+        Button {
+            guard let doc else { return store.say("Dokumentet finns inte kvar.") }
+            store.sheet = .doc(doc.id)
+        } label: {
+            VStack(spacing: 0) {
+                if let doc { peek(doc) }
+                foot(doc)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(Press(scale: 0.985))
+        .cardSurface()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel((doc?.title ?? message.text) + ", dokument")
+        .accessibilityValue(doc?.editing == true ? "Stämma skriver" : "")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    @ViewBuilder private func peek(_ doc: Doc) -> some View {
+        if doc.editing {
+            // Slutet av texten syns medan den skrivs, som ett papper som matas fram.
+            DocBody(text: doc.text, live: true, onToggle: nil)
+                .scaleEffect(0.84, anchor: .bottomLeading)
+                .padding(14)
+                .frame(height: 158, alignment: .bottomLeading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .clipped()
+                .mask { LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.46)) }
+                .allowsHitTesting(false)
+        } else {
+            DocPreview(text: doc.text)
+                .padding(.horizontal, 14)
+                .padding(.top, 14)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func foot(_ doc: Doc?) -> some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(Look.line).frame(height: 1)
+            HStack(spacing: 11) {
+                Image(systemName: doc?.symbol ?? "doc.text").font(.system(size: 18)).frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(doc?.title ?? message.text).font(Look.sans(16, .semibold, relativeTo: .headline)).lineLimit(1)
+                    HStack(spacing: 6) {
+                        if doc?.editing == true { BeatDot() }
+                        Text(doc.map { $0.editing ? "Stämma skriver" : "Uppdaterad " + Clock.ago($0.updatedAt) } ?? "Finns inte kvar")
+                    }
+                    .font(Look.sans(13.5, relativeTo: .footnote))
+                    .foregroundStyle(Look.muted)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.system(size: 14, weight: .medium)).foregroundStyle(Look.faint)
+            }
+            .foregroundStyle(Look.ink)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+        }
+    }
+}
+
+struct BeatDot: View {
+    var color = Look.accent
+    var body: some View {
+        Image(systemName: "circle.fill")
+            .font(.system(size: 7))
+            .foregroundStyle(color)
+            .symbolEffect(.pulse)
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: Håll inne
+
+struct HeldBubble: Equatable {
+    let message: Message
+    let frame: CGRect
+}
+
+/// Bubblan lyfts fram med reaktioner och val, resten blir suddigt.
+struct HoldMenu: View {
+    let store: Store
+    let held: HeldBubble
+    let close: () -> Void
+    @State private var open = false
+
+    private var mine: Bool { held.message.mine }
+
+    var body: some View {
+        GeometryReader { area in
+            let home = area.frame(in: .global)
+            let menuHeight: CGFloat = mine ? 166 : 236
+            let bubble = min(held.frame.height, home.height * 0.4)
+            let lowest = home.height - menuHeight - bubble - 40
+            let y = min(max(60, held.frame.minY - home.minY), max(60, lowest))
+            ZStack(alignment: .topLeading) {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .ignoresSafeArea()
+                    .opacity(open ? 1 : 0)
+                    .onTapGesture(perform: close)
+                    .accessibilityLabel("Stäng")
+                    .accessibilityAddTraits(.isButton)
+                VStack(alignment: mine ? .trailing : .leading, spacing: 8) {
+                    Bubble(text: BubbleText.make(held.message.text), mine: mine, tail: mine)
+                        .frame(maxWidth: held.frame.width, maxHeight: bubble, alignment: .top)
+                        .clipped()
+                    menu
+                        .scaleEffect(open ? 1 : 0.8, anchor: mine ? .topTrailing : .topLeading)
+                        .opacity(open ? 1 : 0)
+                }
+                .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+                .padding(.horizontal, 15)
+                .offset(y: y)
+            }
+        }
+        .onAppear { withAnimation(Look.spring) { open = true } }
+        .accessibilityAddTraits(.isModal)
+    }
+
+    private var menu: some View {
+        VStack(alignment: mine ? .trailing : .leading, spacing: 8) {
+            if !mine { faces }
+            VStack(spacing: 0) {
+                item("Svara", "arrowshape.turn.up.left") { store.draft.reply = held.message }
+                Rectangle().fill(Look.line).frame(height: 1)
+                item("Kopiera", "doc.on.doc") {
+                    UIPasteboard.general.string = held.message.text
+                    store.say("Kopierat")
+                }
+                Rectangle().fill(Look.line).frame(height: 1)
+                item("Egen tråd", "bubble.left") { Task { await store.branch(held.message) } }
+            }
+            .frame(width: 232)
+            .background(.white)
+            .clipShape(.rect(cornerRadius: 19))
+            .shadow(color: Look.ink.opacity(0.1), radius: 16, y: 8)
+        }
+    }
+
+    private var faces: some View {
+        HStack(spacing: 0) {
+            ForEach(["👍", "❤️", "😂", "🎉", "👎"], id: \.self) { face in
+                Button {
+                    Haptics.tap()
+                    close()
+                    store.act(held.message, reaction: .some(held.message.reaction == face ? nil : face))
+                } label: {
+                    Text(face)
+                        .font(.system(size: 25))
+                        .frame(width: 46, height: 46)
+                        .background(held.message.reaction == face ? Look.bubble : .clear, in: .circle)
+                }
+                .buttonStyle(Press(scale: 1.25))
+                .accessibilityLabel("Reagera " + face)
+            }
+        }
+        .padding(4)
+        .background(.white, in: .capsule)
+        .shadow(color: Look.ink.opacity(0.1), radius: 16, y: 8)
+    }
+
+    private func item(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
+        Button {
+            close()
+            action()
+        } label: {
+            HStack {
+                Text(title)
+                Spacer()
+                Image(systemName: symbol)
+            }
+            .font(Look.sans(16.5))
+            .foregroundStyle(Look.ink)
+            .padding(.horizontal, 16)
+            .frame(height: 49)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+}

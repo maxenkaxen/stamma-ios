@@ -1,0 +1,563 @@
+import Foundation
+import UIKit
+
+/// Påhittat innehåll utan server: för att titta runt, för UI-testerna och för skärmbilderna.
+@MainActor
+final class Demo: Backend {
+    private var threads: [String: ChatThread] = [:]
+    private var messages: [String: [Message]] = [:]
+    private var docs: [String: Doc] = [:]
+    private var machine: Machine?
+    private var memory = [Memory(id: "m1", text: "Flyger helst på morgonen"), Memory(id: "m2", text: "Äter inte skaldjur")]
+    private var settings = Settings(name: "Kim", brief: Settings.Brief(on: true, time: "07:30"), effort: "low")
+    private var listener: AsyncThrowingStream<ServerEvent, Error>.Continuation?
+    private var viewers: [UUID: AsyncThrowingStream<Data, Error>.Continuation] = [:]
+    private var running: [String: Task<Void, Never>] = [:]
+    private var count = 0
+    private var page = DemoPage()
+
+    init() {
+        let now = Clock.now
+        let minute = 60_000.0
+        thread("allt", "Allt", at: now - 4 * minute, main: true)
+        thread("bord", "Bord på fredag", at: now - 2 * minute, unread: 1)
+        thread("rom", "Rom i februari", at: now - 9 * minute, unread: 1)
+        thread("cykel", "Sälja cykeln", at: now - 38 * minute)
+        thread("tal", "Talet till farmor", at: now - 26 * 60 * minute)
+        docs["rom.plan"] = Doc(id: "rom.plan", threadId: "rom", title: "Rom i februari", icon: "plan", text: DemoText.rome,
+                               updatedAt: now - 9 * minute, editing: false, version: 1)
+        docs["tal.tal"] = Doc(id: "tal.tal", threadId: "tal", title: "Tal till farmor 80 år", icon: "text", text: DemoText.speech,
+                              updatedAt: now - 26 * 60 * minute, editing: false, version: 1)
+
+        add("allt", .text, "God morgon, Kim! Tre saker idag: **Rom är klart**, cykeln har fått ett bud och restaurangen väntar på ditt ja.", at: now - 4 * minute)
+        add("allt", .text, "1. **Rom:** Planen landar 1 200 kr under budget.\n2. **Cykeln:** Vera bjuder 3 800 kr. Svaret är skrivet och väntar på dig.\n3. **Fredag:** Det finns ett bord klockan 19.", at: now - 4 * minute + 1)
+        var idea = MessageData()
+        idea.why = "Ni blir sex personer på torsdag. Jag kan göra en meny och en inköpslista."
+        idea.prompt = "Planera julmaten för sex personer på torsdag"
+        add("allt", .suggest, "Planera julmaten", idea, at: now - 4 * minute + 2)
+
+        add("bord", .text, "Hitta ett bord för fyra på fredag, gärna italienskt", at: now - 6 * minute, mine: true)
+        add("bord", .text, "Jag kollar vad som är ledigt i närheten av er.", at: now - 6 * minute + 1)
+        var browser = MessageData()
+        browser.steps = ["Öppnar trattoria.example", "Väljer fredag", "Fyller i fyra personer", "Väljer 19:00"].enumerated().map {
+            BrowserStep(at: now - 5 * minute + Double($0.offset) * 4000, text: $0.element)
+        }
+        browser.url = "https://trattoria.example/boka"
+        browser.title = "Boka bord"
+        add("bord", .dator, "Bord på fredag", browser, at: now - 5 * minute)
+        var ask = MessageData()
+        ask.detail = "Boka bord"
+        ask.host = "trattoria.example"
+        ask.button = "Boka bord"
+        ask.title = "Boka bord"
+        add("bord", .approve, "Bokar bord för fyra, fredag klockan 19:00", ask, at: now - 2 * minute)
+        machine = Machine(threadId: "bord", state: .working, url: "https://trattoria.example/boka", title: "Boka bord",
+                          step: "Väntar på ditt ja", reason: nil, w: 390, h: 720, at: now)
+        threads["bord"]?.busy = true
+        threads["bord"]?.status = "Väntar på ditt ja"
+
+        add("rom", .text, "Planera fyra dagar i Rom i februari. Max 12 600 kr, och inget stressigt", at: now - 14 * minute, mine: true)
+        add("rom", .text, "Härligt! Jag kollar flyg, boende och vad som är värt att boka i förväg.", at: now - 13 * minute, reaction: "👍")
+        var plan = MessageData()
+        plan.docId = "rom.plan"
+        add("rom", .doc, "Rom i februari", plan, at: now - 9 * minute)
+        var pick = MessageData()
+        pick.options = ["Lugnare lördag", "Utflykt till Tivoli"]
+        add("rom", .choice, "Vill du ha en lugnare lördag, eller en utflykt till Tivoli?", pick, at: now - 9 * minute + 1)
+
+        add("cykel", .text, "Hjälp mig sälja cykeln. Jag vill ha minst 4 000", at: now - 300 * minute, mine: true)
+        add("cykel", .text, "Vera bjuder 3 800 kr och kan hämta idag. Det är 200 kr under din gräns, så jag föreslår att du möter på mitten.", at: now - 38 * minute)
+        var mail = MessageData()
+        mail.kind = "mejl"
+        mail.to = "Vera"
+        mail.subject = "Cykeln"
+        add("cykel", .draft, "Hej Vera!\n\nKul att du gillar den. Kan vi säga 4 000 kr så är den din? Då får du med låset, och du kan hämta den efter klockan 17 idag.\n\nHälsningar\nKim", mail, at: now - 38 * minute + 1)
+
+        var talk = MessageData()
+        talk.docId = "tal.tal"
+        add("tal", .doc, "Tal till farmor 80 år", talk, at: now - 1560 * minute)
+        add("tal", .text, "Det tar ungefär en minut att läsa. Vill du ha det roligare eller mer rörande?", at: now - 1560 * minute + 1)
+        for id in Array(threads.keys) { summarize(id) }
+    }
+
+    // MARK: Bygga
+
+    private func thread(_ id: String, _ title: String, at: Double, main: Bool = false, unread: Int = 0) {
+        threads[id] = ChatThread(id: id, title: title, main: main, busy: false, status: nil, unread: unread, needs: false, updatedAt: at, last: "")
+        messages[id] = []
+    }
+
+    @discardableResult
+    private func add(_ thread: String, _ kind: Message.Kind, _ text: String, _ data: MessageData = MessageData(), at: Double? = nil,
+                     mine: Bool = false, streaming: Bool = false, reaction: String? = nil, client: String? = nil) -> Message {
+        count += 1
+        var message = Message(id: "x\(count)", threadId: thread, role: mine ? "me" : "ai", kind: kind, at: at ?? Clock.now, text: text,
+                              data: data, streaming: streaming, clientId: client)
+        message.reaction = reaction
+        messages[thread]?.append(message)
+        return message
+    }
+
+    private func summarize(_ id: String) {
+        guard var thread = threads[id], let list = messages[id] else { return }
+        let asks: Set<Message.Kind> = [.draft, .choice, .approve]
+        thread.needs = list.contains { asks.contains($0.sort) && $0.state == nil }
+        if let last = list.last(where: { !$0.text.isEmpty }) { thread.last = String(DocText.plain(last.text, limit: 90)) }
+        threads[id] = thread
+        listener?.yield(ServerEvent(type: "thread", thread: thread))
+    }
+
+    private func change(_ message: Message) {
+        guard let index = messages[message.threadId]?.firstIndex(where: { $0.id == message.id }) else { return }
+        messages[message.threadId]?[index] = message
+        listener?.yield(ServerEvent(type: "message", message: message))
+    }
+
+    // MARK: Uppspelning
+
+    private func run(_ id: String, _ work: @escaping @MainActor () async throws -> Void) {
+        running[id]?.cancel()
+        status(id, "Tänker")
+        running[id] = Task {
+            do {
+                try await Task.sleep(for: .seconds(1.2))
+                try await work()
+            } catch {}
+            guard !Task.isCancelled else { return }
+            finish(id)
+        }
+    }
+
+    private func finish(_ id: String) {
+        running[id] = nil
+        threads[id]?.busy = false
+        threads[id]?.status = nil
+        for message in messages[id] ?? [] where message.streaming {
+            var done = message
+            done.streaming = false
+            change(done)
+        }
+        summarize(id)
+    }
+
+    private func status(_ id: String, _ text: String) {
+        threads[id]?.busy = true
+        threads[id]?.status = text
+        summarize(id)
+    }
+
+    private func reply(_ id: String, _ text: String) async throws {
+        var message = add(id, .text, "", streaming: true)
+        listener?.yield(ServerEvent(type: "message", message: message))
+        for part in Self.parts(text, 14) {
+            message.text += part
+            if let index = messages[id]?.firstIndex(where: { $0.id == message.id }) { messages[id]?[index] = message }
+            listener?.yield(ServerEvent(type: "delta", id: message.id, threadId: id, text: part))
+            try await Task.sleep(for: .milliseconds(38))
+        }
+        message.streaming = false
+        change(message)
+        summarize(id)
+        try await Task.sleep(for: .milliseconds(240))
+    }
+
+    private func write(_ thread: String, _ name: String, _ title: String, _ icon: String, _ text: String) async throws {
+        let id = thread + "." + name
+        var doc = Doc(id: id, threadId: thread, title: title, icon: icon, text: "", updatedAt: Clock.now, editing: true, version: 1)
+        docs[id] = doc
+        listener?.yield(ServerEvent(type: "doc", doc: doc))
+        var data = MessageData()
+        data.docId = id
+        let card = add(thread, .doc, title, data)
+        listener?.yield(ServerEvent(type: "message", message: card))
+        for part in Self.parts(text, 11) {
+            doc.text += part
+            docs[id] = doc
+            listener?.yield(ServerEvent(type: "docdelta", id: id, threadId: thread, text: part))
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        close(doc)
+    }
+
+    private func edit(_ id: String, _ changes: [(String, String)]) async throws {
+        guard var doc = docs[id] else { return }
+        doc.editing = true
+        docs[id] = doc
+        listener?.yield(ServerEvent(type: "doc", doc: doc))
+        for (old, new) in changes {
+            try await Task.sleep(for: .milliseconds(750))
+            if let range = doc.text.range(of: old) { doc.text.replaceSubrange(range, with: new) }
+            doc.version += 1
+            docs[id] = doc
+            listener?.yield(ServerEvent(type: "doc", doc: doc))
+        }
+        try await Task.sleep(for: .milliseconds(400))
+        close(doc)
+    }
+
+    private func close(_ doc: Doc) {
+        var done = doc
+        done.editing = false
+        done.updatedAt = Clock.now
+        done.version += 1
+        docs[doc.id] = done
+        listener?.yield(ServerEvent(type: "doc", doc: done))
+    }
+
+    private static func parts(_ text: String, _ size: Int) -> [String] {
+        var out: [String] = []
+        var rest = Substring(text)
+        while !rest.isEmpty {
+            out.append(String(rest.prefix(size)))
+            rest = rest.dropFirst(size)
+        }
+        return out
+    }
+
+    private func answer(_ id: String, _ text: String, doc: String?) {
+        let words = text.lowercased()
+        run(id) { [self] in
+            if id == "rom", words.contains("lugn") || words.contains("tivoli") || words.contains("billig") || doc != nil {
+                status(id, "Ändrar i planen")
+                if words.contains("tivoli") {
+                    try await edit("rom.plan", [("## Kostnad per dag", DemoText.tivoli)])
+                    try await reply(id, "Tivoli är inlagt på lördagen. Tåget går 09:10, så du hinner fram innan det blir fullt.")
+                } else if words.contains("billig") {
+                    try await edit("rom.plan", [("Middag i Monti", "Pizza hos Ai Marmi | Rejäl, snabb och 110 kr"), ("Lör | 3 800 kr", "Lör | 2 400 kr"),
+                                                ("11 400 kr | 1 200 kr under budget", "10 000 kr | 2 600 kr under budget")])
+                    try await reply(id, "Klart, du är nere på **10 000 kr**.")
+                } else {
+                    try await edit("rom.plan", [("08:30 | Vatikanmuseerna", "10:00 | Vatikanmuseerna"), ("## Kostnad per dag", DemoText.calm)])
+                    try await reply(id, "Då får lördagen vara ledig: lång frukost och en promenad i Villa Borghese.")
+                }
+            } else if words.contains("jul") || words.contains("meny") {
+                try await reply(id, "Gärna! Sex personer på torsdag. Jag utgår från klassikerna och hoppar över skaldjuren.")
+                status(id, "Skriver menyn")
+                try await write(id, "jul", "Julmat för sex", "lista", DemoText.christmas)
+                var data = MessageData()
+                data.options = ["Nej, alla äter", "Ja, en", "Ja, flera"]
+                let ask = add(id, .choice, "Är det någon som inte äter kött?", data)
+                listener?.yield(ServerEvent(type: "message", message: ask))
+            } else {
+                try await reply(id, "Det här är påhittat innehåll, så jag kan inte svara på riktigt här. Koppla telefonen till din server så gör jag det.")
+            }
+        }
+    }
+
+    // MARK: Backend
+
+    func state() async throws -> Snapshot {
+        Snapshot(threads: Array(threads.values), memory: memory, settings: settings, usage: Usage(fiveHour: 0.34, week: 0.52),
+                 datorer: machine.map { [$0] })
+    }
+
+    func open(_ thread: String, before: Double?) async throws -> ThreadPage {
+        guard let found = threads[thread] else { throw ServerError.refused(404, "Tråden finns inte.") }
+        return ThreadPage(thread: found, messages: messages[thread] ?? [], docs: docs.values.filter { $0.threadId == thread }, more: false)
+    }
+
+    func create(title: String?, prompt: String?) async throws -> ChatThread {
+        count += 1
+        let id = "t\(count)"
+        thread(id, title ?? "Ny tråd", at: Clock.now)
+        if let prompt {
+            add(id, .text, prompt, mine: true)
+            summarize(id)
+            answer(id, prompt, doc: nil)
+        }
+        return threads[id]!
+    }
+
+    func patch(_ thread: String, _ body: [String: Any]) async throws {
+        if let title = body["title"] as? String { threads[thread]?.title = title }
+        if body["read"] != nil { threads[thread]?.unread = 0 }
+        summarize(thread)
+    }
+
+    func remove(_ thread: String) async throws {
+        running.removeValue(forKey: thread)?.cancel()
+        threads[thread] = nil
+        messages[thread] = nil
+        listener?.yield(ServerEvent(type: "thread-gone", id: thread))
+    }
+
+    func stop(_ thread: String) async throws {
+        running[thread]?.cancel()
+        finish(thread)
+    }
+
+    func send(_ thread: String, _ body: [String: Any]) async throws -> Message {
+        let text = body["text"] as? String ?? ""
+        var data = MessageData()
+        data.images = body["images"] as? [String]
+        data.replyTo = body["replyTo"] as? String
+        let message = add(thread, .text, text, data, mine: true, client: body["clientId"] as? String)
+        if threads[thread]?.title == "Ny tråd" { threads[thread]?.title = String(text.prefix(32)) }
+        threads[thread]?.updatedAt = message.at
+        listener?.yield(ServerEvent(type: "message", message: message))
+        answer(thread, text, doc: body["docId"] as? String)
+        return message
+    }
+
+    func act(_ id: String, _ body: [String: Any]) async throws -> (message: Message, thread: ChatThread?) {
+        guard var message = messages.values.joined().first(where: { $0.id == id }) else { throw ServerError.refused(404, "Meddelandet finns inte.") }
+        if let text = body["text"] as? String { message.text = text }
+        if body.keys.contains("reaction") { message.reaction = body["reaction"] as? String }
+        if let state = body["state"] as? String {
+            message.state = state
+            let thread = message.threadId
+            switch message.sort {
+            case .suggest where state == "started": _ = try await send(thread, ["text": message.data.prompt ?? message.text])
+            case .choice: _ = try await send(thread, ["text": state])
+            case .approve: decided(thread, yes: state == "yes")
+            default: break
+            }
+        }
+        change(message)
+        summarize(message.threadId)
+        return (message, nil)
+    }
+
+    private func decided(_ thread: String, yes: Bool) {
+        run(thread) { [self] in
+            if yes {
+                page.done = true
+                draw()
+                machine?.step = "Läser bekräftelsen"
+                tell()
+                try await Task.sleep(for: .seconds(1))
+                try await reply(thread, "Bordet är bokat: **fredag 19:00**, fyra personer.")
+            } else {
+                try await reply(thread, "Okej, jag bokade inget.")
+            }
+            machine?.state = .done
+            machine?.step = nil
+            tell()
+            if var card = messages[thread]?.last(where: { $0.sort == .dator }) {
+                card.state = "done"
+                change(card)
+            }
+        }
+    }
+
+    func save(doc: String, text: String, version: Int) async throws {
+        docs[doc]?.text = text
+        docs[doc]?.version = version + 1
+    }
+    func forget(_ id: String) async throws { memory.removeAll { $0.id == id } }
+    func change(_ body: [String: Any]) async throws {
+        if let name = body["name"] as? String { settings.name = name }
+        if let effort = body["effort"] as? String { settings.effort = effort }
+    }
+    func file(_ path: String) async throws -> Data { page.jpeg() }
+
+    // MARK: Webbläsaren
+
+    private func tell() { if let machine { listener?.yield(ServerEvent(type: "dator", dator: machine)) } }
+    private func draw() {
+        let data = page.jpeg()
+        for viewer in viewers.values { viewer.yield(data) }
+    }
+
+    func machine(_ thread: String, _ action: String) async throws -> Machine {
+        guard var now = machine, now.threadId == thread else { throw ServerError.refused(404, "Webbläsaren är stängd.") }
+        switch action {
+        case "take": now.state = .yours
+        case "return": now.state = .working
+        default: now.state = nil
+        }
+        machine = now.state == nil ? nil : now
+        listener?.yield(ServerEvent(type: "dator", dator: now))
+        return now
+    }
+
+    func input(_ thread: String, _ body: [String: Any]) async throws -> Server.InputReply {
+        switch body["type"] as? String {
+        case "tap":
+            page.touch = CGPoint(x: body["x"] as? Double ?? 0, y: body["y"] as? Double ?? 0)
+            page.focused = (body["y"] as? Double ?? 0) > 0.55
+        case "text": page.name += body["text"] as? String ?? ""
+        case "key" where body["key"] as? String == "Backspace": page.name = String(page.name.dropLast())
+        case "scroll": page.scroll = min(240, max(0, page.scroll + (body["dy"] as? Double ?? 0)))
+        default: break
+        }
+        draw()
+        return Server.InputReply(typing: page.focused, secret: false)
+    }
+
+    func picture(_ thread: String) async throws -> Data { page.jpeg() }
+
+    func frames(_ thread: String) async -> AsyncThrowingStream<Data, Error> {
+        let id = UUID()
+        let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingNewest(2))
+        viewers[id] = continuation
+        continuation.onTermination = { _ in Task { @MainActor [weak self] in self?.viewers[id] = nil } }
+        continuation.yield(page.jpeg())
+        return stream
+    }
+
+    func events() async throws -> AsyncThrowingStream<ServerEvent, Error> {
+        let (stream, continuation) = AsyncThrowingStream<ServerEvent, Error>.makeStream()
+        listener = continuation
+        continuation.yield(ServerEvent(type: "hello"))
+        return stream
+    }
+}
+
+/// En påhittad bokningssida, ritad i telefonen.
+struct DemoPage {
+    var scroll = 0.0
+    var name = "Kim"
+    var focused = false
+    var touch: CGPoint?
+    var done = false
+
+    @MainActor func jpeg() -> Data {
+        let size = CGSize(width: 390, height: 720)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        return UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.8) { context in
+            UIColor(red: 0.99, green: 0.98, blue: 0.95, alpha: 1).setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            context.cgContext.translateBy(x: 0, y: -scroll)
+            draw()
+        }
+    }
+
+    private func write(_ text: String, _ x: CGFloat, _ y: CGFloat, _ size: CGFloat, _ weight: UIFont.Weight = .regular, _ color: UIColor = .black) {
+        let font = UIFont.systemFont(ofSize: size, weight: weight)
+        (text as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [.font: font, .foregroundColor: color])
+    }
+
+    private func box(_ frame: CGRect, _ fill: UIColor, _ edge: UIColor? = nil) {
+        let path = UIBezierPath(roundedRect: frame, cornerRadius: 10)
+        fill.setFill()
+        path.fill()
+        if let edge {
+            edge.setStroke()
+            path.lineWidth = 1.5
+            path.stroke()
+        }
+    }
+
+    private func draw() {
+        let green = UIColor(red: 0.13, green: 0.32, blue: 0.24, alpha: 1)
+        let grey = UIColor(white: 0.45, alpha: 1)
+        let edge = UIColor(white: 0.82, alpha: 1)
+        box(CGRect(x: -10, y: -10, width: 410, height: 92), green)
+        write("Trattoria Exempel", 24, 38, 22, .semibold, .white)
+        if done {
+            write("Tack, vi ses på fredag!", 24, 128, 26, .bold)
+            write("Fredag 19:00, fyra personer", 24, 172, 17, .regular, grey)
+            write("Bekräftelse nummer 1234", 24, 200, 17, .regular, grey)
+            return
+        }
+        write("Boka bord", 24, 112, 30, .bold)
+        write("Dag", 24, 168, 14, .medium, grey)
+        for (i, day) in ["Ons", "Tor", "Fre", "Lör"].enumerated() {
+            let picked = i == 2
+            box(CGRect(x: 24 + CGFloat(i) * 87, y: 190, width: 78, height: 44), picked ? green : .white, picked ? green : edge)
+            write(day, 48 + CGFloat(i) * 87, 202, 16, .medium, picked ? .white : .black)
+        }
+        write("Tid", 24, 256, 14, .medium, grey)
+        for (i, time) in ["18:00", "19:00", "21:00"].enumerated() {
+            let picked = i == 1
+            box(CGRect(x: 24 + CGFloat(i) * 116, y: 278, width: 106, height: 44), picked ? green : .white, picked ? green : edge)
+            write(time, 56 + CGFloat(i) * 116, 290, 16, .medium, picked ? .white : .black)
+        }
+        write("Antal", 24, 344, 14, .medium, grey)
+        box(CGRect(x: 24, y: 366, width: 342, height: 48), .white, edge)
+        write("4 personer", 40, 380, 17)
+        write("Namn", 24, 436, 14, .medium, grey)
+        box(CGRect(x: 24, y: 458, width: 342, height: 48), .white, focused ? green : edge)
+        write(name + (focused ? "|" : ""), 40, 472, 17)
+        box(CGRect(x: 24, y: 540, width: 342, height: 54), green)
+        write("Boka bord", 152, 556, 18, .semibold, .white)
+        write("Du kan avboka fram till klockan 15 samma dag.", 24, 614, 13, .regular, grey)
+    }
+}
+
+enum DemoText {
+    static let rome = """
+    Fyra lugna dagar med Trastevere som bas. Två fasta tider, resten går att flytta.
+
+    :::siffror
+    Totalt | 11 400 kr | 1 200 kr under budget
+    Nätter | 3 | Hotell nära Ponte Sisto
+    :::
+
+    ## Torsdag
+    :::tid
+    11:20 | Landar på Fiumicino | Tåget till Trastevere tar 27 minuter
+    14:00 | Lunch hos Da Enzo | Kom före två, de tar inte bokningar
+    17:30 | Gianicolo | Bästa utsikten när solen går ner
+    :::
+
+    ## Fredag
+    :::tid
+    08:30 | Vatikanmuseerna | Boka den tidiga tiden, 340 kr
+    13:00 | Marknaden i Testaccio | Supplì och pasta på stående fot
+    20:00 | Middag i Monti
+    :::
+
+    ## Kostnad per dag
+    :::staplar
+    Tors | 2 100 kr
+    Fre | 3 400 kr
+    Lör | 3 800 kr
+    Sön | 2 100 kr
+    :::
+
+    ## Innan du åker
+    - [x] Hitta flyg
+    - [ ] Boka Vatikanmuseerna
+    - [ ] Säg till hotellet att du kommer tidigt
+    """
+    static let tivoli = """
+    ## Lördag
+    :::tid
+    09:10 | Tåg till Tivoli | 50 minuter från Tiburtina
+    10:30 | Villa d’Este | Fontänerna är igång även på vintern
+    :::
+
+    ## Kostnad per dag
+    """
+    static let calm = """
+    ## Lördag
+    :::tid
+    10:30 | Lång frukost i Trastevere
+    13:00 | Villa Borghese | Bara promenad, inget att boka
+    :::
+
+    ## Kostnad per dag
+    """
+    static let speech = """
+    Kära farmor,
+
+    Det första jag minns av ditt kök är ljudet. Radion på låg volym, kaffet som puttrade och du som nynnade utan att märka det.
+
+    Du lärde mig att **man alltid har tid för en kopp till**. Det har jag burit med mig sedan dess.
+
+    Grattis på åttioårsdagen. Vi skålar för dig.
+    """
+    static let christmas = """
+    En julbordsmeny som går att förbereda på onsdagen.
+
+    :::siffror
+    Kostnad | 1 480 kr | 247 kr per person
+    Tid i köket | 3,5 h | varav 2 på onsdagen
+    :::
+
+    ## Handla
+    - [ ] Julskinka, 3 kg
+    - [ ] Prinskorv, 1 kg
+    - [ ] Köttfärs, 800 g
+    - [ ] Rödkål och brunkål
+
+    ## Onsdag
+    :::tid
+    15:00 | Koka skinkan | Klar vid 72 grader
+    17:00 | Rulla köttbullar
+    :::
+    """
+}

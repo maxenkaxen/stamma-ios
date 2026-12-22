@@ -1,0 +1,94 @@
+import SwiftUI
+import UserNotifications
+
+@main
+struct StammaApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @Environment(\.scenePhase) private var phase
+    @State private var store = Store(demo: ProcessInfo.processInfo.arguments.contains("-demo"))
+    @State private var link: PairLink?
+
+    var body: some Scene {
+        WindowGroup {
+            Group {
+                if store.paired { RootView(store: store) } else { PairView(store: store, incoming: $link) }
+            }
+            .environment(\.backend, store.backend)
+            .preferredColorScheme(.light)
+            .onOpenURL { open($0) }
+            .onReceive(NotificationCenter.default.publisher(for: .stammaLink)) { _ in takeLink() }
+            .onAppear {
+                takeLink()
+                showScreen()
+            }
+            .onChange(of: phase, initial: true) {
+                switch phase {
+                case .active: store.wake()
+                case .background: store.sleep()
+                default: break
+                }
+            }
+        }
+    }
+
+    private func takeLink() { if let url = LocalAlerts.takeLink() { open(url) } }
+
+    /// `stamma://trad/<id>` öppnar en tråd, `stamma://koppla?…` frågar innan den kopplar.
+    private func open(_ url: URL) {
+        guard url.scheme == "stamma" else { return }
+        if url.host() == "trad" {
+            let id = url.lastPathComponent
+            if store.paired, id.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil { store.jump(id) }
+        } else if url.host() == "koppla" {
+            guard !store.paired || store.isDemo else { return store.say("Koppla från i inställningarna först.") }
+            if store.isDemo { store.unpair() }
+            link = PairLink(link: url.absoluteString)
+        }
+    }
+
+    /// Byggets skärmbilder öppnar rätt vy direkt: `-demo -vy rom`.
+    private func showScreen() {
+        let words = ProcessInfo.processInfo.arguments
+        guard store.isDemo, let index = words.firstIndex(of: "-vy"), index + 1 < words.count else { return }
+        let view = words[index + 1]
+        Task {
+            try? await Task.sleep(for: .milliseconds(900))
+            switch view {
+            case "meny": store.menuOpen = true
+            case "prata": store.talking = true
+            case "installningar": store.sheet = .settings
+            case "dator":
+                store.go("bord")
+                try? await Task.sleep(for: .milliseconds(500))
+                await store.machine("bord", "take")
+                store.watching = "bord"
+            case "plan":
+                store.go("rom")
+                try? await Task.sleep(for: .milliseconds(600))
+                store.sheet = .doc("rom.plan")
+            default: store.go(view)
+            }
+        }
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        WatchLink.shared.resume(launchOptions)
+        return true
+    }
+
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
+        guard identifier == AnswerWaiter.id else { return completionHandler() }
+        AnswerWaiter.shared.reconnect(completionHandler)
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        let raw = response.notification.request.content.userInfo["link"] as? String
+        Task { @MainActor in
+            if let raw, let url = URL(string: raw) { LocalAlerts.open(url) }
+            completionHandler()
+        }
+    }
+}

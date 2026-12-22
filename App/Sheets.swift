@@ -1,0 +1,531 @@
+import SwiftUI
+
+// MARK: Menyn
+
+struct MenuView: View {
+    let store: Store
+    @State private var adding = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Trådar").font(Look.serif(29, .medium, relativeTo: .title)).foregroundStyle(Look.ink)
+                Spacer()
+                RoundButton(symbol: "square.and.pencil", label: "Ny tråd") { add() }.disabled(adding)
+            }
+            .padding(.leading, 22)
+            .padding(.trailing, 14)
+            .padding(.vertical, 12)
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(store.ordered) { thread in
+                        ThreadLine(thread: thread, here: thread.id == store.at) {
+                            Haptics.tap()
+                            store.go(thread.id)
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 20)
+            }
+            .scrollIndicators(.hidden)
+            Button {
+                store.menuOpen = false
+                store.sheet = .settings
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "gearshape").font(.system(size: 18))
+                    Text("Inställningar").font(Look.sans(16.5))
+                    Spacer()
+                }
+                .foregroundStyle(Look.ink)
+                .padding(.horizontal, 24)
+                .frame(minHeight: 52)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func add() {
+        adding = true
+        Task {
+            _ = await store.newThread()
+            adding = false
+        }
+    }
+}
+
+private struct ThreadLine: View {
+    let thread: ChatThread
+    let here: Bool
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 12) {
+                Ring(thread: thread)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text(thread.title).font(Look.sans(16.5, .semibold, relativeTo: .headline)).foregroundStyle(Look.ink)
+                        Spacer(minLength: 0)
+                        if !thread.last.isEmpty {
+                            Text(short).font(Look.sans(12.5, relativeTo: .caption)).foregroundStyle(Look.faint)
+                        }
+                    }
+                    Text(line.text).font(Look.sans(14.5, relativeTo: .subheadline)).foregroundStyle(line.color)
+                }
+                .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .background(here ? Color.white.opacity(0.8) : Color.clear, in: .rect(cornerRadius: 19))
+            .contentShape(.rect)
+        }
+        .buttonStyle(Press(scale: 0.98))
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(here ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private var short: String {
+        let day = Clock.day(thread.updatedAt)
+        return day == "Idag" ? Clock.time(thread.updatedAt) : day
+    }
+
+    private var line: (text: String, color: Color) {
+        if thread.needs { return ("Behöver dig", Look.amber) }
+        if thread.busy { return (thread.status ?? "Tänker", Look.blue) }
+        return (thread.last.isEmpty ? "Inget skrivet än" : thread.last, Look.muted)
+    }
+}
+
+/// Ringen vid varje tråd: snurrar när den jobbar, halv när den behöver dig, fylld när det finns nytt.
+struct Ring: View {
+    let thread: ChatThread
+    @State private var turning = false
+    @Environment(\.accessibilityReduceMotion) private var calm
+
+    var body: some View {
+        ZStack {
+            Circle().strokeBorder(Look.ink.opacity(0.12), lineWidth: 2)
+            if thread.needs {
+                Circle().trim(from: 0, to: 0.5).stroke(Look.amber, style: StrokeStyle(lineWidth: 2.5, lineCap: .round)).padding(1)
+            } else if thread.busy {
+                Circle().trim(from: 0, to: 0.3)
+                    .stroke(Look.blue, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .padding(1)
+                    .rotationEffect(.degrees(turning ? 360 : 0))
+                    .animation(calm ? nil : .linear(duration: 1.1).repeatForever(autoreverses: false), value: turning)
+                    .onAppear { turning = true }
+                    .onDisappear { turning = false }
+            } else if thread.unread > 0 {
+                Circle().fill(Look.green).padding(5)
+            }
+        }
+        .frame(width: 20, height: 20)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: Arken
+
+struct SheetView: View {
+    let store: Store
+    let sheet: Store.Sheet
+
+    var body: some View {
+        switch sheet {
+        case .doc(let id): DocSheet(store: store, id: id)
+        case .settings: SettingsSheet(store: store)
+        case .thread: ThreadSheet(store: store)
+        }
+    }
+}
+
+private struct SheetHead: View {
+    let title: String
+    let close: () -> Void
+
+    var body: some View {
+        HStack {
+            Text(title).font(Look.serif(25, .medium, relativeTo: .title2)).foregroundStyle(Look.ink)
+            Spacer()
+            RoundButton(symbol: "xmark", label: "Stäng", size: 42, action: close)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 18)
+        .padding(.bottom, 10)
+    }
+}
+
+private struct DocSheet: View {
+    let store: Store
+    let id: String
+    @State private var asking = false
+    @State private var wish = ""
+    @State private var sending = false
+    @FocusState private var focused: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let doc = store.docs[id]
+        ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(doc?.title ?? "Dokumentet är borttaget")
+                    .font(Look.serif(31, .medium, relativeTo: .largeTitle))
+                    .foregroundStyle(Look.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let doc {
+                    status(doc).padding(.bottom, 16)
+                    DocBody(text: doc.text, live: doc.editing) { line in store.toggle(id, line: line, seen: doc.text) }
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 6)
+            .padding(.bottom, 40)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaBar(edge: .top, spacing: 0) { bar(doc) }
+        .safeAreaBar(edge: .bottom, spacing: 0) { if asking { ask } }
+        .background(Look.page)
+        .presentationBackground(Look.page)
+        .presentationCornerRadius(34)
+        .presentationDragIndicator(.visible)
+        .animation(Look.spring, value: asking)
+    }
+
+    private func bar(_ doc: Doc?) -> some View {
+        HStack(spacing: 10) {
+            RoundButton(symbol: "xmark", label: "Stäng") { dismiss() }
+            Spacer()
+            if let doc {
+                ShareLink(item: doc.title + "\n\n" + doc.text) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Look.ink)
+                        .frame(width: 46, height: 46)
+                }
+                .glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel("Dela")
+                RoundButton(symbol: "pencil", label: "Be om en ändring") {
+                    asking = true
+                    focused = true
+                }
+                .accessibilityIdentifier("penna")
+            }
+        }
+        .padding(.horizontal, 15)
+        .padding(.top, 18)
+        .padding(.bottom, 8)
+    }
+
+    private func status(_ doc: Doc) -> some View {
+        HStack(spacing: 7) {
+            if doc.editing { BeatDot() }
+            Text(doc.editing ? "Stämma skriver" : "Uppdaterad " + Clock.ago(doc.updatedAt))
+        }
+        .font(Look.sans(14, relativeTo: .footnote))
+        .foregroundStyle(doc.editing ? Look.accentText : Look.faint)
+        .animation(Look.spring, value: doc.editing)
+    }
+
+    private var ask: some View {
+        HStack(alignment: .bottom, spacing: 4) {
+            TextField("Vad ska ändras?", text: $wish, axis: .vertical)
+                .font(Look.sans(17))
+                .lineLimit(1...4)
+                .focused($focused)
+                .tint(Look.accent)
+                .padding(.leading, 14)
+                .padding(.vertical, 11)
+            Button { send() } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(Look.ink.opacity(clean.isEmpty || sending ? 0.3 : 1), in: .circle)
+            }
+            .buttonStyle(Press())
+            .disabled(clean.isEmpty || sending)
+            .accessibilityLabel("Skicka")
+        }
+        .padding(5)
+        .glassEffect(.regular, in: .rect(cornerRadius: 27))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private var clean: String { wish.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func send() {
+        guard let doc = store.docs[id], !clean.isEmpty, !sending else { return }
+        let text = clean
+        sending = true
+        Task {
+            if await store.post(text, doc: id, to: doc.threadId) != nil {
+                wish = ""
+                asking = false
+                focused = false
+            }
+            sending = false
+        }
+    }
+}
+
+private struct ThreadSheet: View {
+    let store: Store
+    @State private var name = ""
+    @State private var sure = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let thread = store.here
+        let docs = store.docs.values.filter { $0.threadId == thread?.id }.sorted { $0.updatedAt > $1.updatedAt }
+        VStack(spacing: 0) {
+            SheetHead(title: thread?.main == true ? "Allt" : "Tråden") { dismiss() }
+            List {
+                if let thread, !thread.main {
+                    Section("Namn") {
+                        TextField("Namn", text: $name)
+                            .submitLabel(.done)
+                            .onSubmit { store.rename(name) }
+                    }
+                }
+                Section("Skapat här") {
+                    if docs.isEmpty { Text("Inget än").foregroundStyle(Look.muted) }
+                    ForEach(docs) { doc in
+                        Button { store.sheet = .doc(doc.id) } label: {
+                            Label(doc.title, systemImage: doc.symbol).foregroundStyle(Look.ink)
+                        }
+                    }
+                }
+                if let thread, !thread.main {
+                    Section {
+                        Button(sure ? "Tryck igen för att ta bort" : "Ta bort tråden", role: .destructive) {
+                            guard sure else {
+                                Haptics.warning()
+                                sure = true
+                                return
+                            }
+                            Task { await store.removeThread(thread.id) }
+                        }
+                    } footer: {
+                        Text("Chatten och det som skapats här försvinner för alltid.")
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+        }
+        .background(Look.page)
+        .presentationBackground(Look.page)
+        .presentationDetents([.medium, .large])
+        .presentationCornerRadius(34)
+        .onAppear { name = thread?.title ?? "" }
+        .onDisappear { if !name.isEmpty { store.rename(name) } }
+        .task(id: sure) {
+            guard sure else { return }
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            sure = false
+        }
+    }
+}
+
+private struct SettingsSheet: View {
+    let store: Store
+    @State private var name = ""
+    @State private var unpairing = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                about
+                memories
+                Section {
+                    NavigationLink { WatchPage() } label: { Label("Klockan", systemImage: "applewatch") }
+                }
+                quota
+                Section {
+                    Button(store.isDemo ? "Avsluta provet" : "Koppla från servern", role: .destructive) { unpairing = true }
+                } footer: {
+                    Text(store.isDemo ? "Allt du ser här är påhittat." : "Trådarna ligger kvar på servern.")
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Look.page)
+            .navigationTitle("Inställningar")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Stäng", systemImage: "xmark") { dismiss() } } }
+        }
+        .tint(Look.accentText)
+        .presentationBackground(Look.page)
+        .presentationCornerRadius(34)
+        .onAppear { name = store.settings.name }
+        .onDisappear { saveName() }
+        .confirmationDialog("Koppla från?", isPresented: $unpairing, titleVisibility: .visible) {
+            Button("Koppla från", role: .destructive) {
+                dismiss()
+                store.unpair()
+            }
+        } message: { Text("Du behöver en ny kod för att koppla telefonen igen.") }
+    }
+
+    private func saveName() {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if store.paired, clean != store.settings.name { store.change { $0.name = clean } }
+    }
+
+    private var about: some View {
+        Section {
+            HStack {
+                Text("Namn")
+                TextField("Vad ska jag kalla dig?", text: $name).multilineTextAlignment(.trailing).submitLabel(.done).onSubmit(saveName)
+            }
+            Toggle("Morgonrapport", isOn: Binding(get: { store.settings.brief.on }, set: { on in store.change { $0.brief.on = on } }))
+            if store.settings.brief.on {
+                DatePicker("Tid", selection: time, displayedComponents: .hourAndMinute)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Hur mycket den tänker")
+                Picker("Hur mycket den tänker", selection: Binding(get: { store.settings.effort }, set: { new in store.change { $0.effort = new } })) {
+                    Text("Snabb").tag("low")
+                    Text("Lagom").tag("medium")
+                    Text("Grundlig").tag("high")
+                }
+                .pickerStyle(.segmented)
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private var time: Binding<Date> {
+        Binding {
+            let parts = store.settings.brief.time.split(separator: ":").compactMap { Int($0) }
+            let hour = parts.first ?? 7
+            let minute = parts.count > 1 ? parts[1] : 30
+            return Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: Date()) ?? Date()
+        } set: { date in
+            store.change { $0.brief.time = Clock.time(date.timeIntervalSince1970 * 1000) }
+        }
+    }
+
+    private var memories: some View {
+        Section {
+            if store.memory.isEmpty { Text("Inget än").foregroundStyle(Look.muted) }
+            ForEach(store.memory) { item in
+                HStack {
+                    Text(item.text).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Glöm", systemImage: "xmark") { store.forget(item) }
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(Look.faint)
+                        .buttonStyle(.borderless)
+                }
+            }
+        } header: { Text("Det här minns jag") }
+    }
+
+    @ViewBuilder private var quota: some View {
+        if let usage = store.usage, usage.fiveHour != nil || usage.week != nil {
+            Section("Din Claude-kvot") {
+                if let part = usage.fiveHour { bar("Fem timmar", part) }
+                if let part = usage.week { bar("Veckan", part) }
+            }
+        }
+    }
+
+    private func bar(_ title: String, _ part: Double) -> some View {
+        let used = min(1, max(0, part))
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text("\(Int((used * 100).rounded())) %").foregroundStyle(Look.muted).monospacedDigit()
+            }
+            ProgressView(value: used).tint(used > 0.85 ? Look.red : Look.accent)
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: Koppla
+
+struct PairView: View {
+    let store: Store
+    @Binding var incoming: PairLink?
+    @State private var address = ""
+    @State private var code = ""
+    @State private var problem: String?
+    @State private var busy = false
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                Figure(mode: busy ? .think : .idle, size: 132).padding(.top, 56)
+                Text("Hej!").font(Look.serif(37, .medium, relativeTo: .largeTitle)).padding(.top, 6)
+                Text("Öppna kopplingslänken från din server, eller skriv in adressen och koden här.")
+                    .font(Look.sans(16.5))
+                    .foregroundStyle(Look.muted)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 300)
+                    .padding(.top, 8)
+                VStack(spacing: 10) {
+                    field("Adress", text: $address).keyboardType(.URL).textContentType(.URL)
+                    field("Sexsiffrig kod", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode)
+                    if let problem {
+                        Text(problem).font(Look.sans(15, relativeTo: .subheadline)).foregroundStyle(Look.red).multilineTextAlignment(.center)
+                    }
+                    Pill(title: busy ? "Kopplar" : "Koppla", kind: .go) { pair(PairLink(link: address) ?? PairLink(address: address, code: code)) }
+                        .disabled(busy)
+                    Button("Titta runt med påhittat innehåll") { store.useDemo() }
+                        .font(Look.sans(15.5, relativeTo: .subheadline))
+                        .foregroundStyle(Look.muted)
+                        .frame(minHeight: 48)
+                }
+                .frame(maxWidth: 330)
+                .padding(.top, 28)
+            }
+            .foregroundStyle(Look.ink)
+            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Look.page.ignoresSafeArea())
+        .alert("Koppla till den här servern?", isPresented: asking, presenting: incoming) { link in
+            Button("Koppla") { pair(link) }
+            Button("Avbryt", role: .cancel) {}
+        } message: { link in Text(link.base.host() ?? "") }
+    }
+
+    private var asking: Binding<Bool> { Binding(get: { incoming != nil }, set: { if !$0 { incoming = nil } }) }
+
+    private func field(_ title: String, text: Binding<String>) -> some View {
+        TextField(title, text: text)
+            .font(Look.sans(17))
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .tint(Look.accent)
+            .padding(.horizontal, 18)
+            .frame(minHeight: 52)
+            .background(.white, in: .capsule)
+            .overlay { Capsule().strokeBorder(Look.line, lineWidth: 1) }
+    }
+
+    private func pair(_ link: PairLink?) {
+        guard let link else {
+            problem = "Adressen ska börja med https och koden ha sex siffror."
+            return
+        }
+        busy = true
+        problem = nil
+        Task {
+            do { try await store.pair(link) } catch {
+                problem = (error as? LocalizedError)?.errorDescription ?? "Det gick inte."
+            }
+            busy = false
+        }
+    }
+}
