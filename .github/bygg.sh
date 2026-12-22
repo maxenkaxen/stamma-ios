@@ -2,12 +2,32 @@
 # Det som byggjobben har gemensamt.
 set -euo pipefail
 
-# Har den andra datorn redan lagt upp resultatet för den här commiten på grenen $1?
+# Har en annan Mac redan lagt upp resultatet för den här commiten på grenen $1?
 redan() { gh api "repos/$GITHUB_REPOSITORY/commits/$1" --jq .commit.message 2>/dev/null | grep -q "$GITHUB_SHA"; }
 
 case "$1" in
+  plan)
+    if redan app && redan bygglogg; then echo "Allt är redan klart."; echo "kor=nej" >> "$GITHUB_OUTPUT"; exit 0; fi
+    echo "kor=ja" >> "$GITHUB_OUTPUT"
+    # Är en annan Mac redan igång, eller är appen klar? Då är testerna det som saknas.
+    N=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=50" --jq '[.jobs[] | select(.status == "in_progress")] | length' || echo 1)
+    if [ "$N" -gt 1 ] || redan app; then B=test; else B=app; fi
+    echo "borja=$B" >> "$GITHUB_OUTPUT"; echo "Börjar med $B" ;;
+  app)
+    if redan app; then echo "Appen är redan klar."; exit 0; fi
+    rm -rf Payload ut; mkdir -p Payload ut
+    # shellcheck disable=SC2086
+    if xcodebuild build -project Stamma.xcodeproj -scheme Stamma -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" $SNABBT | tee bygg.log | tail -40; then
+      cp -R build/Build/Products/Release-iphoneos/Stamma.app Payload/
+      zip -qry ut/Stamma.ipa Payload
+      bash "$0" lagg app
+    else
+      bash "$0" logg bygg
+      bash "$0" lagg appfel
+      exit 1
+    fi ;;
   forst)
-    if redan "$2"; then echo "Redan klart på den andra datorn."; echo "kor=nej" >> "$GITHUB_OUTPUT"
+    if redan "$2"; then echo "Redan klart på en annan Mac."; echo "kor=nej" >> "$GITHUB_OUTPUT"
     else echo "kor=ja" >> "$GITHUB_OUTPUT"; fi ;;
   forbered)
     X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
@@ -27,7 +47,7 @@ case "$1" in
       fi
     done ;;
   lagg)
-    if redan "$2"; then echo "Den andra datorn hann före."; exit 0; fi
+    if redan "$2"; then echo "En annan Mac hann före."; exit 0; fi
     cd ut
     git init -q -b "$2"
     git add -Af

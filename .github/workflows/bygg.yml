@@ -1,6 +1,6 @@
 name: Bygg
-# Appen och testerna byggs samtidigt, var för sig, på både Apple- och Intel-Mac. Den som blir klar först
-# lägger upp resultatet, och den andra slutar. Då spelar det ingen roll vilken sort GitHub har ledig.
+# Fyra sorters Mac ställer sig i kö samtidigt, för GitHub har ont om dem. Det räcker att en blir ledig: den gör
+# både appen och testerna. Kommer det en till börjar den med testerna, och det som redan är klart hoppas över.
 # Bilder tas bara när commiten innehåller [bilder] eller när bygget startas för hand.
 on:
   push:
@@ -17,50 +17,27 @@ env:
   GH_TOKEN: ${{ github.token }}
   SNABBT: CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf ONLY_ACTIVE_ARCH=YES
 jobs:
-  app:
+  mac:
     strategy:
       fail-fast: false
       matrix:
-        mac: [macos-26, macos-15-intel]
+        mac: [macos-26, macos-15-intel, macos-26-intel, macos-15]
     runs-on: ${{ matrix.mac }}
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - id: forst
-        run: bash .github/bygg.sh forst app
-      - if: steps.forst.outputs.kor == 'ja'
-        run: bash .github/bygg.sh forbered
-      - name: Bygg för telefonen, utan signatur (Sideloadly signerar)
-        if: steps.forst.outputs.kor == 'ja'
-        run: |
-          set -o pipefail
-          xcodebuild build -project Stamma.xcodeproj -scheme Stamma -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CURRENT_PROJECT_VERSION=${{ github.run_number }} $SNABBT | tee bygg.log | tail -40
-          mkdir -p Payload ut
-          cp -R build/Build/Products/Release-iphoneos/Stamma.app Payload/
-          zip -qry ut/Stamma.ipa Payload
-          bash .github/bygg.sh lagg app
-      - name: Spara felet på grenen appfel
-        if: failure()
-        run: |
-          rm -rf ut; mkdir ut
-          bash .github/bygg.sh logg bygg
-          bash .github/bygg.sh lagg appfel
-
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        mac: [macos-26, macos-15-intel]
-    runs-on: ${{ matrix.mac }}
-    timeout-minutes: 50
+    timeout-minutes: 75
     env:
       BILDER: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[bilder]') }}
     steps:
       - uses: actions/checkout@v4
-      - id: forst
-        run: bash .github/bygg.sh forst bygglogg
-      - if: steps.forst.outputs.kor == 'ja'
+      - id: plan
+        run: bash .github/bygg.sh plan
+      - if: steps.plan.outputs.kor == 'ja'
         run: bash .github/bygg.sh forbered
+      - name: Bygg för telefonen, utan signatur (Sideloadly signerar)
+        if: steps.plan.outputs.kor == 'ja' && steps.plan.outputs.borja == 'app'
+        run: bash .github/bygg.sh app
+      - id: forst
+        if: steps.plan.outputs.kor == 'ja'
+        run: bash .github/bygg.sh forst bygglogg
       - name: Enhetstester
         if: steps.forst.outputs.kor == 'ja'
         run: |
@@ -99,7 +76,7 @@ jobs:
       - name: Spara resultatet på grenen bygglogg
         if: always() && !cancelled() && steps.forst.outputs.kor == 'ja'
         run: |
-          mkdir -p ut
+          rm -rf ut; mkdir ut
           echo "${{ job.status }} ${{ github.run_number }} $GITHUB_SHA ${{ matrix.mac }}" > ut/status.txt
           bash .github/bygg.sh logg test bild
           if [ -d build/Bilder.xcresult ] && xcrun xcresulttool export attachments --path build/Bilder.xcresult --output-path build/bilder; then
@@ -108,3 +85,6 @@ jobs:
           fi
           cp vyer/*.png ut/ 2>/dev/null || true
           bash .github/bygg.sh lagg bygglogg
+      - name: Bygg för telefonen om ingen annan har gjort det
+        if: always() && !cancelled() && steps.forst.outcome == 'success' && steps.plan.outputs.borja == 'test'
+        run: bash .github/bygg.sh app
