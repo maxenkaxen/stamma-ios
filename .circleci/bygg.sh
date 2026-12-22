@@ -50,6 +50,16 @@ case "$1" in
     N=1
     for vy in allt meny sok rutiner rom bord cykel tal plan dator prata installningar; do ta "$(printf %02d $N)-$vy" $vy; N=$((N+1)); done
     for vy in allt meny rutiner rom cykel tal plan dator installningar; do ta "morkt-$vy" $vy -utseende morkt; done
+    # Dynamic Island rör sig bara när en annan app är framme.
+    xcrun simctl terminate "$ID" se.stamma.app 2>/dev/null || true
+    xcrun simctl launch "$ID" se.stamma.app -demo -vy on
+    sleep 5
+    xcrun simctl launch "$ID" com.apple.Preferences
+    sleep 3
+    xcrun simctl io "$ID" recordVideo --codec h264 --force on.mp4 & FILM=$!
+    sleep 9
+    kill -INT $FILM; wait $FILM || true
+    mkdir -p film && swift .circleci/film.swift on.mp4 film || true
     xcrun simctl terminate "$ID" se.stamma.app || true
     # shellcheck disable=SC2086
     xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" -only-testing:StammaUITests -parallel-testing-enabled NO -derivedDataPath build -resultBundlePath build/Bilder.xcresult $SNABBT > bild.log 2>&1 || touch bildfel
@@ -61,5 +71,6 @@ case "$1" in
       while read -r file name; do cp "build/bilder/$file" "logg/$name.png"; done
     fi
     cp vyer/*.png logg/ 2>/dev/null || true
+    cp film/*.png on.mp4 logg/ 2>/dev/null || true
     if [ -f testfel ] || [ -f bildfel ]; then echo "Tester föll, se logg."; fi ;;
 esac
