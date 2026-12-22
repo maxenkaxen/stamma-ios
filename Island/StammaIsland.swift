@@ -27,7 +27,7 @@ struct TurnActivity: Widget {
             let state = context.state
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    MiniFigure(pose: state.pose, working: state.answer == nil).frame(width: 44, height: 44).padding(.leading, 4)
+                    MiniFigure(since: context.attributes.since, working: state.answer == nil).frame(width: 44, height: 44).padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     if state.answer == nil { Elapsed(since: context.attributes.since).foregroundStyle(.white.opacity(0.65)).padding(.trailing, 6) }
@@ -45,7 +45,7 @@ struct TurnActivity: Widget {
                         .contentTransition(.opacity)
                 }
             } compactLeading: {
-                MiniFigure(pose: state.pose, working: state.answer == nil).frame(width: 24, height: 24)
+                MiniFigure(since: context.attributes.since, working: state.answer == nil).frame(width: 24, height: 24)
             } compactTrailing: {
                 Text(state.answer == nil ? Self.short(state.doing) : state.needs ? "Fråga" : "Klar")
                     .font(.system(size: 14, weight: .medium))
@@ -53,7 +53,7 @@ struct TurnActivity: Widget {
                     .lineLimit(1)
                     .frame(maxWidth: 64)
             } minimal: {
-                MiniFigure(pose: state.pose, working: state.answer == nil).frame(width: 22, height: 22)
+                MiniFigure(since: context.attributes.since, working: state.answer == nil).frame(width: 22, height: 22)
             }
             .widgetURL(context.attributes.link)
         }
@@ -79,7 +79,7 @@ private struct LockCard: View {
     var body: some View {
         let state = context.state
         HStack(alignment: .top, spacing: 14) {
-            MiniFigure(pose: state.pose, working: state.answer == nil).frame(width: 46, height: 46)
+            MiniFigure(since: context.attributes.since, working: state.answer == nil, ink: Ink.dark).frame(width: 46, height: 46)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(context.attributes.title).font(.subheadline.weight(.semibold)).lineLimit(1)
@@ -97,45 +97,79 @@ private struct LockCard: View {
     }
 }
 
-/// Figuren i miniatyr. Widgets får inte rita fritt hela tiden, men glider själva mellan två former.
+/// Figuren i miniatyr. Ön får inte rita fritt, så varje steg av öglan är en egen bild som visas i sin tur, se `Blink`.
 private struct MiniFigure: View {
-    let pose: Int
+    @Environment(\.isLuminanceReduced) private var dimmed
+    @Environment(\.accessibilityReduceMotion) private var calm
+    let since: Date
     let working: Bool
+    var ink = Color.white
+
+    /// Steg per sekund. Ett varv tar två sekunder.
+    private static let rate = 6
 
     var body: some View {
-        ZStack {
-            Circle().fill(Ink.clay)
-            Loop(phase: 0.3 + Double(pose) * 0.36, energy: working ? 1 : 0)
-                .stroke(Ink.dark, style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round))
+        GeometryReader { area in
+            let size = min(area.size.width, area.size.height)
+            ZStack {
+                Circle().fill(Ink.clay).frame(width: size * 0.6, height: size * 0.6)
+                if !working {
+                    line(nil, size)
+                } else if dimmed || calm || !Blink.works {
+                    line(0.42, size)
+                } else {
+                    ForEach(0..<Self.rate * 2, id: \.self) { step in
+                        let start = Double(step) / Double(Self.rate)
+                        line(start / 2, size)
+                            .mask { Blink(start: since.addingTimeInterval(start - 4), size: size * 1.2) }
+                            .mask { Blink(start: since.addingTimeInterval(start + 1 / Double(Self.rate) - 5), size: size * 1.2) }
+                    }
+                }
+            }
+            .frame(width: area.size.width, height: area.size.height)
         }
-        .animation(.smooth(duration: 1), value: pose)
-        .animation(.smooth(duration: 0.6), value: working)
         .accessibilityHidden(true)
+    }
+
+    private func line(_ turn: Double?, _ size: CGFloat) -> some View {
+        Loop(turn: turn)
+            .stroke(ink, style: StrokeStyle(lineWidth: size * 0.085, lineCap: .round, lineJoin: .round))
+            .frame(width: size, height: size)
     }
 }
 
-private struct Loop: Shape {
-    var phase: Double
-    var energy: Double
-    var animatableData: AnimatablePair<Double, Double> {
-        get { AnimatablePair(phase, energy) }
-        set {
-            phase = newValue.first
-            energy = newValue.second
-        }
+/// En ruta som syns varannan sekund, räknat från `start`. Det är en tidräknare i ett typsnitt där jämna siffror är fyllda
+/// och udda är tomma. Tidräknare är det enda som går av sig självt här. Två rutor på varandra ger ett kort fönster.
+private struct Blink: View {
+    static let works = UIFont(name: "DuetBlink", size: 12) != nil
+    let start: Date
+    let size: CGFloat
+
+    var body: some View {
+        // Bara den sista siffran får plats, resten hamnar utanför till vänster.
+        Text(timerInterval: start...start.addingTimeInterval(8 * 3600), countsDown: false)
+            .font(.custom("DuetBlink", fixedSize: size))
+            .lineLimit(1)
+            .multilineTextAlignment(.trailing)
+            .contentTransition(.identity)
+            .frame(width: size * 7, height: size, alignment: .trailing)
+            .frame(width: size, height: size, alignment: .trailing)
+            .clipped()
     }
+}
+
+/// Öglan i ett läge, eller vågen när inget läge är satt.
+private struct Loop: Shape {
+    let turn: Double?
 
     func path(in rect: CGRect) -> Path {
         let r = Double(rect.width) / 2
-        let half: Double = r * 0.72
+        let half: Double = r * 0.88
         var path = Path()
         for i in 0...90 {
             let u: Double = half * (Double(i) / 45 - 1)
-            let curl = Curl.point(u, r: r, half: half, turn: phase)
-            let rest: Double = r * 0.1 * sin(u / r * 5)
-            let x: Double = r + u + (Double(curl.x) - u) * energy
-            let y: Double = r + rest + (Double(curl.y) - rest) * energy
-            let point = CGPoint(x: Double(rect.minX) + x, y: Double(rect.minY) + y)
+            let place: CGPoint = turn.map { Curl.point(u, r: r * 1.2, half: half, turn: $0) } ?? CGPoint(x: u, y: r * 0.13 * sin(u / r * 4))
+            let point = CGPoint(x: Double(rect.midX) + Double(place.x), y: Double(rect.midY) + Double(place.y))
             if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
         }
         return path

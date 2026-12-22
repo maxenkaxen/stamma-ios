@@ -5,8 +5,6 @@ import Foundation
 struct StammaActivity: ActivityAttributes {
     struct ContentState: Codable, Hashable {
         var doing: String
-        /// Räknas upp så länge appen får köra, så att linjen rör sig.
-        var pose = 0
         var answer: String?
         var needs = false
     }
