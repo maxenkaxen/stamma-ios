@@ -1,0 +1,20 @@
+# Reserv när GitHub inte har någon ledig Mac. Bara grenen "circle" byggs här. Resultatet hämtas som artefakter.
+version: 2.1
+jobs:
+  bygg:
+    macos: { xcode: "26.6" }
+    resource_class: m4pro.medium
+    environment: { HOMEBREW_NO_AUTO_UPDATE: "1", FASTLANE_SKIP_UPDATE_CHECK: "1" }
+    steps:
+      - checkout
+      - run: { name: Förbered, command: bash .circleci/bygg.sh forbered }
+      - run: { name: Bygg för telefonen utan signatur, command: bash .circleci/bygg.sh app, no_output_timeout: 15m }
+      - store_artifacts: { path: ut }
+      - run: { name: Enhetstester, command: bash .circleci/bygg.sh test, no_output_timeout: 15m }
+      - run: { name: Bilder, command: bash .circleci/bygg.sh bilder, no_output_timeout: 15m }
+      - run: { name: Samla resultatet, command: bash .circleci/bygg.sh samla, when: always }
+      - store_artifacts: { path: logg }
+workflows:
+  bygg:
+    jobs:
+      - bygg: { filters: { branches: { only: circle } } }

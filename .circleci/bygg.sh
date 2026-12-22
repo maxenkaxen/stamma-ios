@@ -1,0 +1,65 @@
+#!/bin/bash
+set -euo pipefail
+SNABBT="CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf ONLY_ACTIVE_ARCH=YES"
+mkdir -p ut logg vyer
+fel() { { grep -E "error:|warning:|failed|passed|\*\* " "$1" | sort -u | head -150; tail -60 "$1"; } > "$2" || true; }
+# Tester och bilder tar det mesta av gratistiden, så de körs bara när commiten säger [bilder].
+bilder() { git log -1 --format=%B | grep -q '\[bilder\]'; }
+
+case "$1" in
+  forbered)
+    xcodebuild -version
+    curl -fsSL --retry 3 -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+    echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  /tmp/xcodegen.zip" | shasum -a 256 -c -
+    unzip -q /tmp/xcodegen.zip -d /tmp
+    /tmp/xcodegen/bin/xcodegen generate ;;
+  app)
+    mkdir -p Payload
+    # shellcheck disable=SC2086
+    if xcodebuild build -project Stamma.xcodeproj -scheme Stamma -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CURRENT_PROJECT_VERSION="15.$CIRCLE_BUILD_NUM" $SNABBT > bygg.log 2>&1; then
+      tail -5 bygg.log
+      cp -R build/Build/Products/Release-iphoneos/Stamma.app Payload/
+      zip -qry ut/Stamma.ipa Payload
+      git rev-parse HEAD > ut/version.txt
+    else
+      grep -E "error:" bygg.log | sort -u | head -60 || tail -60 bygg.log
+      exit 1
+    fi ;;
+  test)
+    bilder || exit 0
+    ID=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains(".iOS-26-")) | .value[] | select(.name | startswith("iPhone"))] | ((map(select(.name == "iPhone 17 Pro")) | last) // last) | .udid')
+    echo "$ID" > simulator
+    defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+    xcrun simctl boot "$ID" || true
+    # shellcheck disable=SC2086
+    xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" -only-testing:StammaTests -parallel-testing-enabled NO -derivedDataPath build $SNABBT > test.log 2>&1 || touch testfel
+    grep -E "error:|\*\* |Executed" test.log | sort -u | tail -40 || true
+    # Utan app i simulatorn finns det inget att ta bilder av.
+    [ -d build/Build/Products/Debug-iphonesimulator/Stamma.app ] ;;
+  bilder)
+    bilder || exit 0
+    ID=$(cat simulator)
+    xcrun simctl install "$ID" build/Build/Products/Debug-iphonesimulator/Stamma.app
+    xcrun simctl status_bar "$ID" override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
+    ta() {
+      xcrun simctl terminate "$ID" se.stamma.app 2>/dev/null || true
+      xcrun simctl launch "$ID" se.stamma.app -demo -vy "$2" "${@:3}"
+      sleep 7
+      xcrun simctl io "$ID" screenshot "vyer/$1.png" || true
+    }
+    N=1
+    for vy in allt meny sok rutiner rom bord cykel tal plan dator prata installningar; do ta "$(printf %02d $N)-$vy" $vy; N=$((N+1)); done
+    for vy in allt meny rutiner rom cykel tal plan dator installningar; do ta "morkt-$vy" $vy -utseende morkt; done
+    xcrun simctl terminate "$ID" se.stamma.app || true
+    # shellcheck disable=SC2086
+    xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" -only-testing:StammaUITests -parallel-testing-enabled NO -derivedDataPath build -resultBundlePath build/Bilder.xcresult $SNABBT > bild.log 2>&1 || touch bildfel
+    grep -E "error:|\*\* |Executed" bild.log | sort -u | tail -40 || true ;;
+  samla)
+    for f in bygg test bild; do [ -f $f.log ] && fel $f.log logg/$f.txt; done
+    if [ -d build/Bilder.xcresult ] && xcrun xcresulttool export attachments --path build/Bilder.xcresult --output-path build/bilder; then
+      jq -r '.[] | .attachments[] | (.suggestedHumanReadableName // "" | match("^[0-9]{2}-[a-z]+").string) as $name | [.exportedFileName, $name] | @tsv' build/bilder/manifest.json |
+      while read -r file name; do cp "build/bilder/$file" "logg/$name.png"; done
+    fi
+    cp vyer/*.png logg/ 2>/dev/null || true
+    if [ -f testfel ] || [ -f bildfel ]; then echo "Tester föll, se logg."; fi ;;
+esac
