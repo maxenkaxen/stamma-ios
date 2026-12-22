@@ -31,6 +31,15 @@ enum LocalAlerts {
     // När iOS startar appen kan trycket komma innan den första vyn har skapats.
     private static var pending: URL?
 
+    /// Servern når telefonen via appen Bark. Då är Duet tyst på telefonen, så att inget hörs två gånger. Klockan får sitt som vanligt.
+    nonisolated static var viaBark: Bool { UserDefaults.standard.bool(forKey: "bark") }
+
+    static func bark(_ on: Bool) {
+        guard on != viaBark else { return }
+        UserDefaults.standard.set(on, forKey: "bark")
+        KeepAwake.shared.barkChanged()
+    }
+
     static func prepare() {
         guard !asked else { return }
         asked = true
@@ -72,7 +81,7 @@ enum LocalAlerts {
     /// En notis per tråd. En ny ersätter den gamla.
     @discardableResult
     static func notify(thread: String, title: String, body: String) async -> Bool {
-        guard UIApplication.shared.applicationState != .active else { return true }
+        guard UIApplication.shared.applicationState != .active, !viaBark else { return true }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = shorten(body, 180)
@@ -85,7 +94,7 @@ enum LocalAlerts {
 
     /// Påminnelser ligger i telefonen, så att de kommer även när appen är stängd eller utan nät.
     static func schedule(_ routines: [Routine]) {
-        let wanted = routines.filter { $0.on && $0.quiet != true && (!$0.isTask || $0.hour >= 6) }
+        let wanted = viaBark ? [] : routines.filter { $0.on && $0.quiet != true && (!$0.isTask || $0.hour >= 6) }
         if !wanted.isEmpty { prepare() }
         let before = planning
         planning = Task {
@@ -101,7 +110,7 @@ enum LocalAlerts {
 
     /// Morgonrapporten skrivs på servern. Hörs den inte av själv säger telefonen till tio minuter senare.
     static func brief(_ brief: Settings.Brief) {
-        guard brief.on else { return plan(mornings: []) }
+        guard brief.on, !viaBark else { return plan(mornings: []) }
         let clock = brief.time.split(separator: ":").compactMap { Int($0) }
         guard clock.count == 2, (0...23).contains(clock[0]), (0...59).contains(clock[1]) else { return }
         prepare()
@@ -306,7 +315,7 @@ final class LockScreen {
         state.answer = body
         state.needs = needs
         let content = ActivityContent(state: state, staleDate: nil)
-        await live.update(content, alertConfiguration: AlertConfiguration(title: "\(title)", body: "\(body)", sound: .default))
+        await live.update(content, alertConfiguration: LocalAlerts.viaBark ? nil : AlertConfiguration(title: "\(title)", body: "\(body)", sound: .default))
         await live.end(content, dismissalPolicy: .after(.now + 30 * 60))
     }
 

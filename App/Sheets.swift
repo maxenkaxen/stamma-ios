@@ -472,6 +472,7 @@ private struct SettingsSheet: View {
     @State private var picking = false
     @AppStorage(Style.key) private var style = Style.light
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         NavigationStack {
@@ -561,12 +562,16 @@ private struct SettingsSheet: View {
 
     private var awake: some View {
         Section {
+            LabeledContent("Bark", value: store.barkOn ? "Kopplad" : "Inte kopplad")
+            Button(store.barkOn ? "Öppna guiden för Bark igen" : "Koppla Bark") { store.openBarkGuide { openURL($0) } }
             Toggle("Håll Duet vaken", isOn: Binding(get: { KeepAwake.shared.on }, set: { KeepAwake.shared.set($0) }))
             if KeepAwake.shared.on, let contact = KeepAwake.shared.contact {
                 LabeledContent("Senaste kontakt i bakgrunden", value: contact.formatted(date: .omitted, time: .shortened))
             }
         } header: { Text("Notiser") } footer: {
-            Text("Appen spelar ett helt tyst ljud i bakgrunden, så att nyheter kommer direkt. Det drar lite mer batteri. Svep inte bort appen, då slutar det fungera tills du öppnar den igen.")
+            Text(store.barkOn
+                ? "Notiserna kommer via appen Bark, även när Duet är stängd. Håll Duet vaken behövs bara om klockan ska få dem direkt. Då spelas ett helt tyst ljud i bakgrunden, och det drar lite mer batteri."
+                : "Med appen Bark kommer notiserna även när Duet är stängd. Håll Duet vaken spelar i stället ett helt tyst ljud i bakgrunden. Det drar lite mer batteri och slutar fungera om du sveper bort appen.")
         }
     }
 

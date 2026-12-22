@@ -221,6 +221,8 @@ struct Snapshot: Decodable {
     let datorer: [Machine]?
     var rutiner: [Routine]?
     var claude: ClaudeMemory?
+    /// Servern skickar notiserna till telefonen via appen Bark.
+    var bark: Bool?
 }
 
 struct ThreadPage: Decodable {

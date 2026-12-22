@@ -21,6 +21,7 @@ protocol Backend {
     func search(_ words: String) async throws -> [SearchHit]
     func claudeMemory(_ name: String?, _ data: Data?) async throws -> ClaudeMemory?
     func forgetLogins() async throws
+    func barkGuide() async throws -> URL?
     func calendar(_ events: [[String: Any]]?) async throws
     func file(_ path: String) async throws -> Data
     func machine(_ thread: String, _ action: String) async throws -> Machine
@@ -86,6 +87,7 @@ final class Store {
     private(set) var settings = Settings()
     private(set) var usage: Usage?
     private(set) var claude: ClaudeMemory?
+    private(set) var barkOn = false
     private(set) var sharesCalendar = CalendarLink.shared.on
     private(set) var routines: [Routine] = []
     /// Raden man letade upp med sök. Listan rullar dit och lyser upp den en stund.
@@ -177,6 +179,7 @@ final class Store {
             WatchLink.shared.unpair()
             LockScreen.shared.clear()
             CalendarLink.shared.stop()
+            LocalAlerts.bark(false)
             LocalAlerts.brief(Settings.Brief())
             sharesCalendar = false
         }
@@ -208,6 +211,7 @@ final class Store {
         settings = Settings()
         usage = nil
         claude = nil
+        barkOn = false
         spot = nil
         if !isDemo { LocalAlerts.schedule([]) }
         routines = []
@@ -324,6 +328,8 @@ final class Store {
         if oldSettings == settings { settings = state.settings }
         usage = state.usage
         claude = state.claude
+        barkOn = state.bark == true
+        if !isDemo { LocalAlerts.bark(barkOn) }
         put(state.rutiner ?? [], again: true)
         if !isDemo {
             LockScreen.shared.sync(threads)
@@ -830,6 +836,11 @@ final class Store {
         if !isDemo, let problem = await CalendarLink.shared.add(message) { return say(problem) }
         act(message, state: "added")
         say("Inlagt i kalendern")
+    }
+
+    func openBarkGuide(_ open: @escaping (URL) -> Void) {
+        guard let backend else { return }
+        Task { if let found = await attempt({ try await backend.barkGuide() }), let url = found { open(url) } }
     }
 
     func forgetLogins() {

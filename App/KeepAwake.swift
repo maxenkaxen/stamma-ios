@@ -11,7 +11,8 @@ final class KeepAwake {
     static let shared = KeepAwake()
     private static let key = "vaken"
 
-    private(set) var on = UserDefaults.standard.object(forKey: KeepAwake.key) as? Bool ?? true
+    /// Med Bark behövs det bara för klockan, så då är det av tills man själv slår på det.
+    private(set) var on = UserDefaults.standard.object(forKey: KeepAwake.key) as? Bool ?? !LocalAlerts.viaBark
     /// När servern senast svarade medan appen låg i bakgrunden.
     private(set) var contact: Date?
 
@@ -72,6 +73,12 @@ final class KeepAwake {
             LocalAlerts.prepare()
             settle()
         } else { rest() }
+    }
+
+    func barkChanged() {
+        guard UserDefaults.standard.object(forKey: Self.key) == nil else { return }
+        on = !LocalAlerts.viaBark
+        if on { settle() } else { rest() }
     }
 
     /// Appen syns. Ljudet startas redan här, för iOS är strängare när appen ligger i bakgrunden.

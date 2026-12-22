@@ -400,6 +400,7 @@ final class Demo: Backend {
         return hits.sorted { $0.at > $1.at }
     }
     func forgetLogins() async throws {}
+    func barkGuide() async throws -> URL? { nil }
     func calendar(_ events: [[String: Any]]?) async throws {}
     func claudeMemory(_ name: String?, _ data: Data?) async throws -> ClaudeMemory? {
         claude = name.map { ClaudeMemory(at: Clock.now, files: [$0]) }

@@ -153,6 +153,11 @@ struct Server: Codable, Equatable {
     func calendar(_ events: [[String: Any]]?) async throws {
         if let events { try await load("POST", "/api/kalender", ["events": events]) } else { try await load("DELETE", "/api/kalender") }
     }
+    /// En guide i Safari där adressen och nyckeln till Bark kopieras. Länken gäller i ett dygn.
+    func barkGuide() async throws -> URL? {
+        struct Reply: Decodable { let link: URL }
+        return try JSONDecoder().decode(Reply.self, from: await load("POST", "/api/bark", [:])).link
+    }
     func forgetLogins() async throws { try await load("DELETE", "/api/inloggningar") }
     /// Utan fil tas det hämtade minnet bort.
     func claudeMemory(_ name: String?, _ data: Data?) async throws -> ClaudeMemory? {
@@ -168,13 +173,13 @@ struct Server: Codable, Equatable {
     private struct NewsReply: Decodable { let notiser: [Notice] }
 
     func notices(seen: [String]) async throws -> [Notice] {
-        try JSONDecoder().decode(NewsReply.self, from: await load("POST", "/api/notiser", ["sedda": seen])).notiser
+        try JSONDecoder().decode(NewsReply.self, from: await load("POST", "/api/notiser", ["sedda": seen, "bark": LocalAlerts.viaBark])).notiser
     }
     /// Svarar när något nytt har hänt, annars tomt efter fyra minuter. `pulse` körs varje gång servern hör av sig.
     func awaitNotices(seen: [String], pulse: @MainActor () -> Void) async throws -> [Notice] {
         var data = Data()
         do {
-            let (bytes, response) = try await Self.waiting.bytes(for: request("POST", "/api/notiser", ["sedda": seen, "vanta": true]))
+            let (bytes, response) = try await Self.waiting.bytes(for: request("POST", "/api/notiser", ["sedda": seen, "vanta": true, "bark": LocalAlerts.viaBark]))
             try Self.check(response)
             for try await byte in bytes {
                 if data.isEmpty { await pulse() }
