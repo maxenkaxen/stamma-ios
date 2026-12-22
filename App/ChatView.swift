@@ -338,18 +338,6 @@ private struct TopBar: View {
         .padding(.horizontal, 15)
         .padding(.top, 4)
         .padding(.bottom, 8)
-        .frame(maxWidth: .infinity)
-        // Samtalet tonar bort innan det når figuren, så att inga ordbitar syns bakom.
-        .background {
-            Look.page
-                .ignoresSafeArea(edges: .top)
-                .overlay(alignment: .bottom) {
-                    LinearGradient(colors: [Look.page, Look.page.opacity(0)], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 14)
-                        .offset(y: 14)
-                }
-                .allowsHitTesting(false)
-        }
     }
 }
 
