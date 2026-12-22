@@ -20,8 +20,10 @@ function Get-Installation {
 $mapp = Join-Path $repo 'hamtat'
 if ($Circle) {
   $api = 'https://circleci.com/api/v1.1/project/gh/maxenkaxen/stamma-ios'
-  $url = foreach ($b in (Invoke-RestMethod "$api`?limit=10&filter=completed")) {
-    (Invoke-RestMethod "$api/$($b.build_num)/artifacts") | Where-Object path -eq 'ut/Stamma.ipa' | ForEach-Object url
+  $json = @{ Accept = 'application/json' }
+  $url = foreach ($nr in (Invoke-RestMethod "$api`?limit=10&filter=completed" -Headers $json).build_num) {
+    $filer = Invoke-RestMethod "$api/$nr/artifacts" -Headers $json
+    $filer | Where-Object path -eq 'ut/Stamma.ipa' | ForEach-Object url
   }
   if (-not $url) { Stop-Med 'CircleCI har ingen färdig app' }
   if (Test-Path $mapp) { Remove-Item $mapp -Recurse -Force }
