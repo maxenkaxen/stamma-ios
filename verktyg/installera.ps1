@@ -29,6 +29,9 @@ $info = python -c "import zipfile,plistlib,sys; p=plistlib.loads(zipfile.ZipFile
 $id, $version = $info -split ' '
 if ($id -ne 'se.stamma.app') { Stop-Med "fel app i filen: $id" }
 Write-Output "hämtad: v$version"
+# Egen ikon som bara finns på datorn. Saknas den används appens vanliga.
+$byt = Join-Path (Split-Path $repo) 'stamma\ikon\byt.py'
+if (Test-Path $byt) { python $byt $ipa; if ($LASTEXITCODE) { Stop-Med 'kunde inte byta ikonen' } }
 
 # 2. Sideloadly
 if (Get-Process sideloadly -ErrorAction SilentlyContinue) { Stop-Med 'Sideloadly är redan öppet. Stäng fönstret först.' }
