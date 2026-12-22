@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<manifest xmlns="http://tizen.org/ns/packages" api-version="5.5" package="se.butlern.charm" version="1.0.0">
+<manifest xmlns="http://tizen.org/ns/packages" api-version="5.5" package="se.stamma.klocka" version="1.0.0">
     <profile name="wearable"/>
-    <ui-application appid="se.butlern.charm" exec="butlercharm" type="capp" multiple="false" taskmanage="true" nodisplay="false" launch_mode="single">
-        <icon>butlercharm.png</icon>
-        <label>Butlern</label>
+    <ui-application appid="se.stamma.klocka" exec="stammaklocka" type="capp" multiple="false" taskmanage="true" nodisplay="false" launch_mode="single">
+        <icon>stammaklocka.png</icon>
+        <label>Stämma</label>
         <background-category value="iot-communication"/>
     </ui-application>
     <privileges>
@@ -11,7 +11,6 @@
         <privilege>http://tizen.org/privilege/recorder</privilege>
         <privilege>http://tizen.org/privilege/power</privilege>
         <privilege>http://tizen.org/privilege/haptic</privilege>
-        <privilege>http://tizen.org/privilege/healthinfo</privilege>
         <privilege>http://tizen.org/privilege/appmanager.launch</privilege>
         <privilege>http://tizen.org/privilege/notification</privilege>
     </privileges>

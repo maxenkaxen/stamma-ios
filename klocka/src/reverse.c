@@ -8,8 +8,7 @@
 #include <string.h>
 #include <strings.h>
 
-#define PHONE "8f743f55-8695-4698-b618-ba8d8e96f153"
-#define LOG(...) dlog_print(DLOG_WARN, "ButlerCharm", __VA_ARGS__)
+#define LOG(...) dlog_print(DLOG_WARN, "StammaKlocka", __VA_ARGS__)
 
 /* Reservvägen aktiveras av användaren på båda skärmarna.
    Inga mikrofondata före bekräftelse på båda enheterna. */
@@ -21,8 +20,7 @@ static struct {
     double expires, check;
     bt_gatt_client_h client;
     bt_gatt_h audio, reply;
-    uint8_t bytes[512], kind;
-    size_t used;
+    Inbox inbox;
 } r;
 static uintptr_t transaction;
 
@@ -31,7 +29,7 @@ bool reverse_active(void) { return r.event!=NULL; }
 bool reverse_quiet(void) { return r.event!=NULL && r.quiet && !r.ready; }
 bool reverse_busy(void) { return r.event!=NULL && !r.ready && !r.quiet; }
 
-/* Telefonen som Max godkänt på klockan. Då behövs inga siffror nästa gång. */
+/* Telefonen som godkänts på klockan. Då behövs inga siffror nästa gång. */
 #define KNOWN_PHONE "telefon"
 static bool bonded(const char *addr) {
     bt_device_info_s *info=NULL;
@@ -70,7 +68,7 @@ static bool match(bt_adapter_le_device_scan_result_info_s *info, bt_adapter_le_p
     bool found=false;
     if (!bt_adapter_le_get_scan_result_service_uuids(info,packet,&uuids,&count)) {
         for (int i=0;i<count;++i) {
-            if (uuids[i] && !strcasecmp(uuids[i],PHONE)) found=true;
+            if (uuids[i] && !strcasecmp(uuids[i],SERVICE)) found=true;
             free(uuids[i]);
         }
         free(uuids);
@@ -110,7 +108,7 @@ void reverse_connection(int result, bool connected, const char *addr) {
 }
 
 /* En telefon som redan är ansluten till klockan behöver inte synas i
-   sökningen. Använd befintlig anslutning bara om Butlerns tjänst finns. */
+   sökningen. Använd befintlig anslutning bara om Stämmas tjänst finns. */
 bool reverse_scanning(void) { return r.scanning; }
 
 void reverse_try_connected(const char *addr) {
@@ -118,7 +116,7 @@ void reverse_try_connected(const char *addr) {
     bt_gatt_client_h client=NULL;
     if (bt_gatt_client_create(addr,&client) || !client) return;
     bt_gatt_h service=NULL;
-    if (bt_gatt_client_get_service(client,PHONE,&service) || !service) {
+    if (bt_gatt_client_get_service(client,SERVICE,&service) || !service) {
         bt_gatt_client_destroy(client);
         return;
     }
@@ -141,11 +139,11 @@ void reverse_attach(LinkCallback cb, const char *addr) {
 }
 
 static void received(bt_gatt_h characteristic, char *value, int len, void *data) {
-    if (!r.event || !value || len<1 || len>512 || characteristic!=r.reply) return;
+    if (!r.event || !value || len<1 || characteristic!=r.reply) return;
     uint8_t kind=value[0];
     if ((kind=='P' || kind=='K') && len==5 && !r.ready) {
         for (int i=1;i<5;++i) if (value[i]<'0' || value[i]>'9') return;
-        /* K: telefonen känner igen klockan. Känner klockan också igen telefonen är de redan godkända. */
+        /* P är jämförelsekod före parkoppling och delsvar efteråt. */
         if (kind=='K' && r.quiet && bonded(r.address) && known_phone(r.address)) {
             r.approved=true;
             LOG("known phone");
@@ -158,6 +156,7 @@ static void received(bt_gatt_h characteristic, char *value, int len, void *data)
         r.approved=false;
         r.expires=ecore_time_get()+45;
         LOG("compare");
+        r.quiet=false;
         r.event(COMPARE_CODE,r.digits);
         return;
     }
@@ -168,21 +167,9 @@ static void received(bt_gatt_h characteristic, char *value, int len, void *data)
         return;
     }
     if (!r.ready) return;
-    bool more=(kind>='a' && kind<='z');
-    if (more) kind-=32;
-    if (!watch_message(kind)) return;
-    if (r.kind!=kind) r.used=0;
-    r.kind=kind;
-    if ((size_t)(len-1)>sizeof r.bytes-r.used) { r.used=0; return; }
-    memcpy(r.bytes+r.used,value+1,len-1);
-    r.used+=len-1;
-    if (!more) {
-        char msg[513];
-        text_clean(msg,sizeof msg,r.bytes,r.used);
-        r.used=0;
-        LOG("reply %c",kind);
-        r.event(watch_event(kind),msg);
-    }
+    LinkEvent event;
+    char msg[TEXT_SIZE];
+    if (receive_part(&r.inbox,value,(size_t)len,&event,msg)==COMPLETE) r.event(event,msg);
 }
 
 void reverse_accept(void) {
@@ -203,10 +190,10 @@ static void resolve(void) {
         if (rc || !r.client) return;
     }
     bt_gatt_h service=NULL;
-    rc=bt_gatt_client_get_service(r.client,PHONE,&service);
+    rc=bt_gatt_client_get_service(r.client,SERVICE,&service);
     if (rc || !service) {
         LOG("service %d",rc);
-        /* Den gamla klienten kan ha läst telefonens tjänster innan Butlern hann starta dem:
+        /* Den gamla klienten kan ha läst telefonens tjänster innan Stämma hann starta dem:
            skapa en ny var fjärde gång, så att en pågående sökning hinner bli klar. */
         if (r.quiet && ++r.tries%4==0) { bt_gatt_client_destroy(r.client); r.client=NULL; }
         return;
@@ -235,7 +222,7 @@ void reverse_tick(double now) {
         r.expires=0;
     } else if (r.expires && now>r.expires) {
         failure(r.writing ? "Ljudet kom inte fram." : r.sent_code ? "Tiden gick ut. Sök igen." :
-                "Välj Anslut från klockan i Butlern på telefonen. Tryck sedan här.");
+                "Välj Anslut från klockan i Stämma på telefonen. Tryck sedan här.");
     } else if (!r.scanning && !r.listening && now>=r.check) {
         r.check=now+1;
         resolve();
@@ -282,7 +269,10 @@ static bool write_packet(const uint8_t *packet, size_t length, bool soft) {
 
 bool reverse_soft(const uint8_t *packet, size_t length) { return write_packet(packet,length,true); }
 
-bool reverse_send(const uint8_t *packet, size_t length) { return write_packet(packet,length,false);
+bool reverse_send(const uint8_t *packet, size_t length) {
+    if (!write_packet(packet,length,false)) return false;
+    begin_request(&r.inbox,packet[0]);
+    return true;
 }
 
 unsigned reverse_mtu(void) {

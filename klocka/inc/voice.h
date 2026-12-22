@@ -1,5 +1,5 @@
-#ifndef CHARM_VOICE_H
-#define CHARM_VOICE_H
+#ifndef STAMMA_VOICE_H
+#define STAMMA_VOICE_H
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -22,5 +22,6 @@ void voice_push(Voice *v, const int16_t *pcm, size_t count);
 void voice_finish(Voice *v);
 size_t voice_packet(const Voice *v, unsigned mtu, uint8_t *packet);
 void voice_ack(Voice *v, size_t length);
+bool text_valid(const uint8_t *input, size_t length);
 size_t text_clean(char *out, size_t capacity, const uint8_t *input, size_t length);
 #endif

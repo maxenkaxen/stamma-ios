@@ -6,14 +6,13 @@
 #include <stdio.h>
 #include <string.h>
 #include "voice.h"
-#include "flock.h"
-#include "vitals.h"
+#include "view.h"
+#include "link.h"
 
 static Voice voice;
 static uint8_t packet[VOICE_PACKET], second[VOICE_PACKET];
 
 static void reference(void) {
-    /* Känd sekvens kodad med syskonprojektets charm-pc.py. */
     const int16_t pcm[]={0,1,-1,50,-100,2000,-32768,32767,0,2345,-987,10000,-1,123,123,123};
     const uint8_t expected[]={0x10,0x79,0x7f,0x7f,0x7a,0x7f,0x0a,0x08};
     for (int i=0;i<2;++i) {
@@ -71,19 +70,6 @@ static void utf8(void) {
     assert(!text_clean(out,0,NULL,0));
 }
 
-static void animation(void) {
-    static uint32_t pixels[SIDE*(SIDE+2)];
-    for (int i=0;i<30;++i) {
-        flock_draw(pixels,SIDE+2,1.37f*i,i%2,i%3*.5f,i%5*.25f,i/29.f,i%4,NULL);
-        int white=0;
-        for (int j=0;j<SIDE;++j) {
-            assert(!pixels[j*(SIDE+2)+SIDE] && !pixels[j*(SIDE+2)+SIDE+1]);
-            for (int k=0;k<SIDE;++k) if ((pixels[j*(SIDE+2)+k]&255)>128) ++white;
-        }
-        assert((pixels[0]&255)==0 && white>55000 && white<92000);
-    }
-}
-
 static void meter(void) {
     int16_t block[320];
     voice_reset(&voice);
@@ -105,166 +91,169 @@ static void meter(void) {
     assert(voice.level==0 && voice.peak==0 && voice.crest==0);
 }
 
-static void interaction(void) {
-    static uint32_t pixels[SIDE][SIDE+2],again[SIDE][SIDE+2];
-    Motion m={.x=126,.y=125,.pull=1,.origin_x=180,.origin_y=130,.age=.24f};
-    flock_draw(pixels[0],SIDE+2,1,0,0,0,0,1,&m);
-    flock_draw(again[0],SIDE+2,1,0,0,0,0,1,NULL);
-    assert(memcmp(again,pixels,sizeof pixels));
-    m.pull=0;
-    flock_draw(pixels[0],SIDE+2,1,0,0,0,0,1,&m);
-    assert(memcmp(again,pixels,sizeof pixels));
-    m.age=1;
-    flock_draw(pixels[0],SIDE+2,1,0,0,0,0,1,&m);
-    assert(!memcmp(again,pixels,sizeof pixels));
-    for(int i=0;i<80;i++) {
-        m.x=(i%2) ? 359 : 0;
-        m.y=(i%4<2) ? 359 : 0;
-        m.pull=1;
-        m.age=(i%20)/20.f;
-        flock_draw(pixels[0],SIDE+2,i*.5f,1,i%3*.5f,i%5*.25f,1,i%4,&m);
-        for(int y=0;y<SIDE;y++) assert(!pixels[y][SIDE] && !pixels[y][SIDE+1]);
+static void replies(void) {
+    Inbox box={0};
+    char text[TEXT_SIZE], full[TEXT_SIZE];
+    LinkEvent event;
+    const char kinds[]="TSFNVABCWPL";
+    for (int i=0;i<MESSAGE_COUNT;i++) {
+        char first[]="xH\xc3", second[]="X\xa4r";
+        first[0]=kinds[i]+32;
+        second[0]=kinds[i];
+        assert(receive_part(&box,first,3,&event,text)==WAITING);
+        assert(receive_part(&box,second,3,&event,text)==COMPLETE);
+        assert(event==(LinkEvent)i && !strcmp(text,"Här"));
     }
-    int left=0,right=0,far=0,calm=0,orb_gray=0,orb_dark=0;
-    for(int i=0;i<10;i++) {
-        flock_draw(pixels[0],SIDE+2,i*.3f,1,0,0,0,1,NULL);
-        flock_draw(again[0],SIDE+2,i*.3f,0,0,0,0,1,NULL);
-        for(int y=0;y<SIDE;y++) for(int x=0;x<SIDE;x++) {
-            int dx=x-180,dy=y-180;
-            int d2=dx*dx+dy*dy;
-            if (d2>=180*180) continue;
-            int lum=pixels[y][x]&255;
-            if (lum>65 && x<6) ++left;
-            if (lum>65 && x>=SIDE-6) ++right;
-            if(d2<145*145 && (y<95 || y>225)) {
-                if(lum<95) ++far;
-                if((again[y][x]&255)<95) ++calm;
-            }
-            if(i==0 && d2<120*120) {
-                int clum=again[y][x]&255;
-                if(clum>=125 && clum<=175) ++orb_gray;
-                if(clum<95) ++orb_dark;
-            }
+    assert(receive_part(&box,"pGammal",7,&event,text)==WAITING);
+    assert(receive_part(&box,"n1|Hej|",7,&event,text)==WAITING);
+    begin_request(&box,1);
+    assert(receive_part(&box,"PNy",3,&event,text)==COMPLETE && !strcmp(text,"Ny"));
+    assert(receive_part(&box,"NHej",4,&event,text)==COMPLETE && !strcmp(text,"1|Hej|Hej"));
+    assert(receive_part(&box,"H",1,&event,text)==INVALID);
+    assert(receive_part(&box,"pEn ",4,&event,text)==WAITING);
+    assert(receive_part(&box,"WSöker",7,&event,text)==COMPLETE && event==WORKING);
+    assert(receive_part(&box,"Presa",5,&event,text)==COMPLETE && !strcmp(text,"En resa"));
+    assert(receive_part(&box,"P1234",5,&event,text)==COMPLETE && event==PARTIAL && !strcmp(text,"1234"));
+    assert(receive_part(&box,"S",1,&event,text)==COMPLETE && !*text);
+    memset(full,'x',sizeof full);
+    full[0]='C';
+    assert(receive_part(&box,full,sizeof full,&event,text)==COMPLETE && strlen(text)==511);
+    full[0]='c';
+    assert(receive_part(&box,full,sizeof full,&event,text)==WAITING);
+    assert(receive_part(&box,"cx",2,&event,text)==INVALID);
+    assert(receive_part(&box,"C1234567890abcdefA",18,&event,text)==INVALID);
+    assert(receive_part(&box,"C1234567890abcdefA",18,&event,text)==COMPLETE);
+    assert(proposal_valid(text));
+    assert(!proposal_valid("1234567890abcdef") && !proposal_valid("1234567890abcdef  "));
+    assert(!proposal_valid("1234567890abcdegX"));
+    char too_long[TEXT_SIZE+1];
+    memset(too_long,'a',TEXT_SIZE);
+    too_long[TEXT_SIZE]=0;
+    assert(!proposal_valid(too_long));
+    assert(receive_part(&box,"Cab\0c",5,&event,text)==INVALID);
+    assert(receive_part(&box,"Cabc\xc3",5,&event,text)==INVALID);
+    assert(receive_part(&box,"C\xf4\x90\x80\x80",5,&event,text)==INVALID);
+
+    Thread rows[THREADS];
+    const char list[]="L0.Allt\n1*Rom i februari\n2?Sälja cykeln\n5+Nytt";
+    assert(receive_part(&box,list,sizeof list-1,&event,text)==COMPLETE);
+    assert(event==THREAD_LIST && read_threads(rows,text)==4);
+    assert(rows[1].state=='*' && rows[2].id=='2' && !strcmp(rows[2].title,"Sälja cykeln"));
+    assert(!read_threads(rows,"0.X\n0?Y") && !read_threads(rows,"6.Z"));
+    assert(!read_threads(rows,"1.X\n2") && !read_threads(rows,"1-abc"));
+    assert(read_threads(rows,"5.X\n3*Y\n4?Z\n2+A\n0.B\n1.C\n")==6);
+    for (char id='0';id<='5';id++) {
+        assert(command_packet(packet,0x19,NULL,id)==2);
+        assert(packet[0]==0x19 && packet[1]==(uint8_t)id);
+    }
+    assert(!command_packet(packet,0x19,NULL,'6'));
+    const uint8_t one[]={0x10,0x13,0x14,0x18,0x1a};
+    for (size_t i=0;i<sizeof one;i++)
+        assert(command_packet(packet,one[i],NULL,0)==1 && packet[0]==one[i]);
+    for (uint8_t c=0x11;c<=0x12;c++) {
+        assert(!command_packet(packet,c,"0",0));
+        assert(!command_packet(packet,c,"0123456789ABCDE!",0));
+        assert(command_packet(packet,c,"0123456789ABCDEF",0)==17);
+        assert(packet[0]==c && !memcmp(packet+1,"0123456789ABCDEF",16));
+    }
+}
+
+static int measure(const char *s,int px) {
+    int w=0;
+    for (;*s;s++) if ((*s&0xc0)!=0x80) w+=px/2;
+    return w;
+}
+
+static void pages(void) {
+    View v={.phase=CARD};
+    Label labels[LABELS];
+    char block[TEXT_SIZE];
+    for (int i=0;i<510;i+=2) memcpy(block+i,"å",2);
+    block[510]='!'; block[511]=0;
+    view_message(&v,block,measure);
+    assert(view_pages(&v)>=2);
+    int end=0;
+    for (v.page=0;v.page<view_pages(&v);v.page++) {
+        view_labels(&v,measure,labels);
+        assert((v.page+1==view_pages(&v))==(!strcmp(labels[ROWS].text,"Välj svar")));
+        for (int i=0;i<ROWS;i++) {
+            size_t n=strlen(labels[i].text);
+            assert(text_valid((const uint8_t*)labels[i].text,n));
+            assert(!memcmp(block+end,labels[i].text,n));
+            end+=(int)n;
         }
     }
-    assert(left && right && far>2*calm && orb_gray>25000 && orb_dark>100);
+    assert(end==511);
+    memset(block,'\n',511);
+    view_message(&v,block,measure);
+    assert(v.lines==511 && v.line[511]==511);
+    v.phase=LIST;
+    v.count=read_threads(v.thread,"0.A\n1*B\n2?C\n3+D\n4.E\n5.F");
+    view_labels(&v,measure,labels);
+    for (int i=0;i<6;i++) assert(thread_at(&v,labels[1+i].x,labels[1+i].y)==i);
+    assert(thread_at(&v,180,30)<0);
+    assert(!choice_ready(0x11,254,207,false,.1,100,115));
+    assert(!choice_ready(0x11,254,207,true,1,100,115));
+    assert(!choice_ready(0x11,106,207,false,1,100,115));
+    assert(!choice_ready(0x11,254,207,false,1,115,115));
+    assert(choice_ready(0x12,106,207,false,.85,114,115));
+    assert(!choice_at(180,207) && choice_at(106,207)==0x12 && choice_at(254,207)==0x11);
 }
 
-static void personality(void) {
-    static uint32_t pixels[SIDE][SIDE+2],again[SIDE][SIDE+2],still[SIDE][SIDE+2];
-    flock_draw(again[0],SIDE+2,2.0f,0.4f,0,0,0,1,NULL);
-    Motion m={.origin_x=180,.origin_y=126,.age=0.3f,.pulse_amp={0.9f,0},.pulse_age={0.3f,0}};
-    flock_draw(pixels[0],SIDE+2,2.0f,0.4f,0,0,0,1,&m);
-    assert(memcmp(again,pixels,sizeof pixels));
-    m.age=1.0f;
-    m.pulse_amp[0]=0.f;
-    flock_draw(pixels[0],SIDE+2,2.0f,0.4f,0,0,0,1,&m);
-    assert(!memcmp(again,pixels,sizeof pixels));
-
-    Motion p0={.x=180,.y=140,.pull=1,.age=1};
-    Motion pv={.x=180,.y=140,.pull=1,.vx=260,.vy=-80,.age=1};
-    flock_draw(still[0],SIDE+2,1.5f,0,0,0,0,1,&p0);
-    flock_draw(pixels[0],SIDE+2,1.5f,0,0,0,0,1,&pv);
-    assert(memcmp(still,pixels,sizeof pixels));
-    for(int y=0;y<SIDE;y++) assert(!pixels[y][SIDE] && !pixels[y][SIDE+1]);
-
-    for(int i=0;i<=24;i++) {
-        Motion state={.age=1,.listen=(i%3==0) ? 1.f : 0.f,.bloom=(i%4==0) ? 0.8f : 0.f};
-        float g=(i%5==0) ? 1.12f : (i%5==1) ? 1.f : 0.f;
-        flock_draw(pixels[0],SIDE+2,(float)i,g>0 ? 0.f : 0.3f,g,0,0,1,&state);
-        for(int y=0;y<SIDE;y++) assert(!pixels[y][SIDE] && !pixels[y][SIDE+1]);
-    }
+static uint32_t pixels[SIDE*(SIDE+2)];
+static void clean(void) {
+    for (int y=0;y<SIDE;y++) for (int x=0;x<SIDE;x++) pixels[y*(SIDE+2)+x]=BLACK;
 }
 
-static void feed_ppg(Vitals *v, const double *ibis, int count) {
-    double t = 20.0;
-    double next_peak = 600.0;
-    int idx = 0;
-    int beats = 0;
-    while (idx < count) {
-        double dt_peak = t - next_peak;
-        float pulse = (float)(120.0 * exp(-(dt_peak * dt_peak) / (2.0 * 55.0 * 55.0)));
-        if (vitals_push_ppg(v, 50000.f + pulse, t)) ++beats;
-        if (t > next_peak + 220.0) {
-            next_peak += ibis[idx++];
+static void animation(void) {
+    View v={.phase=IDLE};
+    Motion m={.pose=view_figure(&v)};
+    for (int frame=0;frame<300;frame++) {
+        if (frame==60) v.phase=TALK;
+        if (frame==120) v.phase=THINK;
+        if (frame==180) v.phase=CARD;
+        if (frame==240) v.phase=RESULT;
+        clean();
+        bool moving=figure_step(&m,view_figure(&v),1.f/30,frame%17/16.f);
+        if (frame==299) assert(!moving);
+        if (frame<240) assert(moving);
+        Rect b=figure_draw(pixels,SIDE+2,&m);
+        int white=0,clay=0,edges=0;
+        for (int y=0;y<SIDE;y++) {
+            for (int x=0;x<SIDE;x++) {
+                uint32_t c=pixels[y*(SIDE+2)+x];
+                if (c==BLACK) continue;
+                assert(y>=b.y && y<b.y+b.h && x>=b.x && x<b.x+b.w);
+                if (c==CREAM) ++white;
+                else if (c==CLAY) ++clay;
+                else ++edges;
+            }
         }
-        t += 20.0;
+        assert(white>100 && clay>1000 && edges>80);
+        view_marks(pixels,SIDE+2,&v,m.time,0,1,true);
+        for (int y=0;y<SIDE;y++)
+            assert(!pixels[y*(SIDE+2)+SIDE] && !pixels[y*(SIDE+2)+SIDE+1]);
     }
-    assert(beats >= count - 2);
-}
-
-static void vitals_check(void) {
-    assert(vitals_mode_from_text("P") == VITALS_PULSE);
-    assert(vitals_mode_from_text("S") == VITALS_STRESS);
-    assert(vitals_mode_from_text("B") == VITALS_BOTH);
-    assert(vitals_mode_from_text("") == VITALS_BOTH);
-
-    /* Ren pulsmätning + medianfiltrering av brus/avbrott. */
-    Vitals v;
-    vitals_reset(&v, VITALS_PULSE);
-    vitals_push_hrm(&v, -10.f);
-    vitals_push_hrm(&v, -3.f);
-    vitals_push_hrm(&v, 0.f);
-    vitals_push_hrm(&v, 280.f);
-    assert(!vitals_ready(&v, 5.0));
-    vitals_push_hrm(&v, 68.f);
-    vitals_push_hrm(&v, 74.f);
-    vitals_push_hrm(&v, 71.f);
-    assert(vitals_ready(&v, 4.5));
-    VitalsResult r = vitals_finish(&v);
-    assert(r.has_bpm && r.bpm == 71 && !r.has_stress);
-
-    /* Inbyggd stressensor ska prioriteras om den ger värde. */
-    vitals_reset(&v, VITALS_BOTH);
-    vitals_push_hrm(&v, 72.f);
-    vitals_push_hrm(&v, 72.f);
-    vitals_push_hrm(&v, 72.f);
-    vitals_push_stress(&v, 33.f);
-    assert(vitals_ready(&v, 5.5));
-    r = vitals_finish(&v);
-    assert(r.has_bpm && r.bpm == 72 && r.has_stress && r.stress == 33 && !r.stress_from_hrv);
-
-    /* Optisk PPG: lugn hög HRV vs stressad låg HRV. */
-    const double calm_ibis[] = {840, 920, 860, 940, 850, 930, 840, 920, 860, 940, 850, 930};
-    vitals_reset(&v, VITALS_STRESS);
-    feed_ppg(&v, calm_ibis, 12);
-    assert(vitals_ready(&v, 11.0));
-    VitalsResult calm = vitals_finish(&v);
-    assert(calm.has_bpm && calm.bpm >= 64 && calm.bpm <= 72);
-    assert(calm.has_stress && calm.stress_from_hrv && calm.has_rmssd);
-    assert(calm.rmssd_ms >= 50 && calm.stress <= 35);
-
-    const double tense_ibis[] = {620, 628, 620, 628, 620, 628, 620, 628, 620, 628, 620, 628};
-    vitals_reset(&v, VITALS_STRESS);
-    feed_ppg(&v, tense_ibis, 12);
-    VitalsResult tense = vitals_finish(&v);
-    assert(tense.has_bpm && tense.bpm >= 92 && tense.bpm <= 100);
-    assert(tense.has_stress && tense.stress_from_hrv && tense.stress >= 65);
-    assert(tense.stress > calm.stress + 30);
-
-    /* Binärt 0x20-paket till iPhone. */
-    uint8_t out[8];
-    assert(vitals_encode(VITALS_OK, &calm, out) == 8);
-    assert(out[0] == 0x20 && out[1] == VITALS_OK);
-    assert((out[2] & (VITALS_FLAG_BPM | VITALS_FLAG_STRESS | VITALS_FLAG_HRV | VITALS_FLAG_RMSSD)) ==
-           (VITALS_FLAG_BPM | VITALS_FLAG_STRESS | VITALS_FLAG_HRV | VITALS_FLAG_RMSSD));
-    assert(out[3] == (uint8_t)calm.bpm);
-    assert(out[4] == (uint8_t)calm.stress);
-    assert((int)(out[5] | ((uint16_t)out[6] << 8)) == calm.rmssd_ms);
-
-    assert(vitals_encode(VITALS_NO_CONTACT, NULL, out) == 8);
-    assert(out[0] == 0x20 && out[1] == VITALS_NO_CONTACT && out[2] == 0);
+    v.phase=THINK;
+    m.pose=view_figure(&v);
+    static uint32_t previous[sizeof pixels/sizeof *pixels];
+    for (int i=0;i<150;i++) {
+        clean();
+        m.time=i/30.f;
+        figure_draw(pixels,SIDE+2,&m);
+        assert(memcmp(previous,pixels,sizeof pixels));
+        memcpy(previous,pixels,sizeof pixels);
+    }
 }
 
 int main(void) {
     meter();
-    interaction();
-    personality();
-    vitals_check();
     reference();
     stream(23); stream(185); stream(247); stream(517);
     utf8();
+    replies();
+    pages();
     animation();
-    puts("OK: IMA ADPCM, 60 s, fyra paketstorlekar, sekvensbyte, UTF-8, puls/HRV-stress samt talstyrning, skärmkanter och gester");
+    puts("Godkänt för ljud 60 s, MTU, UTF-8, BLE, trådar, förslag, sidor och figur");
     return 0;
 }

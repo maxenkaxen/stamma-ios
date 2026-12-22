@@ -12,25 +12,21 @@
 #include <privacy_privilege_manager.h>
 #include <notification.h>
 #include <tizen_error.h>
-#include <sensor.h>
+#include <app_preference.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
 #include "voice.h"
-#include "flock.h"
+#include "view.h"
 #include "link.h"
 #include "reverse.h"
-#include "vitals.h"
 #include <stdlib.h>
 #include <time.h>
 
-#define LOG(...) dlog_print(DLOG_WARN, "ButlerCharm", __VA_ARGS__)
+#define LOG(...) dlog_print(DLOG_WARN, "StammaKlocka", __VA_ARGS__)
 #define MIC "http://tizen.org/privilege/recorder"
-#define HEALTH "http://tizen.org/privilege/healthinfo"
-#define ROWS 5
-#define LAST (ROWS+1)
 #define HOLD_BACK 0.14
 #define HOLD_TOUCH 0.18
 /* Så ofta klockan väcker mobilen, så att mobilen hinner hämta notiser från servern. */
@@ -38,50 +34,39 @@
 #define PING_AFTER_SLEEP 60
 #define NOTICE_EXTRA "notis"
 
-typedef enum { WAIT, SCAN, CODE, CONFIRM, IDLE, TALK, FLUSH, THINK, MEASURING, RESULT, PROBLEM, FETCH, VERIFY, CARD, MORE, DECIDE, INFO } Phase;
+static View view;
 typedef enum { FREE, TOUCH, BACK } Button;
 static struct {
-    Evas_Object *win, *canvas, *label[ROWS+2];
+    Evas_Object *win, *canvas, *measure, *label[2][LABELS];
+    Label labels[2][LABELS];
+    int layer, direction, recordings, selected;
+    float shift;
+    double transition, hint_at;
+    Rect old;
+    float progress;
+    bool redraw, moving, working;
     Ecore_Timer *timer, *pulses, *wake_timer;
     Ecore_Animator *animator;
-    int remaining, choice;
-    uint8_t action;
-    double card_until, lively_until;
+    int remaining;
+    double card_until;
     char tag[17];
     Phase pressed_phase;
-    int period;
     Motion motion;
-    int finger_x, finger_y;
-    bool steering;
-    double ripple_at, live_audio, bloom_at, last_voice_pulse;
-    int next_pulse;
-    float prev_energy;
+    double live_audio;
     size_t measured;
     Ecore_Event_Handler *press, *release;
-    bool active, locked, linked, opened, asked, pressed, moved, allow_hold, back_grabbed;
-    Phase phase;
+    bool active, locked, opened, asked, pressed, moved, allow_hold, back_grabbed;
     Button button;
-    double down, start, deadline, next_frame, retry, last_frame, clock, hint_at;
+    double down, start, deadline, next_frame, retry, last_frame;
     int x,y;
     unsigned mtu;
     size_t outstanding;
-    float energy, spin, compact;
     bool recording;
     bool wake_watch, reopen_on_wake;
     double paused_at, screen_off_at, last_reopen;
-    sensor_listener_h hrm_sensor, stress_sensor, ppg_sensor;
-    Vitals vitals;
-    VitalsMode pending_vitals;
-    bool health_asked;
-    int shown_bpm;
-    double last_beat_pulse;
     haptic_device_h haptic;
     int buzz_ms, buzz_strength;
     Voice voice;
-    char code[7];
-    char message[513];
-    unsigned short line[514];
-    int lines, page;
     double pinged, last_seen, ping_at, open_until, action_at;
     uint8_t action_retry;
     char open_notice[24];
@@ -103,55 +88,6 @@ static struct {
     .lock = PTHREAD_MUTEX_INITIALIZER,
     .cond = PTHREAD_COND_INITIALIZER,
 };
-
-static void label(int index, const char *s, int px, int y, int brightness) {
-    Evas_Object *o = app.label[index];
-    evas_object_text_font_set(o,"Tizen:style=Regular",px);
-    evas_object_text_text_set(o,s);
-    int w,h;
-    evas_object_geometry_get(o,NULL,NULL,&w,&h);
-    evas_object_move(o,(SIDE-w)/2,y-h/2);
-    /* Vit skrift mot svart. En mjuk svart skugga håller den läsbar ovanpå de vita stararna. */
-    int ink=brightness<150 ? 150 : brightness>255 ? 255 : brightness;
-    evas_object_text_style_set(o,EVAS_TEXT_STYLE_SOFT_SHADOW);
-    evas_object_text_shadow_color_set(o,0,0,0,220);
-    evas_object_color_set(o,ink,ink,ink,255);
-    evas_object_show(o);
-}
-
-static void hide_labels(void) {
-    for (int i=0;i<=LAST;++i) evas_object_hide(app.label[i]);
-}
-
-/* Mät med klockans egna typsnitt, utan att tolka texten som HTML.
-   Dela långa ord vid hela UTF-8-tecken och behåll resten på nästa sida. */
-static void wrap(void) {
-    app.lines = app.page = 0;
-    Evas_Object *test = app.label[1];
-    evas_object_text_font_set(test,"Tizen:style=Regular",23);
-    size_t start=0, n=strlen(app.message);
-    while (start<n) {
-        size_t end=start, word=start;
-        app.line[app.lines++]=start;
-        while (end<n) {
-            if (app.message[end]==' ') word=end+1;
-            size_t next=end+1;
-            while (next<n && (app.message[next]&0xc0)==0x80) ++next;
-            char keep=app.message[next];
-            app.message[next]=0;
-            evas_object_text_text_set(test,app.message+start);
-            app.message[next]=keep;
-            if (evas_object_text_horiz_advance_get(test)>246 && end!=start) {
-                if (word>start) end=word;
-                break;
-            }
-            end=next;
-        }
-        start=end;
-        while (start<n && app.message[start]==' ') ++start;
-    }
-    app.line[app.lines]=n;
-}
 
 static void vibrate(int ms, int strength) {
     if (!app.active) return;
@@ -186,126 +122,116 @@ static void buzz(int count) {
 }
 
 static bool viewing(void) {
-    return app.phase==CARD || app.phase==DECIDE || app.phase==MORE ||
-           app.phase==INFO || app.phase==VERIFY || app.phase==FETCH;
+    return view.phase==CARD || view.phase==DECIDE || view.phase==MORE ||
+           view.phase==INFO || view.phase==VERIFY || view.phase==FETCH;
 }
 
-static int choose(int x, int y) {
-    if (y<162 || y>251) return 0;
-    if (x>=61 && x<=151) return 0x12;
-    if (x>=209 && x<=299) return 0x11;
-    return 0;
-}
+static Eina_Bool animate(void *data);
 
-static void option(int row, int x, const char *text, bool hot) {
-    label(row,text,hot ? 32 : 27,207,hot ? 255 : 220);
-    int w,h;
-    evas_object_geometry_get(app.label[row],NULL,NULL,&w,&h);
-    evas_object_move(app.label[row],x-w/2,207-h/2);
-}
-
-static void captions(void) {
-    hide_labels();
-    if (app.phase==WAIT) {
-        label(0,"Öppna Charm i Butlern",20,237,230);
-        label(1,"Sök iPhone",22,276,255);
-    } else if (app.phase==SCAN) {
-        label(0,"Söker iPhone",22,256,239);
-    } else if (app.phase==CODE || app.phase==CONFIRM) {
-        label(0,app.code,42,235,255);
-        label(1,app.phase==CODE ? "Bekräfta på iPhone" : "Tryck om de stämmer",18,279,194);
-    } else if (app.phase==VERIFY) {
-        label(0,app.code,39,230,252);
-        label(1,"Skriv i Charm på mobilen",16,274,200);
-    } else if (app.phase==FETCH) {
-        label(0,app.action==0x13 ? "Nytt samtal" :
-                app.action==0x11 || app.action==0x12 ? "Skickar ditt val" : "Hämtar förslag",20,268,230);
-    } else if (app.phase==DECIDE) {
-        label(0,"Håll in ditt val",23,130,250);
-        option(1,106,"Nej",app.choice==0x12);
-        option(2,254,"Ja",app.choice==0x11);
-        label(3,"Tillbaka",17,286,174);
-    } else if (app.phase==IDLE) {
-        label(0,"Håll in och prata",23,244,240);
-        label(1,"↑  Förslag",17,286,178);
-    } else if (app.phase==TALK) {
-        label(0,"Lyssnar",23,256,245);
-    } else if (app.phase==FLUSH) {
-        label(0,"Skickar",21,274,206);
-    } else if (app.phase==MEASURING) {
-        const char *title=app.vitals.mode==VITALS_PULSE ? "Mäter puls" :
-                          app.vitals.mode==VITALS_STRESS ? "Mäter stress" : "Mäter puls & stress";
-        label(0,title,21,238,245);
-        if (app.shown_bpm>0) {
-            char live[32];
-            snprintf(live,sizeof live,"%d slag/min",app.shown_bpm);
-            label(1,live,22,272,220);
-        } else {
-            label(1,"Håll armen stilla",17,272,188);
-        }
-        label(2,"Tryck för att avbryta",15,302,158);
-    } else if (app.phase==THINK && !app.lines) {
-        label(0,"Tänker",21,264,224);
-        if (!app.hint_at) label(1,"Tryck för att avbryta",16,291,164);
-    } else {
-        const char *head=app.phase==CARD || app.phase==MORE ? "Förslag" :
-                         app.phase==INFO ? "Butlern" : app.phase==RESULT ? "Butlern" : app.phase==THINK ? "Du" : "Prova igen";
-        label(0,head,17,100,170);
-        int start=app.page*ROWS, rows=app.lines-start;
-        if (rows>ROWS) rows=ROWS;
-        int y=193-(rows-1)*15;
-        for (int i=0;i<rows;++i) {
-            int from=app.line[start+i], end=app.line[start+i+1];
-            if (end>from && app.message[end-1]==' ') --end;
-            char keep=app.message[end];
-            app.message[end]=0;
-            label(1+i,app.message+from,23,y+i*30,250);
-            app.message[end]=keep;
-        }
-        char hint[48];
-        if (app.phase==CARD && (app.page+1)*ROWS>=app.lines)
-            snprintf(hint,sizeof hint,"Välj svar");
-        else if (app.phase==MORE) snprintf(hint,sizeof hint,"Nästa förslag");
-        else if (app.phase==INFO && app.lines<=ROWS) snprintf(hint,sizeof hint,"Klar");
-        else if (app.lines>ROWS)
-            snprintf(hint,sizeof hint,"‹    %d / %d    ›",app.page+1,(app.lines+ROWS-1)/ROWS);
-        else snprintf(hint,sizeof hint,"%s",app.phase==THINK ? "Tänker" :
-                      app.linked ? "Håll in och prata" : "Tryck för att söka");
-        label(LAST,hint,17,298,174);
+static void redraw(void) {
+    app.moving=true;
+    if (app.active && !app.animator) {
+        app.last_frame=ecore_time_get();
+        app.next_frame=0;
+        app.animator=ecore_animator_add(animate,NULL);
     }
 }
 
-static void ripple(int x,int y) {
-    app.motion.origin_x=x;
-    app.motion.origin_y=y;
-    app.ripple_at=ecore_time_get();
-    app.next_frame=0;
+static int measure(const char *text, int px) {
+    evas_object_text_font_set(app.measure,"Tizen:style=Regular",px);
+    evas_object_text_text_set(app.measure,text);
+    return evas_object_text_horiz_advance_get(app.measure);
 }
+
+static void fade(int layer, float opacity, int offset) {
+    for (int i=0;i<LABELS;i++) {
+        Label *l=&app.labels[layer][i];
+        Evas_Object *o=app.label[layer][i];
+        if (!*l->text || opacity<=0) { evas_object_hide(o); continue; }
+        uint32_t c=l->color;
+        int w,h;
+        evas_object_geometry_get(o,NULL,NULL,&w,&h);
+        int shift=layer==app.layer && i<ROWS ? (int)app.shift : 0;
+        evas_object_move(o,l->x-w/2,l->y+offset+shift-h/2);
+        evas_object_color_set(o,((c>>16)&255)*opacity,((c>>8)&255)*opacity,
+                             (c&255)*opacity,255*opacity);
+        evas_object_show(o);
+    }
+}
+
+static void captions(int direction, bool transition) {
+    if (transition) {
+        app.layer^=1;
+        app.direction=direction;
+        app.transition=ecore_time_get();
+    }
+    int layer=app.layer;
+    Label *labels=app.labels[layer];
+    view_labels(&view,measure,labels);
+    for (int i=0;i<LABELS;i++) {
+        Evas_Object *o=app.label[layer][i];
+        Label *l=labels+i;
+        evas_object_hide(o);
+        if (!*l->text) continue;
+        evas_object_text_font_set(o,"Tizen:style=Regular",l->px);
+        evas_object_text_text_set(o,l->text);
+    }
+    if (!app.transition) fade(layer,1,0);
+    redraw();
+}
+
+static bool marks(Phase phase) { return phase==LIST || phase==DECIDE || phase==TALK; }
 
 static void show(Phase phase, const char *text) {
-    if (phase==TALK || phase==RESULT) ripple(180,phase==RESULT ? 65 : 147);
-    if (phase==RESULT || ((phase==CARD || phase==INFO) && (app.phase==FETCH || app.phase==THINK)))
-        app.bloom_at=ecore_time_get();
-    if (phase==TALK) {
-        app.motion.pulse_amp[0]=app.motion.pulse_amp[1]=0.f;
-        app.prev_energy=0.f;
-        app.last_voice_pulse=0.0;
+    Phase before=view.phase;
+    bool stream=before==STREAM && (phase==STREAM || phase==RESULT);
+    int page=stream ? view.page : 0;
+    int rows=view.lines-page*ROWS;
+    if (!stream) app.shift=0;
+    app.redraw|=marks(before) || marks(phase);
+    if (stream && phase==RESULT && app.pressed_phase==STREAM) app.pressed_phase=RESULT;
+    view.phase=phase;
+    view.choice=0;
+    app.action_retry=0;
+    if (phase!=CARD && phase!=DECIDE) memset(app.tag,0,sizeof app.tag);
+    if (phase==IDLE) {
+        view.hint=app.recordings<3;
+        app.hint_at=ecore_time_get()+5;
     }
-    app.phase=phase;
-    app.choice=0;
-    app.lively_until=ecore_time_get()+15;
-    snprintf(app.message,sizeof app.message,"%s",text ? text : "");
-    wrap();
-    captions();
-    app.next_frame=0;
+    if (!stream || text) view_message(&view,text,measure);
+    if (page<view_pages(&view)) view.page=page;
+    else if (view.lines) view.page=view_pages(&view)-1;
+    if (stream && rows>0 && rows<ROWS && page==view.page && view.lines-page*ROWS>rows)
+        app.shift=fminf(24,app.shift+16);
+    captions(0,before!=phase && !stream);
 }
 
-static void frame(double now) {
+static void dirty(Rect r) {
+    if (r.x<0) { r.w+=r.x; r.x=0; }
+    if (r.y<0) { r.h+=r.y; r.y=0; }
+    if (r.x+r.w>SIDE) r.w=SIDE-r.x;
+    if (r.y+r.h>SIDE) r.h=SIDE-r.y;
+    if (r.w>0 && r.h>0) evas_object_image_data_update_add(app.canvas,r.x,r.y,r.w,r.h);
+}
+
+static bool frame(double now) {
     float dt=now-app.last_frame;
-    if (dt<0 || dt>.15f) dt=.1f;
     app.last_frame=now;
+    if (app.shift>0) {
+        app.shift*=expf(-19*dt);
+        if (app.shift<.75f) app.shift=0;
+        if (!app.transition) fade(app.layer,1,0);
+    }
+    if (app.transition) {
+        float t=fminf(1,(now-app.transition)/.24f);
+        t=t*t*(3-2*t);
+        int d=app.direction ? 30*app.direction : 9;
+        fade(1-app.layer,fmaxf(0,1-t*1.7f),(int)(-d*t));
+        fade(app.layer,fmaxf(0,(t-.32f)/.68f),(int)(d*(1-t)));
+        if (t>=1) app.transition=0;
+    }
     float target=0, progress=0;
-    if (app.phase==TALK) {
+    if (view.phase==TALK) {
         pthread_mutex_lock(&audio_lock);
         if (app.measured!=app.voice.produced) {
             app.measured=app.voice.produced;
@@ -314,82 +240,54 @@ static void frame(double now) {
         if (now<app.live_audio) target=fmaxf(app.voice.crest,app.voice.level);
         app.voice.crest=0;
         pthread_mutex_unlock(&audio_lock);
-        progress=(now-app.start)/VOICE_SECONDS;
-        if (progress>1) progress=1;
+        progress=fminf(1,(now-app.start)/VOICE_SECONDS);
     }
-    if (app.phase==MEASURING) {
-        double span=app.vitals.mode==VITALS_PULSE ? 8.0 : 13.0;
-        progress=fminf(1.f,(float)((now-app.start)/span));
-    }
-    if (app.phase==DECIDE && app.choice && !app.moved && app.button==TOUCH)
-        progress=fminf(1,(now-app.down)/.85f);
-    float spin=app.phase==FLUSH ? 1.12f : (app.phase==THINK || app.phase==FETCH) ? 1.f : 0.f;
-    float compact=app.lines>0;
-    app.energy+=(target-app.energy)*fminf(1,dt*(target>app.energy ? 42 : 13));
-    Motion *m=&app.motion;
-    m->age=now-app.ripple_at;
-    bool follow=app.button==TOUCH && app.steering &&
-                (app.phase==IDLE || app.phase==WAIT || app.phase==TALK);
-    float old_mx=m->x, old_my=m->y;
-    float k=fminf(1,dt*19);
-    m->x+=(app.finger_x-m->x)*k;
-    m->y+=(app.finger_y-m->y)*k;
-    float inv_dt=dt>.004f ? 1.f/dt : 60.f;
-    float raw_vx=follow ? fmaxf(-420.f,fminf(420.f,(m->x-old_mx)*inv_dt)) : 0.f;
-    float raw_vy=follow ? fmaxf(-420.f,fminf(420.f,(m->y-old_my)*inv_dt)) : 0.f;
-    float vk=fminf(1,dt*(follow ? 12.f : 5.f));
-    m->vx+=(raw_vx-m->vx)*vk;
-    m->vy+=(raw_vy-m->vy)*vk;
-    m->pull+=((follow ? 1.f : 0.f)-m->pull)*fminf(1,dt*(follow ? 17 : 4.2f));
-    float want_listen=app.phase==TALK ? 1.f : 0.f;
-    m->listen+=(want_listen-m->listen)*fminf(1,dt*(want_listen>m->listen ? 7.f : 5.f));
-    float b_age=(float)(now-app.bloom_at);
-    float b_val=(app.bloom_at>0 && b_age>=0.f && b_age<.95f) ? (1.f-b_age*(1.f/.95f)) : 0.f;
-    m->bloom=b_val*b_val;
-    if (app.phase==TALK && target>.18f && target>app.prev_energy+.12f && now-app.last_voice_pulse>.24) {
-        int slot=app.next_pulse & 1;
-        app.next_pulse++;
-        m->pulse_age[slot]=0.f;
-        m->pulse_amp[slot]=fminf(1.f,.45f+target*.65f);
-        app.last_voice_pulse=now;
-    }
-    if (app.phase==MEASURING && !app.ppg_sensor) {
-        double step=app.shown_bpm>0 ? 60.0/(double)app.shown_bpm : 1.0;
-        if (now-app.last_beat_pulse>=step) {
-            int slot=app.next_pulse & 1;
-            app.next_pulse++;
-            m->pulse_age[slot]=0.f;
-            m->pulse_amp[slot]=.45f;
-            app.last_beat_pulse=now;
+    if (view.phase==DECIDE && view.choice && !app.moved && app.button==TOUCH)
+        progress=fminf(1,(now-app.down)/HOLD_CHOICE);
+    bool draw=app.moving || app.redraw;
+    app.moving=figure_step(&app.motion,view_figure(&view),dt,target);
+    if (!draw && view.phase!=LIST) return app.transition!=0 || app.shift>0;
+    uint32_t *p=evas_object_image_data_get(app.canvas,EINA_TRUE);
+    if (!p) { app.redraw=true; return true; }
+    int stride=evas_object_image_stride_get(app.canvas)/4;
+    Rect old=app.old;
+    bool all=app.redraw || progress<app.progress;
+    Rect clear=all ? (Rect){0,0,SIDE,SIDE} : old;
+    for (int y=clear.y;y<clear.y+clear.h;y++)
+        for (int x=clear.x;x<clear.x+clear.w;x++) p[y*stride+x]=BLACK;
+    app.old=figure_draw(p,stride,&app.motion);
+    bool moving=view_marks(p,stride,&view,app.motion.time,all ? 0 : app.progress,progress,all || (old.w>0 && view.phase==LIST));
+    evas_object_image_data_set(app.canvas,p);
+    if (all) dirty(clear);
+    else {
+        dirty(old);
+        dirty(app.old);
+        if (progress>app.progress) {
+            if (view.phase==TALK) {
+                float a=6.2831853f*progress;
+                int pad=6+(int)(1100*(progress-app.progress));
+                int x=(int)(180+175*sinf(a)), y=(int)(180-175*cosf(a));
+                dirty((Rect){x-pad,y-pad,2*pad,2*pad});
+            } else dirty((Rect){view.choice==0x11 ? 201 : 53,154,106,106});
+        }
+        if (moving) {
+            for (int i=0;i<view.count;i++)
+                if (view.thread[i].state=='*') dirty(thread_mark(&view,i));
         }
     }
-    app.prev_energy=app.energy;
-    for (int w=0; w<2; ++w) {
-        if (m->pulse_amp[w]>.001f) {
-            m->pulse_age[w]+=dt*1.45f;
-            if (m->pulse_age[w]>=1.f) m->pulse_amp[w]=0.f;
-        }
-    }
-    app.spin+=(spin-app.spin)*fminf(1,dt*(app.phase==FLUSH ? 9 : 7));
-    app.compact+=(compact-app.compact)*fminf(1,dt*12);
-    const float speed[]={.78f,1.0f,1.12f,.62f};
-    app.clock+=dt*((app.phase==WAIT ? .83 : speed[app.period])+app.energy*2.35+m->pull*.52);
-    uint32_t *pixels=evas_object_image_data_get(app.canvas,EINA_TRUE);
-    if (!pixels) return;
-    flock_draw(pixels,evas_object_image_stride_get(app.canvas)/4,app.clock,
-               app.energy,app.spin,app.compact,progress,app.period,m);
-    evas_object_image_data_set(app.canvas,pixels);
-    evas_object_image_data_update_add(app.canvas,0,0,SIDE,SIDE);
-    /* Animatören följer skärmen. Undvik en andra spärr som tappar
-       varannan bild när tiden mellan bildrutorna varierar. */
-    bool live=app.phase==TALK || app.phase==MEASURING || spin || app.button!=FREE || now<app.lively_until;
-    app.next_frame=now+(live ? 0 : .028);
+    app.redraw=false;
+    app.progress=progress;
+    return app.moving || app.transition || app.shift>0 || moving;
 }
 
 static Eina_Bool animate(void *data) {
     double now=ecore_time_get();
-    if (app.active && now>=app.next_frame) frame(now);
-    return ECORE_CALLBACK_RENEW;
+    if (app.active && now+.004>=app.next_frame) {
+        app.next_frame=(now-app.next_frame>.025 ? now : app.next_frame)+1.0/30;
+        if (frame(now)) return ECORE_CALLBACK_RENEW;
+    } else if (app.active) return ECORE_CALLBACK_RENEW;
+    app.animator=NULL;
+    return ECORE_CALLBACK_CANCEL;
 }
 
 static void reopen_self(void) {
@@ -399,7 +297,7 @@ static void reopen_self(void) {
     app_control_h req=NULL;
     if (app_control_create(&req)==0 && req) {
         app_control_set_operation(req,APP_CONTROL_OPERATION_DEFAULT);
-        app_control_set_app_id(req,"se.butlern.charm");
+        app_control_set_app_id(req,"se.stamma.klocka");
         int err=app_control_send_launch_request(req,NULL,NULL);
         LOG("reopen on wake %d",err);
         app_control_destroy(req);
@@ -448,16 +346,15 @@ static bool notice_id(const char *msg, char *id, size_t size) {
     return true;
 }
 
-/* Max tryckte på en notis på klockan: be mobilen visa den, så att den öppnas där. */
+/* Be mobilen öppna den valda notisen. */
 static void open_on_phone(void) {
     if (!*app.open_notice) return;
     if (ecore_time_get()>app.open_until) { app.open_notice[0]=0; return; }
-    if (!app.linked || link_busy()) return;
+    if (!view.linked || link_busy()) return;
     uint8_t packet[24]={0x16};
     size_t n=strlen(app.open_notice);
     memcpy(packet+1,app.open_notice,n);
     if (link_send(packet,n+1)) {
-        LOG("open notice %s",app.open_notice);
         app.open_notice[0]=0;
     }
 }
@@ -480,12 +377,10 @@ static void control_app(app_control_h req, void *data) {
     if (app.win) elm_win_raise(app.win);
 }
 
-/* Ett besked från mobilen blir en vanlig notis på klockan: den vibrerar och syns i notislistan. */
-/* Sant när inget annat använder länken: inget ljud, inga förslag, ingen mätning. */
 static bool link_quiet(void) {
-    return app.linked && app.button==FREE && !app.outstanding && !app.action_retry &&
-           app.phase!=THINK && app.phase!=TALK && app.phase!=FLUSH && app.phase!=MEASURING &&
-           app.phase!=FETCH && app.phase!=VERIFY && app.phase!=DECIDE;
+    return view.linked && app.button==FREE && !app.outstanding && !app.action_retry &&
+           view.phase!=THINK && view.phase!=TALK && view.phase!=FLUSH && view.phase!=STREAM &&
+           view.phase!=FETCH && view.phase!=VERIFY && view.phase!=DECIDE;
 }
 
 /* Ett kvitto i taget. Nästa går när länken är ledig igen. */
@@ -523,16 +418,16 @@ static void post_notice(const char *msg) {
         report_notice(err ? err : -1001);
         return;
     }
-    /* Notisen tänder skärmen. Butlern ska inte lägga sig ovanpå den då. */
+    /* Notisen tänder skärmen. Stämma ska inte lägga sig ovanpå den då. */
     app.reopen_on_wake=false;
     if (app.wake_timer) { ecore_timer_del(app.wake_timer); app.wake_timer=NULL; }
     app_control_h open=NULL;
-    notification_set_text(n,NOTIFICATION_TEXT_TYPE_TITLE,*head ? head : "Butlern",NULL,NOTIFICATION_VARIABLE_TYPE_NONE);
+    notification_set_text(n,NOTIFICATION_TEXT_TYPE_TITLE,*head ? head : "Stämma",NULL,NOTIFICATION_VARIABLE_TYPE_NONE);
     notification_set_text(n,NOTIFICATION_TEXT_TYPE_CONTENT,sep+1,NULL,NOTIFICATION_VARIABLE_TYPE_NONE);
     notification_set_vibration(n,NOTIFICATION_VIBRATION_TYPE_DEFAULT,NULL);
     notification_set_display_applist(n,NOTIFICATION_DISPLAY_APP_ALL|NOTIFICATION_DISPLAY_APP_ACTIVE);
     if (app_control_create(&open)==APP_CONTROL_ERROR_NONE) {
-        app_control_set_app_id(open,"se.butlern.charm");
+        app_control_set_app_id(open,"se.stamma.klocka");
         app_control_add_extra_data(open,NOTICE_EXTRA,msg);
         notification_set_launch_option(n,NOTIFICATION_LAUNCH_OPTION_APP_CONTROL,open);
     }
@@ -550,12 +445,12 @@ static double awake_time(void) {
     return ts.tv_sec+ts.tv_nsec/1e9;
 }
 
-/* Varje paket väcker Butlern i mobilen en stund, och då hämtar den det som är nytt. */
+/* Väck mobilen för att hämta notiser. */
 static void ping_phone(void) {
     double now=awake_time();
     bool slept=app.last_seen>0 && now-app.last_seen>30;
     app.last_seen=now;
-    /* Efter sömn väntar klockan två sekunder, så att Max hinner börja prata först om han vill. */
+    /* Ge tal företräde direkt efter sömn. */
     if (slept && now-app.pinged>=PING_AFTER_SLEEP) app.ping_at=now+2;
     else if (!app.ping_at && now-app.pinged>=PING_EVERY) app.ping_at=now;
     if (!app.ping_at || now<app.ping_at) return;
@@ -566,20 +461,10 @@ static void ping_phone(void) {
     }
 }
 
-static void daytime(void) {
-    time_t timestamp=time(NULL);
-    struct tm local;
-    if (!localtime_r(&timestamp,&local)) return;
-    int h=local.tm_hour;
-    app.period=h<6 ? 3 : h<11 ? 0 : h<17 ? 1 : h<21 ? 2 : 3;
-}
-
 static void display_lock(bool enabled) {
     if (app.locked) device_power_release_lock(POWER_LOCK_DISPLAY);
     app.locked=enabled && device_power_request_lock(POWER_LOCK_DISPLAY,(VOICE_SECONDS+50)*1000)==0;
 }
-
-static void complete(Phase phase, const char *msg);
 
 static void samples(audio_in_h input, size_t nbytes, void *data) {
     const void *buf=NULL;
@@ -594,14 +479,16 @@ static void samples(audio_in_h input, size_t nbytes, void *data) {
 }
 
 static void mic_started(void *data) {
-    if ((uintptr_t)data!=mic.active_id || app.phase!=TALK) return;
+    if ((uintptr_t)data!=mic.active_id || view.phase!=TALK) return;
     app.start=ecore_time_get();
     app.deadline=app.start+VOICE_SECONDS;
+    if (app.recordings<3) preference_set_int("samtal",++app.recordings);
+    view.hint=app.recordings<3;
     buzz(1);
 }
 
 static void mic_failed(void *data) {
-    if ((uintptr_t)data!=mic.active_id || app.phase!=TALK) return;
+    if ((uintptr_t)data!=mic.active_id || view.phase!=TALK) return;
     complete(PROBLEM,"Kunde inte starta mikrofonen.");
 }
 
@@ -712,7 +599,7 @@ static void mic_set(MicMode mode) {
 }
 
 static void mic_warm(void) {
-    if (!app.active || !app.linked) return;
+    if (!app.active || !view.linked) return;
     ppm_check_result_e state;
     if (!ppm_check_permission(MIC,&state) && state==PRIVACY_PRIVILEGE_MANAGER_CHECK_RESULT_ALLOW)
         mic_set(MIC_WARM);
@@ -723,7 +610,7 @@ static void stop_mic(bool destroy) {
     app.recording=false;
     pthread_mutex_unlock(&audio_lock);
     ++mic.active_id;
-    mic_set(destroy ? MIC_DESTROY : (app.active && app.linked ? MIC_WARM : MIC_DESTROY));
+    mic_set(destroy ? MIC_DESTROY : (app.active && view.linked ? MIC_WARM : MIC_DESTROY));
 }
 
 static void mic_shutdown(void) {
@@ -742,162 +629,7 @@ static void mic_shutdown(void) {
     mic.quit=false;
 }
 
-static void stop_one_sensor(sensor_listener_h *slot) {
-    if (!*slot) return;
-    sensor_listener_stop(*slot);
-    sensor_destroy_listener(*slot);
-    *slot=NULL;
-}
-
-static void vitals_stop(void) {
-    stop_one_sensor(&app.hrm_sensor);
-    stop_one_sensor(&app.stress_sensor);
-    stop_one_sensor(&app.ppg_sensor);
-}
-
-static void emit_beat_pulse(double now, float amp) {
-    if (now-app.last_beat_pulse<0.35) return;
-    int slot=app.next_pulse & 1;
-    app.next_pulse++;
-    app.motion.pulse_age[slot]=0.f;
-    app.motion.pulse_amp[slot]=amp;
-    app.last_beat_pulse=now;
-}
-
-static void hrm_cb(sensor_h sensor, sensor_event_s *event, void *data) {
-    (void)sensor; (void)data;
-    if (app.phase!=MEASURING || !event || event->value_count<1) return;
-    vitals_push_hrm(&app.vitals,event->values[0]);
-    if (app.vitals.last_bpm>0 && app.vitals.last_bpm!=app.shown_bpm) {
-        app.shown_bpm=app.vitals.last_bpm;
-        captions();
-    }
-}
-
-static void stress_cb(sensor_h sensor, sensor_event_s *event, void *data) {
-    (void)sensor; (void)data;
-    if (app.phase!=MEASURING || !event || event->value_count<1) return;
-    vitals_push_stress(&app.vitals,event->values[0]);
-}
-
-static void ppg_cb(sensor_h sensor, sensor_event_s *event, void *data) {
-    (void)sensor; (void)data;
-    if (app.phase!=MEASURING || !event || event->value_count<1) return;
-    double now=ecore_time_get();
-    if (vitals_push_ppg(&app.vitals,event->values[0],now*1000.0))
-        emit_beat_pulse(now,.58f);
-}
-
-static bool start_one_sensor(sensor_type_e kind, unsigned interval_ms,
-                             sensor_event_cb cb, sensor_listener_h *slot) {
-    bool supported=false;
-    if (sensor_is_supported(kind,&supported) || !supported) return false;
-    sensor_h s=NULL;
-    if (sensor_get_default_sensor(kind,&s) || !s) return false;
-    sensor_listener_h l=NULL;
-    if (sensor_create_listener(s,&l) || !l) return false;
-    sensor_listener_set_option(l,SENSOR_OPTION_DEFAULT);
-    if (sensor_listener_set_event_cb(l,interval_ms,cb,NULL) ||
-        sensor_listener_start(l)) {
-        sensor_destroy_listener(l);
-        return false;
-    }
-    *slot=l;
-    return true;
-}
-
-static void send_vitals(VitalsStatus status, const VitalsResult *r) {
-    if (!app.linked) return;
-    uint8_t pkt[8];
-    size_t len=vitals_encode(status,r,pkt);
-    if (!link_send(pkt,len)) LOG("vitals send failed");
-}
-
-static void vitals_begin(VitalsMode mode) {
-    vitals_stop();
-    vitals_reset(&app.vitals,mode);
-    app.shown_bpm=0;
-    app.last_beat_pulse=0.0;
-    bool got_hrm=start_one_sensor(SENSOR_HRM,200,hrm_cb,&app.hrm_sensor);
-    bool got_stress=false, got_ppg=false;
-    if (mode!=VITALS_PULSE) {
-        got_stress=start_one_sensor(SENSOR_HUMAN_STRESS_MONITOR,1000,stress_cb,&app.stress_sensor);
-        got_ppg=start_one_sensor(SENSOR_HRM_LED_GREEN,20,ppg_cb,&app.ppg_sensor);
-    }
-    LOG("vitals start mode=%d hrm=%d stress=%d ppg=%d",(int)mode,got_hrm,got_stress,got_ppg);
-    if (!got_hrm && !got_stress && !got_ppg) {
-        send_vitals(VITALS_UNSUPPORTED,NULL);
-        app.deadline=ecore_time_get()+30;
-        show(THINK,NULL);
-        return;
-    }
-    app.start=ecore_time_get();
-    app.deadline=app.start+vitals_timeout(mode);
-    display_lock(true);
-    show(MEASURING,NULL);
-    tap_click();
-}
-
-static void finish_vitals(bool cancelled) {
-    vitals_stop();
-    if (cancelled) {
-        send_vitals(VITALS_CANCELLED,NULL);
-        display_lock(false);
-        show(app.linked ? IDLE : WAIT,NULL);
-        return;
-    }
-    VitalsResult r=vitals_finish(&app.vitals);
-    VitalsStatus st=(r.has_bpm || r.has_stress) ? VITALS_OK : VITALS_NO_CONTACT;
-    LOG("vitals done st=%d bpm=%d stress=%d hrv=%d rmssd=%d",
-        (int)st,r.has_bpm ? r.bpm : -1,r.has_stress ? r.stress : -1,r.stress_from_hrv,r.rmssd_ms);
-    send_vitals(st,&r);
-    buzz(1);
-    app.deadline=ecore_time_get()+45;
-    app.hint_at=ecore_time_get()+5;
-    show(THINK,NULL);
-}
-
-static void health_permitted(ppm_call_cause_e cause, ppm_request_result_e result,
-                             const char *priv, void *data) {
-    (void)cause; (void)priv; (void)data;
-    app.health_asked=false;
-    VitalsMode mode=app.pending_vitals;
-    app.pending_vitals=0;
-    if (result==PRIVACY_PRIVILEGE_MANAGER_REQUEST_RESULT_ALLOW_FOREVER && app.linked && mode) {
-        LOG("health permission granted");
-        vitals_begin(mode);
-    } else if (app.linked) {
-        send_vitals(VITALS_DENIED,NULL);
-        app.deadline=ecore_time_get()+30;
-        show(THINK,NULL);
-    }
-}
-
-static void request_vitals(const char *msg) {
-    if (!app.linked) return;
-    VitalsMode mode=vitals_mode_from_text(msg);
-    ppm_check_result_e state;
-    if (!ppm_check_permission(HEALTH,&state)) {
-        if (state==PRIVACY_PRIVILEGE_MANAGER_CHECK_RESULT_ALLOW) {
-            vitals_begin(mode);
-            return;
-        }
-        if (state==PRIVACY_PRIVILEGE_MANAGER_CHECK_RESULT_ASK && !app.health_asked) {
-            app.health_asked=true;
-            app.pending_vitals=mode;
-            app.deadline=ecore_time_get()+45;
-            if (!ppm_request_permission(HEALTH,health_permitted,NULL)) return;
-            app.health_asked=false;
-            app.pending_vitals=0;
-        }
-    }
-    send_vitals(VITALS_DENIED,NULL);
-    app.deadline=ecore_time_get()+30;
-    show(THINK,NULL);
-}
-
 static void complete(Phase phase, const char *msg) {
-    vitals_stop();
     stop_mic(false);
     app.outstanding=0;
     pthread_mutex_lock(&audio_lock);
@@ -912,8 +644,8 @@ static void permitted(ppm_call_cause_e cause, ppm_request_result_e result, const
     if (result==PRIVACY_PRIVILEGE_MANAGER_REQUEST_RESULT_ALLOW_FOREVER) {
         LOG("microphone permission granted");
         mic_warm();
-        show(app.linked ? IDLE : WAIT,NULL);
-    } else show(PROBLEM,"Ge Butlern tillgång till mikrofonen i klockans inställningar.");
+        show(view.linked ? IDLE : WAIT,NULL);
+    } else show(PROBLEM,"Ge Stämma tillgång till mikrofonen i klockans inställningar.");
 }
 
 static bool microphone_allowed(void) {
@@ -927,12 +659,12 @@ static bool microphone_allowed(void) {
             app.asked=false;
         }
     }
-    show(PROBLEM,"Tillåt mikrofonen för Butlern i klockans inställningar.");
+    show(PROBLEM,"Tillåt mikrofonen för Stämma i klockans inställningar.");
     return false;
 }
 
 static void record(void) {
-    if (!app.active || !app.linked || app.phase==TALK || !microphone_allowed()) return;
+    if (!app.active || !view.linked || view.phase==TALK || !microphone_allowed()) return;
     if (!mic_start()) {
         complete(PROBLEM,"Kunde inte starta mikrofonen.");
         return;
@@ -970,7 +702,7 @@ static void release(void) {
 }
 
 static void pump(void) {
-    if (app.outstanding || !app.linked || link_busy()) return;
+    if (app.outstanding || !view.linked || link_busy()) return;
     uint8_t packet[VOICE_PACKET];
     pthread_mutex_lock(&audio_lock);
     size_t n=app.voice.produced ? voice_packet(&app.voice,app.mtu,packet) : 0;
@@ -982,60 +714,72 @@ static void pump(void) {
 }
 
 static void action(uint8_t kind) {
-    if (!app.linked) return;
-    uint8_t bytes[17]={kind};
+    if (!view.linked) return;
     bool deciding=kind==0x11 || kind==0x12;
-    if (deciding) {
-        if (app.phase!=DECIDE || !app.tag[0] || ecore_time_get()>=app.card_until) {
-            show(INFO,"Öppna förslaget igen.");
-            return;
-        }
-        memcpy(bytes+1,app.tag,16);
+    if (deciding && (view.phase!=DECIDE || !app.tag[0] || awake_time()>=app.card_until)) {
+        display_lock(false);
+        show(INFO,"Öppna förslaget igen.");
+        return;
     }
     if (link_busy()) {
-        /* En väckning är på väg till mobilen. Försök igen strax. */
+        if (kind==0x1a) complete(IDLE,NULL);
         app.action_retry=kind;
-        app.action_at=ecore_time_get()+.3;
+        app.action_at=ecore_time_get()+.08;
         return;
     }
-    memset(app.tag,0,sizeof app.tag);
-    app.action=kind;
-    if (!link_send(bytes,deciding ? 17 : 1)) {
-        show(PROBLEM,"Kunde inte nå mobilen. Försök igen.");
+    uint8_t bytes[17];
+    size_t n=command_packet(bytes,kind,app.tag,view.thread[app.selected].id);
+    if (!n || !link_send(bytes,n)) {
+        complete(PROBLEM,"Kunde inte nå mobilen. Försök igen.");
         return;
     }
-    app.deadline=ecore_time_get()+15;
     tap_click();
+    if (kind==0x19 || kind==0x1a) {
+        if (kind==0x19) view.current=view.thread[app.selected];
+        complete(IDLE,NULL);
+        return;
+    }
+    view.action=kind;
+    app.deadline=ecore_time_get()+15;
     show(FETCH,NULL);
     display_lock(true);
 }
 
 static void from_phone(LinkEvent event, const char *msg) {
-    if (!app.linked || !msg || (app.phase!=FETCH && app.phase!=VERIFY)) return;
-    double now=ecore_time_get();
-    if (event==ACCESS_CODE && strlen(msg)==6 && strspn(msg,"0123456789")==6) {
-        snprintf(app.code,sizeof app.code,"%s",msg);
+    if (!view.linked || !msg || (view.phase!=FETCH && view.phase!=VERIFY)) return;
+    if (view.action==0x18 && event==THREAD_LIST) {
+        view.count=read_threads(view.thread,msg);
+        display_lock(false);
+        if (!view.count) show(INFO,"Inga trådar kunde visas.");
+        else show(LIST,NULL);
+    } else if (event==ACCESS_CODE && strlen(msg)==6 && strspn(msg,"0123456789")==6) {
+        memcpy(view.code,msg,7);
         show(VERIFY,NULL);
-        app.deadline=now+90;
+        app.deadline=ecore_time_get()+90;
         display_lock(true);
         buzz(3);
-    } else if (event==PROPOSAL && strlen(msg)>16 &&
-               strspn(msg,"0123456789abcdefABCDEF")>=16) {
+    } else if (event==PROPOSAL && view.action!=0x18 && proposal_valid(msg)) {
         memcpy(app.tag,msg,16);
         app.tag[16]=0;
-        app.card_until=now+115;
+        /* Marginal för överföringen inom mobilens två minuter, även efter sömn. */
+        app.card_until=awake_time()+115;
         show(CARD,msg+16);
         display_lock(true);
         buzz(3);
-    } else {
+    } else if (event!=THREAD_LIST) {
         display_lock(false);
         show(event==PHONE_ONLY ? MORE : INFO,event==PROPOSAL ? "Läs förslaget i mobilen." : msg);
         buzz(2);
     }
 }
 
+static bool answering(void) {
+    return view.phase==FLUSH || view.phase==THINK || view.phase==STREAM;
+}
+
 static void network(LinkEvent event, const char *msg) {
     switch (event) {
+    case THREAD_LIST:
     case ACCESS_CODE:
     case NOTICE:
     case PROPOSAL:
@@ -1043,32 +787,33 @@ static void network(LinkEvent event, const char *msg) {
         from_phone(event,msg);
         break;
     case SCANNING_PHONE:
-        app.linked=false;
+        view.linked=false;
         display_lock(true);
         show(SCAN,NULL);
         break;
     case COMPARE_CODE:
     case TAP_CODE:
         display_lock(true);
-        snprintf(app.code,sizeof app.code,"%s",msg);
+        snprintf(view.code,sizeof view.code,"%s",msg);
         show(event==COMPARE_CODE ? CODE : CONFIRM,NULL);
         break;
     case REVERSE_ERROR:
-        app.linked=false;
+        view.linked=false;
         complete(PROBLEM,msg);
         break;
     case SEARCHING:
     case PAIR_PHONE:
     case LINK_FAILED:
-        app.linked=false;
+        if (event==SEARCHING && !view.linked && (view.phase==WAIT || view.phase==INFO)) break;
+        view.linked=false;
         if (event==PAIR_PHONE) complete(PROBLEM,"Parkoppla klockan med din iPhone via Bluetooth.");
         else if (event==LINK_FAILED) complete(PROBLEM,"Kontrollera Bluetooth på klockan och telefonen.");
-        else if (app.phase!=RESULT) complete(WAIT,NULL);
-        else captions();
+        else if (view.phase!=RESULT && view.phase!=INFO) complete(WAIT,NULL);
+        else captions(0,false);
         break;
     case READY:
         display_lock(false);
-        app.linked=true;
+        view.linked=true;
         mic_warm();
         /* Mobilen hämtar notiser själv när klockan ansluter. Nästa väckning kommer om fem minuter. */
         app.pinged=awake_time();
@@ -1076,8 +821,8 @@ static void network(LinkEvent event, const char *msg) {
         if (*app.open_notice) {
             open_on_phone();
             show(INFO,"Öppnas i mobilen.");
-        } else if (app.phase!=RESULT && app.phase!=INFO) show(IDLE,NULL);
-        else captions();
+        } else if (view.phase!=RESULT && view.phase!=INFO) show(IDLE,NULL);
+        else captions(0,false);
         break;
     case SENT:
         if (!app.outstanding) break;
@@ -1090,36 +835,44 @@ static void network(LinkEvent event, const char *msg) {
             LOG("audio sent");
             voice_reset(&app.voice);
             app.deadline=ecore_time_get()+17;
-            app.hint_at=ecore_time_get()+5;
+            app.working=false;
             show(THINK,NULL);
         } else pump();
         break;
     case HEARD:
-        if (app.phase==THINK || app.phase==FLUSH) {
+    case WORKING:
+    case PARTIAL:
+        if (!answering() || !msg) break;
+        if (view.phase==FLUSH) {
             app.outstanding=0;
             voice_reset(&app.voice);
-            app.deadline=ecore_time_get()+60;
-            show(THINK,msg);
+            app.working=false;
         }
-        break;
-    case MEASURE:
-        if (app.phase==THINK || app.phase==FLUSH || app.phase==IDLE || app.phase==RESULT) {
-            app.outstanding=0;
-            voice_reset(&app.voice);
-            request_vitals(msg);
+        app.deadline=ecore_time_get()+60;
+        if (event==PARTIAL && *msg) {
+            show(STREAM,msg);
+        } else if (view.phase!=STREAM && (event==WORKING || !app.working)) {
+            app.working=event==WORKING;
+            show(THINK,msg);
         }
         break;
     case PHONE_NOTICE:
         post_notice(msg);
         break;
     case ANSWER:
-    case PHONE_ERROR:
-        if (app.phase==THINK || app.phase==FLUSH || app.phase==MEASURING ||
-            (event==PHONE_ERROR && app.phase==TALK)) {
-            complete(event==ANSWER && *msg ? RESULT : PROBLEM,*msg ? msg : "Telefonen skickade ett tomt svar.");
-            buzz(event==ANSWER ? 2 : 3);
+        if (answering()) {
+            if (*msg || view.phase==STREAM) complete(RESULT,*msg ? msg : NULL);
+            else complete(PROBLEM,"Telefonen skickade ett tomt svar.");
+            buzz(2);
         }
         break;
+    case PHONE_ERROR:
+        if (answering() || view.phase==TALK || view.phase==FETCH || view.phase==VERIFY) {
+            complete(PROBLEM,*msg ? msg : "Ett fel uppstod i mobilen.");
+            buzz(3);
+        }
+        break;
+    default: break;
     }
 }
 
@@ -1136,7 +889,6 @@ static void open_link(void) {
 static Eina_Bool tick(void *data) {
     double now=ecore_time_get();
     if (app.active && !app.opened && now>=app.retry) open_link();
-    /* Bluetooth sköts även när appen ligger i bakgrunden, så att telefonen kan hålla kopplingen. */
     if (app.opened) link_tick(now);
     ping_phone();
     if (*app.open_notice) open_on_phone();
@@ -1148,152 +900,156 @@ static Eina_Bool tick(void *data) {
     double hold=app.button==BACK ? HOLD_BACK : HOLD_TOUCH;
     if (app.active && app.button!=FREE && !app.pressed && !app.moved && now-app.down>=hold) {
         app.pressed=true;
-        if (app.allow_hold && (app.phase==IDLE || app.phase==RESULT || app.phase==PROBLEM)) record();
+        if (app.allow_hold && view.phase==app.pressed_phase) {
+            if (view.phase==STREAM) action(0x1a);
+            if (!app.action_retry && (view.phase==IDLE || view.phase==RESULT || view.phase==PROBLEM)) record();
+        }
     }
-    if ((app.phase==FETCH || app.phase==VERIFY) && now>=app.deadline) {
-        display_lock(false);
-        show(INFO,"Öppna Charm i mobilen och försök igen.");
+    if (view.phase==IDLE && view.hint && now>=app.hint_at) {
+        view.hint=false;
+        captions(0,true);
     }
-    if ((app.phase==CARD || app.phase==DECIDE) && now>=app.card_until) {
+    if ((view.phase==FETCH || view.phase==VERIFY) && now>=app.deadline) {
         display_lock(false);
-        memset(app.tag,0,sizeof app.tag);
+        show(INFO,"Öppna Stämma i mobilen och försök igen.");
+    }
+    if ((view.phase==CARD || view.phase==DECIDE) && awake_time()>=app.card_until) {
+        display_lock(false);
         show(INFO,"Tiden gick ut. Hämta förslaget igen.");
     }
-    if (app.phase==TALK && now>=app.deadline) release();
-    if (app.phase==MEASURING && (vitals_ready(&app.vitals,now-app.start) || now>=app.deadline))
-        finish_vitals(false);
-    if (app.phase==THINK && !app.lines && app.hint_at && now>app.hint_at) {
-        app.hint_at=0;
-        captions();
-    }
-    if ((app.phase==FLUSH || app.phase==THINK) && now>=app.deadline)
+    if (view.phase==TALK && now>=app.deadline) release();
+    if (answering() && now>=app.deadline)
         complete(PROBLEM,"Inget svar från telefonen. Försök igen.");
-    if (app.phase==TALK || app.phase==FLUSH) pump();
+    if (view.phase==TALK || view.phase==FLUSH) pump();
     if (app.report_count) send_reports();
-    if (!app.animator && app.active && now>=app.next_frame) frame(now);
-    bool bg_busy=app.phase==FLUSH || app.phase==THINK || app.phase==MEASURING || reverse_busy() ||
-                 (app.report_count>0 && app.linked);
-    double delay=(app.phase==TALK || app.phase==FLUSH || app.button!=FREE) ? .012 :
-                 !app.active ? (bg_busy ? 1.0 : 5.0) : app.phase==THINK ? .025 : .05;
+    bool bg_busy=answering() || reverse_busy() || (app.report_count>0 && view.linked);
+    double delay=(view.phase==TALK || view.phase==FLUSH || app.button!=FREE) ? .012 :
+                 !app.active ? (bg_busy ? 1.0 : 5.0) :
+                 app.action_retry || !view.linked ? .05 : .25;
     ecore_timer_interval_set(app.timer,delay);
     return ECORE_CALLBACK_RENEW;
 }
 
 static void down(Button button, int x, int y) {
-    if (!app.active || app.button!=FREE || app.asked || app.health_asked) return;
-    app.allow_hold=app.linked && (app.phase==IDLE || app.phase==RESULT || app.phase==PROBLEM);
+    if (!app.active || app.button!=FREE || app.asked || app.action_retry) return;
+    app.allow_hold=view.linked && (view.phase==IDLE || view.phase==RESULT ||
+                                   view.phase==STREAM || view.phase==PROBLEM);
     app.button=button;
-    app.pressed_phase=app.phase;
+    app.pressed_phase=view.phase;
     app.down=ecore_time_get();
-    app.lively_until=app.down+15;
-    if (app.phase==DECIDE && button==TOUCH) {
-        app.choice=choose(x,y);
-        if (app.choice) tap_click();
-        captions();
+    if (view.phase==DECIDE && button==TOUCH && !app.transition) {
+        view.choice=choice_at(x,y);
+        if (view.choice) tap_click();
+        redraw();
     }
     app.x=x; app.y=y;
-    app.steering=false;
-    if (button==TOUCH && (app.phase==WAIT || app.phase==IDLE)) {
-        app.finger_x=x; app.finger_y=y;
-        app.motion.x=x; app.motion.y=y;
-        app.motion.vx=0; app.motion.vy=0;
-        if (y<224) ripple(x,y);
-    }
     app.moved=app.pressed=false;
-    if (app.allow_hold && app.timer) ecore_timer_interval_set(app.timer,.012);
+    if (app.allow_hold && app.timer) {
+        ecore_timer_interval_set(app.timer,.012);
+        ecore_timer_reset(app.timer);
+    }
+}
+
+static void leave_choice(void) {
+    app.action_retry=0;
+    view.choice=0;
+    view.phase=CARD;
+    app.redraw=true;
+    captions(0,true);
+}
+
+static void home(void) {
+    display_lock(false);
+    show(view.linked ? IDLE : WAIT,NULL);
 }
 
 static void up(Button button, int x, int y) {
     if (app.button!=button) return;
     app.button=FREE;
-    if (app.phase==TALK) { release(); return; }
-    if (app.pressed_phase!=app.phase) return;
-    if (app.phase==MEASURING) {
-        if (button==BACK || !app.moved) { tap_click(); finish_vitals(true); }
+    if (view.phase==TALK) { release(); return; }
+    if (app.pressed_phase!=view.phase) return;
+    int dx=x-app.x,dy=y-app.y;
+    bool vertical=abs(dy)>abs(dx), back=button==BACK;
+    bool tap=!back && !app.moved && abs(dx)<=18 && abs(dy)<=18;
+    bool last=view.page+1>=view_pages(&view);
+    if (view.phase==THINK || view.phase==FLUSH || (view.phase==STREAM && back)) {
+        if (back || (tap && view.phase==THINK)) action(0x1a);
         return;
     }
-    if (button==TOUCH && app.steering) return;
-    if (button==TOUCH && app.phase==WAIT && (app.moved || app.y<224 || y<224)) return;
-    if (viewing()) {
-        int dx=x-app.x,dy=y-app.y;
-        if (button==BACK || (dy>55 && abs(dy)>abs(dx))) {
-            if (app.phase==DECIDE) { app.phase=CARD; captions(); }
-            else {
-                memset(app.tag,0,sizeof app.tag);
-                display_lock(false);
-                show(app.linked ? IDLE : WAIT,NULL);
+    if (view.phase==LIST) {
+        if (back || (vertical && dy>55)) home();
+        else if (tap) {
+            int i=thread_at(&view,x,y);
+            if (i>=0 && thread_at(&view,app.x,app.y)==i) {
+                app.selected=i;
+                action(0x19);
             }
+        }
+        return;
+    }
+    if (viewing()) {
+        if (back || (vertical && dy>55)) {
+            if (view.phase==DECIDE) leave_choice();
+            else home();
             return;
         }
-        if (app.phase==DECIDE) {
-            int pick=app.choice;
-            app.choice=0;
-            if (pick && choose(x,y)==pick && !app.moved && ecore_time_get()-app.down>=.85)
+        if (view.phase==DECIDE) {
+            int pick=view.choice;
+            view.choice=0;
+            app.redraw=true;
+            redraw();
+            if (choice_ready(pick,x,y,!tap,ecore_time_get()-app.down,awake_time(),app.card_until))
                 action((uint8_t)pick);
-            else if (!app.moved && y>258) { app.phase=CARD; captions(); }
-            else captions();
+            else if (tap && y>265) leave_choice();
             return;
         }
-        if (app.phase==FETCH || app.phase==VERIFY) return;
-        if (app.phase==INFO && app.lines<=ROWS) { show(IDLE,NULL); return; }
-        if (dx<-48 && abs(dx)>abs(dy) && (app.phase==CARD || app.phase==MORE)) {
+        if (view.phase==FETCH || view.phase==VERIFY || (view.phase==CARD && app.transition)) return;
+        if (dx<-48 && !vertical && (view.phase==CARD || view.phase==MORE)) {
             action(0x14);
             return;
         }
-        bool last=(app.page+1)*ROWS>=app.lines;
-        if (app.phase==CARD && last && !app.moved && y>=261) {
-            app.phase=DECIDE;
-            app.choice=0;
+        if (view.phase==CARD && last && tap && y>=280) {
+            view.phase=DECIDE;
+            app.redraw=true;
             tap_click();
-            captions();
+            captions(0,true);
             return;
         }
-        if (app.phase==MORE && !app.moved) { action(0x14); return; }
-        int old_page=app.page;
-        if (dx>45 || (!app.moved && x<120)) {
-            if (app.page>0) --app.page;
-        } else if (!last) ++app.page;
-        else if (app.phase==INFO) show(IDLE,NULL);
-        if (app.page!=old_page) tap_click();
-        captions();
-        return;
-    }
-    if (button==TOUCH && app.linked && (app.phase==IDLE || app.phase==RESULT || app.phase==PROBLEM)) {
-        int dy=y-app.y;
-        if (abs(dy)>60 && abs(dy)>abs(x-app.x)) {
-            action(dy<0 ? 0x10 : 0x13);
+        if (view.phase==MORE && last && tap && y>=270) { action(0x14); return; }
+    } else {
+        if (back) {
+            if (view.phase==RESULT || view.phase==PROBLEM) home();
+            else elm_win_lower(app.win);
             return;
         }
-        if (app.phase==IDLE && !app.moved && y>=269) { action(0x10); return; }
+        if (view.phase==CONFIRM && tap) { tap_click(); reverse_accept(); return; }
+        if ((view.phase==WAIT && tap && y>=224) || (view.phase==PROBLEM && tap && !view.linked)) {
+            if (app.opened) link_find_phone();
+            else open_link();
+            return;
+        }
+        if (view.linked && (view.phase==IDLE || view.phase==RESULT || view.phase==PROBLEM)) {
+            if (vertical && dy>60) { action(0x13); return; }
+            if (vertical && dy<-60) { action(0x18); return; }
+            if (view.phase==IDLE && !vertical && dx<-48) { action(0x10); return; }
+        }
+        if (view.phase!=RESULT && view.phase!=STREAM && view.phase!=PROBLEM) return;
     }
-    if (app.pressed) return;
-    if (button==BACK) {
-        if (app.phase==RESULT && app.linked) show(IDLE,NULL);
-        /* Lägg appen i bakgrunden i stället för att stänga den: då håller kopplingen till telefonen. */
-        else elm_win_lower(app.win);
+    int direction=vertical ? dy : dx;
+    if (!tap && abs(direction)<25) return;
+    int old=view.page;
+    if ((tap && x<120 && view_pages(&view)>1) || direction>24) {
+        if (view.page>0) --view.page;
+    } else if (!last) ++view.page;
+    else if (tap && (view.phase==INFO || view.phase==PROBLEM || view.phase==RESULT)) {
+        home();
         return;
     }
-    if (app.phase==THINK && !app.moved && (!app.lines || y>268)) {
+    if (old!=view.page) {
         tap_click();
-        complete(app.linked ? IDLE : WAIT,NULL);
-        return;
+        app.shift=0;
+        captions(view.page-old,true);
     }
-    if (app.phase==CONFIRM) { tap_click(); reverse_accept(); return; }
-    if (app.phase==WAIT || (app.phase==PROBLEM && !app.linked && app.opened)) {
-        link_find_phone();
-        return;
-    }
-    if (app.lines>ROWS) {
-        int dx=x-app.x,dy=y-app.y;
-        int direction=abs(dx)>abs(dy) ? dx : dy;
-        int old_page=app.page;
-        if (direction>22 || (!app.moved && x<130)) {
-            if (app.page>0) --app.page;
-        } else app.page=(app.page+1)%((app.lines+ROWS-1)/ROWS);
-        if (app.page!=old_page) tap_click();
-        captions();
-    } else if (app.phase==PROBLEM && !app.linked) open_link();
-    else if (app.phase==RESULT || app.phase==PROBLEM) show(IDLE,NULL);
 }
 
 static void touch_down(void *data, Evas *e, Evas_Object *o, void *event) {
@@ -1303,15 +1059,15 @@ static void touch_down(void *data, Evas *e, Evas_Object *o, void *event) {
 static void touch_move(void *data, Evas *e, Evas_Object *o, void *event) {
     Evas_Event_Mouse_Move *ev=event;
     if (app.button!=TOUCH) return;
-    app.finger_x=ev->cur.canvas.x;
-    app.finger_y=ev->cur.canvas.y;
-    int dx=abs(app.finger_x-app.x),dy=abs(app.finger_y-app.y);
-    if (!app.moved && (dx>18 || dy>18)) {
+    int x=ev->cur.canvas.x,y=ev->cur.canvas.y;
+    if (!app.moved && (abs(x-app.x)>18 || abs(y-app.y)>18 ||
+                       (view.choice && choice_at(x,y)!=view.choice))) {
         app.moved=true;
-        /* Lås rörelsens riktning innan den kan starta en inspelning.
-           Lodräta svep i startvyn är fortfarande förslag och nytt samtal. */
-        if (app.phase==TALK || app.phase==WAIT || (app.phase==IDLE && dx>=dy))
-            app.steering=true;
+        if (view.choice) {
+            view.choice=0;
+            app.redraw=true;
+            redraw();
+        }
     }
 }
 static void touch_up(void *data, Evas *e, Evas_Object *o, void *event) {
@@ -1338,7 +1094,7 @@ static Eina_Bool hardware(void *data, int type, void *event) {
 }
 
 static bool create(void *data) {
-    app.win=elm_win_util_standard_add("butlercharm","Butlern");
+    app.win=elm_win_util_standard_add("stammaklocka","Stämma");
     if (!app.win) return false;
     elm_win_autodel_set(app.win,EINA_TRUE);
     elm_win_indicator_mode_set(app.win,ELM_WIN_INDICATOR_HIDE);
@@ -1354,9 +1110,10 @@ static bool create(void *data) {
     app.press=ecore_event_handler_add(ECORE_EVENT_KEY_DOWN,hardware,NULL);
     app.release=ecore_event_handler_add(ECORE_EVENT_KEY_UP,hardware,NULL);
     evas_object_show(app.canvas);
-    for (int i=0;i<=LAST;++i) {
-        app.label[i]=evas_object_text_add(screen);
-        evas_object_pass_events_set(app.label[i],EINA_TRUE);
+    app.measure=evas_object_text_add(screen);
+    for (int j=0;j<2;j++) for (int i=0;i<LABELS;i++) {
+        app.label[j][i]=evas_object_text_add(screen);
+        evas_object_pass_events_set(app.label[j][i],EINA_TRUE);
     }
     evas_object_resize(app.win,SIDE,SIDE);
     evas_object_show(app.win);
@@ -1365,8 +1122,11 @@ static bool create(void *data) {
     int derr=device_add_callback(DEVICE_CALLBACK_DISPLAY_STATE,display_state_cb,NULL);
     app.wake_watch=(derr==0);
     LOG("wake guard %d",derr);
-    daytime();
-    ecore_animator_frametime_set(1.0/60.0);
+    preference_get_int("samtal",&app.recordings);
+    view.current=(Thread){'0','.',"Allt"};
+    app.motion.pose=view_figure(&view);
+    app.redraw=true;
+    ecore_animator_frametime_set(1.0/30.0);
     show(WAIT,NULL);
     frame(ecore_time_get());
     app.timer=ecore_timer_add(.05,tick,NULL);
@@ -1382,19 +1142,14 @@ static void pause_app(void *data) {
     bool off=(device_display_get_state(&st)==0 && st==DISPLAY_STATE_SCREEN_OFF) ||
              (app.screen_off_at>0 && now-app.screen_off_at<1.2);
     app.reopen_on_wake=off;
-    app.steering=false;
-    app.motion.pull=0;
-    app.motion.vx=app.motion.vy=app.motion.listen=app.motion.bloom=0;
-    app.motion.pulse_amp[0]=app.motion.pulse_amp[1]=0;
+    if (app.opened) link_foreground(off);
     buzz(0);
     if (app.animator) { ecore_animator_del(app.animator); app.animator=NULL; }
-    if (app.phase==DECIDE) { app.phase=CARD; app.choice=0; captions(); }
+    if (view.phase==DECIDE) leave_choice();
     if (app.back_grabbed) eext_win_keygrab_unset(app.win,"XF86Back");
     app.back_grabbed=false;
     app.button=FREE;
-    if (app.phase==TALK) release();
-    if (app.phase==MEASURING) finish_vitals(true);
-    vitals_stop();
+    if (view.phase==TALK) release();
     stop_mic(true);
     display_lock(false);
 }
@@ -1403,10 +1158,9 @@ static void resume_app(void *data) {
     app.active=true;
     app.reopen_on_wake=false;
     if (app.wake_timer) { ecore_timer_del(app.wake_timer); app.wake_timer=NULL; }
-    if (app.phase==IDLE || app.phase==WAIT) ripple(180,146);
-    daytime();
-    app.lively_until=ecore_time_get()+15;
-    if (!app.animator) app.animator=ecore_animator_add(animate,NULL);
+    if (app.opened) link_foreground(true);
+    app.redraw=true;
+    redraw();
     if (!app.back_grabbed) app.back_grabbed=eext_win_keygrab_set(app.win,"XF86Back");
     LOG("back enabled %d",app.back_grabbed);
     evas_object_focus_set(app.canvas,EINA_TRUE);
@@ -1423,7 +1177,6 @@ static void terminate(void *data) {
     if (app.press) ecore_event_handler_del(app.press);
     if (app.release) ecore_event_handler_del(app.release);
     if (app.timer) ecore_timer_del(app.timer);
-    vitals_stop();
     mic_shutdown();
     display_lock(false);
     if (app.opened) link_close();
