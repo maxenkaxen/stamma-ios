@@ -66,17 +66,23 @@ import XCTest
     }
 
     /// Svaret ska komma som en vanlig notis även när ön redan visar tråden.
-    func testZYAnswerIsNotice() {
+    func testYAnswerIsNotice() {
         app.launchArguments = ["-demo", "-vy", "svar"]
         app.launch()
         let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let allow = home.buttons["Allow"].firstMatch
-        if allow.waitForExistence(timeout: 20) { allow.tap() }
+        // Bara frågan om notiser, inte låsskärmens fråga om aktiviteter.
+        let allow = home.alerts.buttons["Allow"].firstMatch
+        let asked = allow.waitForExistence(timeout: 20)
+        shot("36-fraga")
+        if asked { allow.tap() }
+        print("FELSÖK frågan om notiser kom:", asked)
         sleep(1)
         XCUIDevice.shared.press(.home)
         let notice = home.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Bordet är bokat")).firstMatch
         let came = notice.waitForExistence(timeout: 25)
         shot("35-notis")
+        // Rutan i ön ska vara borta när notisen har tagit över.
+        if !came { print("FELSÖK hemskärmen", home.debugDescription.prefix(6000)) }
         XCTAssert(came)
     }
 
