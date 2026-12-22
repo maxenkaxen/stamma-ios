@@ -365,3 +365,62 @@ final class MorningTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(times.first).timeIntervalSince(noon), 19 * 3600 + 40 * 60, accuracy: 1)
     }
 }
+
+final class MorningPageTests: XCTestCase {
+    private let zone = TimeZone(identifier: "Europe/Stockholm")!
+
+    private func day(_ text: String, _ place: Place = .stockholm) -> Sun.Day {
+        let form = DateFormatter()
+        form.locale = Locale(identifier: "en_US_POSIX")
+        form.timeZone = zone
+        form.dateFormat = "yyyy-MM-dd HH:mm"
+        return Sun.day(form.date(from: text)!, lat: place.lat, lon: place.lon, zone: zone)
+    }
+
+    /// Jämfört med almanackan för Stockholm.
+    func testSun() {
+        for (date, up, down) in [("2026-12-22 08:00", 8.73, 14.80), ("2026-06-21 20:00", 3.52, 22.13), ("2026-03-29 12:00", 6.45, 19.40)] {
+            guard case .normal(let rise, let set) = day(date) else { return XCTFail(date) }
+            XCTAssertEqual(rise, up, accuracy: 0.12, date)
+            XCTAssertEqual(set, down, accuracy: 0.12, date)
+        }
+        let north = Place(name: "Kiruna", lat: 67.86, lon: 20.23)
+        XCTAssertEqual(day("2026-12-22 12:00", north), .dark)
+        XCTAssertEqual(day("2026-06-21 12:00", north), .light)
+        // Långt österut hör solen ändå till samma dygn som klockan.
+        guard case .normal(let rise, let set) = Sun.day(Date(timeIntervalSince1970: 1_767_400_000), lat: -36.85, lon: 174.76,
+                                                        zone: TimeZone(identifier: "Pacific/Auckland")!) else { return XCTFail() }
+        XCTAssertEqual(rise, 6.1, accuracy: 0.2)
+        XCTAssertEqual(set, 20.7, accuracy: 0.2)
+        XCTAssertEqual(Sun.clock(8.999), "09:00")
+        XCTAssertEqual(Sun.clock(24.5), "00:30")
+        XCTAssertEqual(Sun.change(.normal(up: 8, down: 15), .normal(up: 7.95, down: 15.05)), "6 min längre om en vecka")
+    }
+
+    func testPlace() {
+        XCTAssertEqual(Place(Place.stockholm.raw), .stockholm)
+        XCTAssertNil(Place(""))
+        XCTAssertNil(Place("59|Stockholm"))
+        XCTAssertNil(Place("nan|18|Stockholm"))
+        XCTAssertNil(Place("59|181|Stockholm"))
+    }
+
+    func testBriefFromServer() throws {
+        let json = #"{"id":"a","threadId":"allt","role":"ai","kind":"brief","at":1,"text":"God morgon, Kim.","data":{"hello":"God morgon, Kim","points":[{"title":"Fredag","text":"Bordet väntar.","threadId":"b"},{"title":"Lunch","text":"Klockan 12."}],"night":"Talet är klart."},"state":null,"reaction":null,"streaming":false}"#
+        let message = try JSONDecoder().decode(Message.self, from: Data(json.utf8))
+        XCTAssertEqual(message.sort, .brief)
+        XCTAssertEqual(message.data.points?.map(\.threadId), ["b", nil])
+    }
+
+    func testAskFallsBack() {
+        var thread = ChatThread(id: "a", title: "A", main: false, busy: false, status: nil, unread: 0, needs: true, updatedAt: 1, last: "")
+        XCTAssertEqual(thread.ask, "Behöver dig")
+        thread.wants = "Godkänn bokningen"
+        XCTAssertEqual(thread.ask, "Godkänn bokningen")
+    }
+
+    func testNumbersStayTogether() {
+        XCTAssertEqual(DocText.tight("1 200 kr och 12 minuter, 3 st"), "1\u{A0}200\u{A0}kr och 12 minuter, 3\u{A0}st")
+        XCTAssertEqual(String(DocText.inline("`5 % 2`").characters), "5 % 2")
+    }
+}

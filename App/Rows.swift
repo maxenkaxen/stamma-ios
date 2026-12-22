@@ -27,7 +27,7 @@ struct MessageRow: View {
                 .accessibilityLabel("Rutinen " + routine)
         } else if !hidden {
             VStack(alignment: message.mine ? .trailing : .leading, spacing: 0) {
-                if gap { stamp }
+                if gap, message.sort != .brief { stamp }
                 quote
                 content
                 reaction
@@ -38,12 +38,12 @@ struct MessageRow: View {
                 RoundedRectangle(cornerRadius: 28).fill(Look.accent.opacity(store.spot == message.row ? 0.16 : 0)).padding(-6)
             }
             .animation(.easeInOut(duration: 0.4), value: store.spot)
-            .modifier(Entrance(fresh: store.fresh.contains(message.row), mine: message.mine))
+            .modifier(Entrance(fresh: store.fresh.contains(message.row), mine: message.mine) { store.landed(message.row) })
         }
     }
 
     private var top: CGFloat {
-        if gap { return 0 }
+        if gap { return message.sort == .brief ? 16 : 0 }
         return before?.role == message.role ? 8 : 18
     }
 
@@ -96,6 +96,7 @@ struct MessageRow: View {
         case .approve: ApproveCard(store: store, message: message)
         case .rutin: RoutineCard(store: store, message: message)
         case .kalender: CalendarCard(store: store, message: message)
+        case .brief: MorningPage(store: store, message: message)
         }
     }
 }
@@ -104,6 +105,7 @@ struct MessageRow: View {
 private struct Entrance: ViewModifier {
     let fresh: Bool
     let mine: Bool
+    let done: () -> Void
     @State private var landed = false
     @Environment(\.accessibilityReduceMotion) private var calm
 
@@ -116,6 +118,7 @@ private struct Entrance: ViewModifier {
             .onAppear {
                 guard fresh else { return }
                 withAnimation(Look.spring) { landed = true }
+                done()
             }
     }
 }
@@ -306,15 +309,23 @@ struct CardHead: View {
     let symbol: String
     let title: String
     let why: String?
+    /// Symbolen byts mot en bock när man har sagt ja.
+    var agreed = false
+    /// Ja kom nyss, så bocken trycks dit.
+    var live = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol)
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(Look.accentText)
-                .frame(width: 38, height: 38)
-                .background(Look.tint, in: .rect(cornerRadius: 11))
-                .accessibilityHidden(true)
+            if agreed {
+                Stamp(live: live)
+            } else {
+                Image(systemName: symbol)
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Look.accentText)
+                    .frame(width: 38, height: 38)
+                    .background(Look.tint, in: .rect(cornerRadius: 11))
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(Look.sans(17, .semibold, relativeTo: .headline))
@@ -348,21 +359,25 @@ struct DoneLine: View {
 private struct SuggestCard: View {
     let store: Store
     let message: Message
+    @State private var live = false
 
     var body: some View {
+        let started = message.state == "started"
         VStack(alignment: .leading, spacing: 14) {
-            CardHead(symbol: "lightbulb", title: message.text, why: message.data.why)
-            if message.state == "started" {
-                DoneLine(text: "Igång")
-            } else {
+            CardHead(symbol: "lightbulb", title: message.text, why: started ? "Igång" : message.data.why, agreed: started, live: live)
+            if !started {
                 HStack(spacing: 8) {
                     Pill(title: "Dölj") { store.act(message, state: "hidden") }
-                    Pill(title: "Starta", kind: .go) { store.act(message, state: "started") }
+                    Pill(title: "Starta", kind: .go, yes: true) {
+                        live = true
+                        store.act(message, state: "started")
+                    }
                 }
             }
         }
         .padding(16)
         .cardSurface()
+        .animation(Look.spring, value: message.state)
     }
 }
 
@@ -370,30 +385,34 @@ private struct CalendarCard: View {
     let store: Store
     let message: Message
     @State private var adding = false
+    @State private var live = false
 
     var body: some View {
+        let added = message.state == "added"
+        let why = [added ? "Inlagt" : nil, CalendarLink.when(message.data), message.data.plats].compactMap { $0 }.joined(separator: "\n")
         VStack(alignment: .leading, spacing: 14) {
-            CardHead(symbol: "calendar", title: message.text, why: [CalendarLink.when(message.data), message.data.plats].compactMap { $0 }.joined(separator: "\n"))
-            if message.state == "added" {
-                DoneLine(text: "Inlagt", good: true)
-            } else if message.state == nil {
+            CardHead(symbol: "calendar", title: message.text, why: why, agreed: added, live: live)
+            if message.state == nil {
                 HStack(spacing: 8) {
                     Pill(title: "Nej tack") { store.act(message, state: "hidden") }
-                    Pill(title: "Lägg in", kind: .go) {
+                    Pill(title: "Lägg in", kind: .go, yes: true) {
                         guard !adding else { return }
                         adding = true
+                        live = true
                         Task {
                             await store.addToCalendar(message)
                             adding = false
                         }
                     }
                 }
-            } else {
+                .disabled(adding)
+            } else if !added {
                 DoneLine(text: "Inte inlagt", good: false)
             }
         }
         .padding(16)
         .cardSurface()
+        .animation(Look.spring, value: message.state)
     }
 }
 
@@ -434,7 +453,7 @@ private struct ThreadCard: View {
                 CardHead(symbol: "bubble.left", title: message.text, why: "Jag tar det i en egen tråd, så blir det lugnt här.")
                 HStack(spacing: 8) {
                     Pill(title: "Dölj") { store.act(message, state: "hidden") }
-                    Pill(title: "Starta", kind: .go) { store.act(message, state: "started") }
+                    Pill(title: "Starta", kind: .go, yes: true) { store.act(message, state: "started") }
                 }
             }
             .padding(16)
@@ -450,7 +469,7 @@ private struct ThreadCard: View {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.turn.down.right").foregroundStyle(Look.faint)
                 Text(message.text).foregroundStyle(Look.ink).lineLimit(1)
-                if let note = note(thread) { Text(note.text).foregroundStyle(note.color) }
+                if let note = note(thread) { Text(note.text).foregroundStyle(note.color).lineLimit(1) }
             }
             .font(Look.sans(16, relativeTo: .callout))
             .frame(minHeight: 44)
@@ -462,7 +481,7 @@ private struct ThreadCard: View {
 
     private func note(_ thread: ChatThread?) -> (text: String, color: Color)? {
         guard let thread else { return nil }
-        if thread.needs { return ("behöver dig", Look.amber) }
+        if thread.needs { return (thread.ask, Look.amber) }
         if thread.busy { return ("jobbar", Look.blue) }
         return thread.unread > 0 ? ("nya svar", Look.blue) : nil
     }
@@ -718,8 +737,7 @@ private struct DocCard: View {
                 .allowsHitTesting(false)
         } else {
             DocPreview(text: doc.text)
-                .padding(.horizontal, 14)
-                .padding(.top, 14)
+                .padding(14)
                 .allowsHitTesting(false)
         }
     }

@@ -8,12 +8,18 @@ struct Figure: View {
     let size: CGFloat
     /// Ljudstyrkan 0–1 när den pratar eller lyssnar.
     var level: () -> Double = { 0.2 }
+    /// Två figurer med samma rörelse kan byta plats utan att det syns.
+    var shared: FigureMotion?
+    /// Full bildtakt även i vila.
+    var smooth = false
 
-    @State private var motion = FigureMotion()
+    @State private var own = FigureMotion()
     @Environment(\.accessibilityReduceMotion) private var calm
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: mode == .idle || mode == .sleep ? 1.0 / 30.0 : nil, paused: calm)) { time in
+        let motion = shared ?? own
+        let slow = !smooth && (mode == .idle || mode == .sleep)
+        TimelineView(.animation(minimumInterval: slow ? 1.0 / 30.0 : nil, paused: calm)) { time in
             let now = time.date.timeIntervalSinceReferenceDate
             let volume = level()
             Canvas { context, area in
@@ -23,6 +29,61 @@ struct Figure: View {
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
+    }
+}
+
+/// Figuren hälsar när man kommer tillbaka: stor mitt på sidan, en ögla, och sedan till sin plats i toppen.
+struct Greeting: View {
+    let store: Store
+    let mode: Figure.Mode
+    let motion: FigureMotion
+    /// Samtalet är dolt tills figuren ger sig av.
+    @Binding var veil: Bool
+    @State private var stage = Stage.away
+    @Environment(\.scenePhase) private var phase
+
+    private enum Stage { case away, big, home }
+    private static let size: CGFloat = 232
+    /// Lika stor som i toppen, och mitt i samma cirkel.
+    static let small: CGFloat = 62
+    private static let spot: CGFloat = 36
+
+    var body: some View {
+        GeometryReader { area in
+            let middle: CGFloat = area.size.height * 0.4
+            Figure(mode: mode, size: Self.size, shared: motion, smooth: true)
+                .scaleEffect(scale)
+                .opacity(stage == .away ? 0 : 1)
+                .position(x: area.size.width / 2, y: stage == .home ? Self.spot : middle)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        // Vid kallstart väntar den tills appen verkligen syns.
+        .task(id: phase == .active) {
+            guard phase == .active, stage == .away else { return }
+            // Avbryts den, till exempel av kontrollcentret, är den över.
+            do { try await play() } catch { store.greeting = false }
+        }
+    }
+
+    private var scale: CGFloat {
+        switch stage {
+        case .away: 0.55
+        case .big: 1
+        case .home: Self.small / Self.size
+        }
+    }
+
+    private func play() async throws {
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.68)) { stage = .big }
+        try await Task.sleep(for: .milliseconds(160))
+        motion.greet()
+        try await Task.sleep(for: .milliseconds(960))
+        withAnimation(.spring(response: 0.56, dampingFraction: 0.84)) { stage = .home }
+        veil = false
+        try await Task.sleep(for: .milliseconds(680))
+        Haptics.landed()
+        store.greeting = false
     }
 }
 
@@ -38,13 +99,28 @@ final class FigureMotion {
     var sleep = 0.0
     private var last: Double?
     private var mode = Figure.Mode.idle
+    /// Sekunder kvar av entréns enda, snabba ögla.
+    private var hello = 0.0
+    private static let helloTime = 0.95
+
+    func greet() {
+        hello = Self.helloTime
+        turn = 0.04
+    }
+
+    /// Hoppar man över hälsningen ska den lilla figuren inte göra klart öglan.
+    func stopGreeting() {
+        guard hello > 0 else { return }
+        hello = 0
+        if mode != .think { energy = 0 }
+    }
 
     func advance(to now: Double, mode next: Figure.Mode, level wanted: Double, calm: Bool) {
         if mode == .think, next == .idle { pop = 1 }
         // Varje tanke börjar med att öglan bildas.
         if mode != .think, next == .think, !calm { turn = 0.04 }
         mode = next
-        let think: Double = next == .think ? 1 : 0
+        let think: Double = next == .think || hello > 0 ? 1 : 0
         let talk: Double = next == .voice ? 1 : 0
         if calm {
             energy = think
@@ -56,8 +132,8 @@ final class FigureMotion {
             return
         }
         let dt: Double = min(0.05, max(0, now - (last ?? now)))
-        last = now
-        let ease: Double = 1 - exp(-dt * 5.5)
+        last = max(now, last ?? now)
+        let ease: Double = 1 - exp(-dt * (hello > 0 ? 12 : 5.5))
         energy += (think - energy) * ease
         voice += (talk - voice) * ease
         let target: Double = min(1, max(0.06, wanted))
@@ -67,7 +143,11 @@ final class FigureMotion {
         sleep += (rest - sleep) * (1 - exp(-dt * 1.5))
         t += dt * (1 - 0.6 * sleep)
         phase += dt * 2 * Double.pi * (0.24 - 0.15 * sleep)
-        turn += dt * 0.42
+        turn += hello > 0 ? dt * 0.96 / Self.helloTime : dt * 0.42
+        if hello > 0 {
+            hello = max(0, hello - dt)
+            if hello == 0 { pop = 0.8 }
+        }
     }
 }
 

@@ -36,8 +36,15 @@ final class Demo: Backend {
         docs["tal.tal"] = Doc(id: "tal.tal", threadId: "tal", title: "Tal till farmor 80 år", icon: "text", text: DemoText.speech,
                               updatedAt: now - 26 * 60 * minute, editing: false, version: 1)
 
-        add("allt", .text, "God morgon, Kim! Tre saker idag: **Rom är klart**, cykeln har fått ett bud och restaurangen väntar på ditt ja.", at: now - 4 * minute)
-        add("allt", .text, "1. **Rom:** Planen landar 1 200 kr under budget.\n2. **Cykeln:** Vera bjuder 3 800 kr. Svaret är skrivet och väntar på dig.\n3. **Fredag:** Det finns ett bord klockan 19.", at: now - 4 * minute + 1)
+        var morning = MessageData()
+        morning.hello = "God morgon, Kim"
+        morning.points = [
+            .init(title: "Fredag", text: "Det finns ett bord för fyra klockan 19. Säg ja, så bokar jag.", threadId: "bord"),
+            .init(title: "Cykeln", text: "Vera bjuder 3 800 kr. Svaret är skrivet och väntar på dig.", threadId: "cykel"),
+            .init(title: "Rom", text: "Planen är klar och landar 1 200 kr under budget.", threadId: "rom"),
+        ]
+        morning.night = "I natt skrev jag klart talet till farmor."
+        add("allt", .brief, "God morgon, Kim. Tre saker i dag: bordet på fredag, cykeln och Rom.", morning, at: now - 4 * minute)
         var idea = MessageData()
         idea.why = "Ni blir sex personer på torsdag. Jag kan göra en meny och en inköpslista."
         idea.prompt = "Planera julmaten för sex personer på torsdag"
@@ -119,7 +126,13 @@ final class Demo: Backend {
     private func summarize(_ id: String) {
         guard var thread = threads[id], let list = messages[id] else { return }
         let asks: Set<Message.Kind> = [.draft, .choice, .approve]
-        thread.needs = list.contains { asks.contains($0.sort) && $0.state == nil }
+        let waiting = list.last { asks.contains($0.sort) && $0.state == nil }
+        thread.needs = waiting != nil
+        thread.wants = switch waiting?.sort {
+        case .approve: "Godkänn bokningen"
+        case .draft: "Utkast till " + (waiting?.data.to ?? "Vera")
+        default: waiting?.text
+        }
         if let last = list.last(where: { !$0.text.isEmpty }) { thread.last = String(DocText.plain(last.text, limit: 90)) }
         threads[id] = thread
         listener?.yield(ServerEvent(type: "thread", thread: thread))

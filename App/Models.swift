@@ -13,6 +13,10 @@ struct ChatThread: Codable, Identifiable, Equatable {
     var last: String
     /// Egen tänknivå. Saknas den gäller den i inställningarna.
     var effort: String?
+    /// Vad som väntar på en, till exempel "Godkänn bokningen".
+    var wants: String?
+
+    var ask: String { wants.flatMap { $0.isEmpty ? nil : $0 } ?? "Behöver dig" }
 }
 
 struct BrowserStep: Codable, Equatable {
@@ -22,6 +26,13 @@ struct BrowserStep: Codable, Equatable {
 
 /// Allt som olika sorters meddelanden kan bära. Okända fält hoppas över.
 struct MessageData: Codable, Equatable {
+    /// En punkt på morgonsidan.
+    struct Point: Codable, Equatable {
+        let title: String
+        let text: String
+        var threadId: String?
+    }
+
     var images: [String]?
     var replyTo: String?
     var why: String?
@@ -51,10 +62,14 @@ struct MessageData: Codable, Equatable {
     var plats: String?
     var notis: String?
     var when: String?
+    var hello: String?
+    var lead: String?
+    var points: [Point]?
+    var night: String?
 }
 
 struct Message: Codable, Identifiable, Equatable {
-    enum Kind: String { case text, suggest, draft, choice, doc, thread, error, dator, approve, rutin, kalender }
+    enum Kind: String { case text, suggest, draft, choice, doc, thread, error, dator, approve, rutin, kalender, brief }
     let id: String
     let threadId: String
     let role: String
