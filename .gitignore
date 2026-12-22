@@ -1,0 +1,18 @@
+build/
+Payload/
+*.ipa
+*.xcodeproj/
+.DS_Store
+Info.plist
+Island-Info.plist
+hamtat/
+# Hemligheter och signering: får aldrig in i det publika repot
+.env
+.env.*
+*.p8
+*.p12
+*.pfx
+*.pem
+*.key
+*.mobileprovision
+referens/

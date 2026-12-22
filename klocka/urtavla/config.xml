@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets"
+        id="https://example.org/Stararna" version="1.0.0" viewmodes="maximized">
+    <tizen:application id="Strling001.Stararna" package="Strling001" required_version="5.5"/>
+    <content src="index.html"/>
+    <icon src="icon.png"/>
+    <name>Stararna</name>
+    <tizen:category name="http://tizen.org/category/wearable_clock"/>
+    <tizen:privilege name="http://tizen.org/privilege/application.launch"/>
+    <tizen:profile name="wearable"/>
+    <tizen:setting ambient-support="enable" background-support="disable"/>
+</widget>
