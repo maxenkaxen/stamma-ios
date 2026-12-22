@@ -8,12 +8,13 @@
 #include <string.h>
 #include <strings.h>
 
-/* App/Charm.swift. Endast en tom provsignal får gå till alla prenumeranter. */
-#define SERVICE "9e7e836c-867c-4ee7-bfcf-eb08cbac4826"
-#define LOG(...) dlog_print(DLOG_WARN, "ButlerCharm", __VA_ARGS__)
+#define LOG(...) dlog_print(DLOG_WARN, "StammaKlocka", __VA_ARGS__)
 
 static struct {
     LinkCallback event;
+    Inbox inbox;
+    bool foreground;
+    double server_at;
     bt_gatt_server_h server;
     bt_gatt_h service, speech, reply;
     bt_advertiser_h adv;
@@ -44,6 +45,8 @@ static struct {
 };
 
 static void reset_peer(LinkEvent event);
+static void stop_server(void);
+static bool start_server(void);
 static void delivered(int result, const char *addr, bt_gatt_server_h server,
                       bt_gatt_h characteristic, bool completed, void *data);
 
@@ -130,6 +133,7 @@ static void tx_stop(void) {
 static void reset_peer(LinkEvent event) {
     ++generation;
     tx_clear();
+    memset(&b.inbox,0,sizeof b.inbox);
     b.pending = b.probing = b.subscribed = false;
     b.peer[0] = 0;
     b.mtu = 0;
@@ -163,8 +167,9 @@ static void connection(int result, bool connected, const char *addr, void *data)
 }
 
 static void subscription(bool enabled, bt_gatt_server_h server, bt_gatt_h characteristic, void *data) {
+    if (!b.event || server!=b.server) return;
     if (enabled && reverse_quiet()) reverse_stop();
-    if (!b.event || reverse_active() || server != b.server) return;
+    if (reverse_active()) return;
     LOG("subscription %d", enabled);
     reset_peer(SEARCHING);
     b.subscribed = enabled;
@@ -177,7 +182,10 @@ static void advertising(int result, bt_advertiser_h advertiser, bt_adapter_le_ad
     b.advertising = !result && state == BT_ADAPTER_LE_ADVERTISING_STARTED;
     LOG("advertising %d result %d", b.advertising, result);
     b.advertise_at = ecore_time_get()+2;
-    if (reverse_active()) return;
+    if (reverse_active() || !b.foreground) {
+        if (b.advertising) bt_adapter_le_stop_advertising(b.adv);
+        return;
+    }
     if (result && !b.subscribed) b.event(LINK_FAILED,NULL);
     if (b.advertising && !b.subscribed) b.event(SEARCHING,NULL);
 }
@@ -200,7 +208,9 @@ static bool connected_bond(bt_device_info_s *device, void *ctx) {
     unsigned mtu=0;
     if (!device || !device->is_bonded || !device->remote_address ||
         !*device->remote_address || strlen(device->remote_address)>=sizeof c->addr) return true;
-    if (bt_gatt_server_get_device_mtu(device->remote_address,&mtu) || mtu<23) return true;
+    if (b.gatt) {
+        if (bt_gatt_server_get_device_mtu(device->remote_address,&mtu) || mtu<23) return true;
+    } else if (!device->is_connected) return true;
     strcpy(c->addr,device->remote_address);
     ++c->count;
     return c->count<2;
@@ -293,7 +303,9 @@ static bool transmit(const uint8_t *packet, size_t length, bool probe) {
 
 bool link_send(const uint8_t *packet, size_t length) {
     if (reverse_active()) return reverse_send(packet,length);
-    return length && length<=VOICE_PACKET && transmit(packet,length,false);
+    if (!length || length>VOICE_PACKET || !transmit(packet,length,false)) return false;
+    begin_request(&b.inbox,packet[0]);
+    return true;
 }
 
 bool link_busy(void) {
@@ -330,7 +342,18 @@ void link_find_phone(void) {
     reverse_begin(b.event);
 }
 
+void link_foreground(bool enabled) {
+    b.foreground=enabled;
+    if (enabled) {
+        b.server_at=b.advertise_at=b.attach_at=0;
+    } else if (b.advertising || b.starting) {
+        bt_adapter_le_stop_advertising(b.adv);
+    }
+}
+
 void link_tick(double now) {
+    if (!b.event) return;
+    if (!b.foreground && !b.subscribed && b.server) stop_server();
     if (reverse_active()) {
         if (reverse_scanning() && now>=b.connected_at) {
             b.connected_at=now+6;
@@ -341,9 +364,14 @@ void link_tick(double now) {
         reverse_tick(now);
         return;
     }
-    if (!b.event) return;
+    if (!b.foreground && !b.subscribed) return;
+    if (!b.server && now>=b.server_at) {
+        b.server_at=now+12;
+        if (!start_server()) b.event(LINK_FAILED,NULL);
+        else b.event(SEARCHING,NULL);
+    }
     /* iPhone ser inte klockans tjänst, men telefonen håller ändå länken öppen.
-       Använd då Butlerns tjänst i telefonen över samma länk, med glesare försök när den saknas. */
+       Använd då Stämmas tjänst i telefonen över samma länk, med glesare försök när den saknas. */
     if (!b.subscribed && !b.pending && !b.probing && now>=b.attach_at) {
         if (b.attach_gap<3) b.attach_gap=3;
         /* Nästa försök räknas från när det här har gett upp (högst 12 s). */
@@ -370,7 +398,7 @@ void link_tick(double now) {
             b.probe_at = 0;
             if (!transmit(&zero,1,true)) reset_peer(LINK_FAILED);
         }
-    } else if (!b.advertising && !b.starting && now>=b.advertise_at) {
+    } else if (b.adv && b.foreground && !b.advertising && !b.starting && now>=b.advertise_at) {
         b.starting = true;
         int result = bt_adapter_le_start_advertising_new(b.adv,advertising,NULL);
         if (result) {
@@ -393,14 +421,12 @@ static bool current_phone(const char *addr) {
 
 static void receive(const char *addr, int id, bt_gatt_server_h server, bt_gatt_h handle,
                     bool response, int offset, const char *value, int length, void *data) {
-    bool valid = current_phone(addr) && (server==b.server || handle==b.reply) &&
-                 !offset && length>0 && length<=512 && value &&
-                 watch_message(value[0]);
-    char message[513], kind=0;
-    if (valid) {
-        kind=value[0];
-        text_clean(message,sizeof message,(const uint8_t*)value+1,length-1);
-    }
+    LinkEvent event;
+    char message[TEXT_SIZE];
+    Delivery status=INVALID;
+    if (current_phone(addr) && (server==b.server || handle==b.reply) && !offset && length>0)
+        status=receive_part(&b.inbox,value,(size_t)length,&event,message);
+    bool valid=status!=INVALID;
     if (response) {
         int rc=bt_gatt_server_send_response(id,BT_GATT_REQUEST_TYPE_WRITE,offset,
                         valid ? BT_ERROR_NONE : BT_ERROR_INVALID_PARAMETER,
@@ -408,21 +434,28 @@ static void receive(const char *addr, int id, bt_gatt_server_h server, bt_gatt_h
         if (rc) LOG("response error %d",rc);
     }
     if (!valid) { LOG("invalid reply"); return; }
-    LOG("phone %c",kind);
-    b.event(watch_event(kind),message);
+    if (status==COMPLETE) b.event(event,message);
 }
 
-void link_close(void) {
-    reverse_stop();
+static void stop_server(void) {
     ++generation;
     tx_stop();
-    b.event = NULL;
     if (b.adv) {
         if (b.advertising || b.starting) bt_adapter_le_stop_advertising(b.adv);
         bt_adapter_le_destroy_advertiser(b.adv);
     }
     if (b.server) bt_gatt_server_destroy(b.server);
     if (b.gatt) bt_gatt_server_deinitialize();
+    b.adv=NULL;
+    b.server=NULL;
+    b.service=b.speech=b.reply=NULL;
+    b.gatt=b.starting=b.advertising=false;
+}
+
+void link_close(void) {
+    b.event=NULL;
+    reverse_stop();
+    stop_server();
     if (b.initialized) {
         bt_gatt_unset_connection_state_changed_cb();
         bt_deinitialize();
@@ -431,17 +464,13 @@ void link_close(void) {
 }
 
 #define CHECK(call) do { int rc = (call); if (rc) { LOG("BLE line %d result %d",__LINE__,rc); goto fail; } } while (0)
-bool link_open(LinkCallback callback) {
+/* Om en annan app upptar servern kan telefonen fortfarande vara server. */
+static bool start_server(void) {
     char zeros[2] = {0,0};
     bt_gatt_h cccd;
-    ++generation;
-    b.event = callback;
-    CHECK(bt_initialize());
-    b.initialized = true;
     CHECK(bt_gatt_server_initialize());
     b.gatt = true;
     CHECK(bt_gatt_server_create(&b.server));
-    CHECK(bt_gatt_set_connection_state_changed_cb(connection,NULL));
     CHECK(bt_gatt_service_create(SERVICE,BT_GATT_SERVICE_TYPE_PRIMARY,&b.service));
     CHECK(bt_gatt_characteristic_create(SPEECH,BT_GATT_PERMISSION_ENCRYPT_READ,
                                        BT_GATT_PROPERTY_NOTIFY,zeros,1,&b.speech));
@@ -461,6 +490,19 @@ bool link_open(LinkCallback callback) {
     CHECK(bt_adapter_le_set_advertising_connectable(b.adv,true));
     CHECK(bt_adapter_le_set_advertising_mode(b.adv,BT_ADAPTER_LE_ADVERTISING_MODE_BALANCED));
     CHECK(bt_adapter_le_add_advertising_service_uuid(b.adv,BT_ADAPTER_LE_PACKET_ADVERTISING,SERVICE));
+    return true;
+fail:
+    stop_server();
+    return false;
+}
+
+bool link_open(LinkCallback callback) {
+    ++generation;
+    b.event = callback;
+    CHECK(bt_initialize());
+    b.initialized = true;
+    CHECK(bt_gatt_set_connection_state_changed_cb(connection,NULL));
+    link_foreground(true);
     link_tick(ecore_time_get());
     return true;
 fail:

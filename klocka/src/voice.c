@@ -2,7 +2,7 @@
 #include <math.h>
 #include <string.h>
 
-/* Samma startvärden och ordning på halvbyten som i App/CharmAudio.swift. */
+/* Samma startvärden och ordning på halvbyten som i mobilen. */
 static const int steps[] = {
     7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,
     88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,
@@ -97,6 +97,26 @@ void voice_ack(Voice *v, size_t length) {
     } else if (length == 1 && v->released && v->sent == v->produced) v->finished = true;
 }
 
+static size_t character(const uint8_t *s, size_t left) {
+    uint8_t b=s[0];
+    size_t k=b<128 ? 1 : b<194 ? 0 : b<224 ? 2 : b<240 ? 3 : b<245 ? 4 : 0;
+    if (!k || k>left) return 0;
+    for (size_t j=1; j<k; ++j) if ((s[j]&192)!=128) return 0;
+    if ((b==224 && s[1]<160) || (b==237 && s[1]>=160) ||
+        (b==240 && s[1]<144) || (b==244 && s[1]>=144)) return 0;
+    return k;
+}
+
+bool text_valid(const uint8_t *input, size_t length) {
+    for (size_t i=0; i<length;) {
+        size_t k=character(input+i,length-i);
+        uint8_t c=input[i];
+        if (!k || c==127 || (c<32 && c!='\n' && c!='\r' && c!='\t')) return false;
+        i+=k;
+    }
+    return true;
+}
+
 /* Telefonen kan klippa mitt i ett svenskt tecken eller en emoji. Behåll hela tecken. */
 size_t text_clean(char *out, size_t capacity, const uint8_t *input, size_t length) {
     if (!capacity) return 0;
@@ -105,18 +125,14 @@ size_t text_clean(char *out, size_t capacity, const uint8_t *input, size_t lengt
     while (i<length) {
         uint8_t b=input[i];
         if (b<=32 || b==127) { gap=n>0; ++i; continue; }
-        size_t k = b<128 ? 1 : b<194 ? 0 : b<224 ? 2 : b<240 ? 3 : b<245 ? 4 : 0;
-        if (!k || k>length-i || k+gap>=capacity-n) break;
-        for (size_t j=1; j<k; ++j) if ((input[i+j]&192)!=128) goto done;
-        if ((b==224 && input[i+1]<160) || (b==237 && input[i+1]>=160) ||
-            (b==240 && input[i+1]<144) || (b==244 && input[i+1]>=144)) break;
+        size_t k=character(input+i,length-i);
+        if (!k || k+gap>=capacity-n) break;
         if (gap) out[n++]=' ';
         gap=false;
         memcpy(out+n,input+i,k);
         n+=k;
         i+=k;
     }
-done:
     out[n]=0;
     return n;
 }
