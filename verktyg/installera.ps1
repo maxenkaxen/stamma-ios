@@ -2,7 +2,8 @@
 #   pwsh -File verktyg\installera.ps1          hämta och installera
 #   pwsh -File verktyg\installera.ps1 -Prov    allt utom att trycka Start
 # Skriver aldrig in lösenord eller koder och svarar aldrig på Sideloadlys frågor: då stannar det och säger till.
-param([switch]$Prov, [int]$Minuter = 6)
+#   pwsh -File verktyg\installera.ps1 -Circle hämta från CircleCI i stället för GitHub
+param([switch]$Prov, [switch]$Circle, [int]$Minuter = 6)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.IO.Compression.FileSystem
@@ -16,14 +17,25 @@ function Get-Installation {
 }
 
 # 1. Appen: grenen "app" skrivs när appen har kompilerat och har alltid en enda fil. Testerna går samtidigt, se grenen bygglogg.
-$env:GIT_TERMINAL_PROMPT = '0'
-git -C $repo fetch -q origin '+refs/heads/app:refs/remotes/origin/app'
-if ($LASTEXITCODE) { Stop-Med 'kunde inte hämta appen från GitHub' }
 $mapp = Join-Path $repo 'hamtat'
-git -C $repo archive --format=zip -o "$repo\hamtat.zip" origin/app
-if ($LASTEXITCODE) { Stop-Med 'kunde inte packa upp appen' }
-if (Test-Path $mapp) { Remove-Item $mapp -Recurse -Force }
-Expand-Archive "$repo\hamtat.zip" $mapp; Remove-Item "$repo\hamtat.zip"
+if ($Circle) {
+  $api = 'https://circleci.com/api/v1.1/project/gh/maxenkaxen/stamma-ios'
+  $url = foreach ($b in (Invoke-RestMethod "$api`?limit=10&filter=completed")) {
+    (Invoke-RestMethod "$api/$($b.build_num)/artifacts") | Where-Object path -eq 'ut/Stamma.ipa' | ForEach-Object url
+  }
+  if (-not $url) { Stop-Med 'CircleCI har ingen färdig app' }
+  if (Test-Path $mapp) { Remove-Item $mapp -Recurse -Force }
+  New-Item -ItemType Directory $mapp | Out-Null
+  Invoke-WebRequest @($url)[0] -OutFile "$mapp\Stamma.ipa"
+} else {
+  $env:GIT_TERMINAL_PROMPT = '0'
+  git -C $repo fetch -q origin '+refs/heads/app:refs/remotes/origin/app'
+  if ($LASTEXITCODE) { Stop-Med 'kunde inte hämta appen från GitHub' }
+  git -C $repo archive --format=zip -o "$repo\hamtat.zip" origin/app
+  if ($LASTEXITCODE) { Stop-Med 'kunde inte packa upp appen' }
+  if (Test-Path $mapp) { Remove-Item $mapp -Recurse -Force }
+  Expand-Archive "$repo\hamtat.zip" $mapp; Remove-Item "$repo\hamtat.zip"
+}
 $ipa = (Get-Item "$mapp\Stamma.ipa").FullName
 $info = python -c "import zipfile,plistlib,sys; p=plistlib.loads(zipfile.ZipFile(sys.argv[1]).read('Payload/Stamma.app/Info.plist')); print(p['CFBundleIdentifier'],p['CFBundleVersion'])" $ipa
 $id, $version = $info -split ' '
