@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UserNotifications
 import XCTest
@@ -318,5 +319,37 @@ final class CalendarTests: XCTestCase {
         let data = Data([0x30, 0x82, 0xFF]) + Data(plist.utf8) + Data([0, 1, 2])
         XCTAssertEqual(Signing.date(in: data)?.timeIntervalSince1970, 1_798_552_800)
         XCTAssertNil(Signing.date(in: Data([1, 2])))
+    }
+}
+
+final class KeepAwakeTests: XCTestCase {
+    func testSilenceIsPlayableAndSilent() throws {
+        let player = try AVAudioPlayer(data: SilentSound.data)
+        XCTAssertEqual(player.duration, 0.5, accuracy: 0.01)
+        XCTAssert(SilentSound.data.dropFirst(44).allSatisfy { $0 == 0 })
+    }
+}
+
+@MainActor
+final class NewsLogTests: XCTestCase {
+    func testEachPlaceHearsItOnce() throws {
+        let name = "prov.nyheter"
+        let box = try XCTUnwrap(UserDefaults(suiteName: name))
+        box.removePersistentDomain(forName: name)
+        let log = NewsLog(box: box)
+        log.add("a", .phone)
+        XCTAssertEqual(log.finished(withWatch: false), ["a"])
+        XCTAssertEqual(log.finished(withWatch: true), [])
+        log.add("a", .watch)
+        XCTAssertEqual(NewsLog(box: box).finished(withWatch: true), ["a"])
+        log.failed("a", .watch)
+        XCTAssertFalse(log.has("a", .watch))
+        for _ in 0..<2 {
+            log.add("a", .watch)
+            log.failed("a", .watch)
+        }
+        // Tredje gången slutar den försöka.
+        XCTAssert(log.has("a", .watch))
+        box.removePersistentDomain(forName: name)
     }
 }

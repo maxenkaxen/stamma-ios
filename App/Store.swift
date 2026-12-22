@@ -166,11 +166,14 @@ final class Store {
         isDemo = false
         backend = server
         follow()
+        KeepAwake.shared.front()
     }
 
     func unpair() {
         if !isDemo {
             Keychain.save(nil)
+            KeepAwake.shared.rest()
+            NewsLog.shared.clear()
             WatchLink.shared.unpair()
             LockScreen.shared.clear()
             CalendarLink.shared.stop()

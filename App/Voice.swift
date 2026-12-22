@@ -111,7 +111,7 @@ final class Ear {
     @ObservationIgnored private var task: SFSpeechRecognitionTask?
     @ObservationIgnored private var session = 0
     /// Ljudet startas och stängs här, utanför huvudtråden, så att animationerna aldrig fastnar.
-    nonisolated private static let audioQueue = DispatchQueue(label: "stamma.ljud", qos: .userInitiated)
+    nonisolated static let audioQueue = DispatchQueue(label: "stamma.ljud", qos: .userInitiated)
     private static let swedish = SFSpeechRecognizer(locale: Locale(identifier: "sv-SE"))
 
     var text: String { words.joined(separator: " ") }
@@ -120,6 +120,7 @@ final class Ear {
     func start(talkback: Bool = false) async throws {
         try Task.checkCancellation()
         stop(keepSession: true)
+        KeepAwake.shared.borrow(self)
         session += 1
         let current = session
         let allowed = await Self.allowed()
@@ -185,7 +186,7 @@ final class Ear {
         task = nil
         request = nil
         guard !keepSession else { return }
-        Self.audioQueue.async { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        KeepAwake.shared.giveBack(self)
     }
 
     private func silence() {

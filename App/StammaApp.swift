@@ -25,8 +25,12 @@ struct StammaApp: App {
             }
             .onChange(of: phase, initial: true) {
                 switch phase {
-                case .active: store.wake()
-                case .background: store.sleep()
+                case .active:
+                    store.wake()
+                    KeepAwake.shared.front()
+                case .background:
+                    store.sleep()
+                    KeepAwake.shared.leave(store.threads, store.messages)
                 default: break
                 }
             }

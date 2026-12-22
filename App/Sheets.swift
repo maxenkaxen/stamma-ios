@@ -482,6 +482,7 @@ private struct SettingsSheet: View {
                     memories
                     claude
                     logins
+                    awake
                     Section {
                         NavigationLink { WatchPage() } label: { Label("Klockan", systemImage: "applewatch") }
                     }
@@ -555,6 +556,17 @@ private struct SettingsSheet: View {
             Toggle("Arbeta på natten", isOn: Binding(get: { store.settings.night?.on ?? true }, set: { on in store.change { $0.night = .init(on: on) } }))
         } footer: {
             Text("På natten förbereder jag morgonen och städar minnet, alltid på nivån Snabb. Från kalendern läser jag titel, tid och plats tre veckor framåt.")
+        }
+    }
+
+    private var awake: some View {
+        Section {
+            Toggle("Håll Duet vaken", isOn: Binding(get: { KeepAwake.shared.on }, set: { KeepAwake.shared.set($0) }))
+            if KeepAwake.shared.on, let contact = KeepAwake.shared.contact {
+                LabeledContent("Senaste kontakt i bakgrunden", value: contact.formatted(date: .omitted, time: .shortened))
+            }
+        } header: { Text("Notiser") } footer: {
+            Text("Appen spelar ett helt tyst ljud i bakgrunden, så att nyheter kommer direkt. Det drar lite mer batteri. Svep inte bort appen, då slutar det fungera tills du öppnar den igen.")
         }
     }
 

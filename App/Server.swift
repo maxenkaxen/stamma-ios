@@ -165,11 +165,39 @@ struct Server: Codable, Equatable {
     }
     func file(_ path: String) async throws -> Data { try await load("GET", path) }
 
-    func notices(after: Double) async throws -> [Notice] {
-        struct Reply: Decodable { let notiser: [Notice] }
-        let reply: Reply = try await get("/api/notiser?efter=\(Int64(after))")
-        return reply.notiser
+    private struct NewsReply: Decodable { let notiser: [Notice] }
+
+    func notices(seen: [String]) async throws -> [Notice] {
+        try JSONDecoder().decode(NewsReply.self, from: await load("POST", "/api/notiser", ["sedda": seen])).notiser
     }
+    /// Svarar när något nytt har hänt, annars tomt efter fyra minuter. `pulse` körs varje gång servern hör av sig.
+    func awaitNotices(seen: [String], pulse: @MainActor () -> Void) async throws -> [Notice] {
+        var data = Data()
+        do {
+            let (bytes, response) = try await Self.waiting.bytes(for: request("POST", "/api/notiser", ["sedda": seen, "vanta": true]))
+            try Self.check(response)
+            for try await byte in bytes {
+                if data.isEmpty { await pulse() }
+                // Servern skickar mellanslag medan den väntar.
+                if byte != 0x20 || !data.isEmpty { data.append(byte) }
+            }
+        } catch let error as ServerError {
+            throw error
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw ServerError.unreachable
+        }
+        return try JSONDecoder().decode(NewsReply.self, from: data).notiser
+    }
+    /// Servern hör av sig var 50:e sekund. Tystnad i två minuter betyder att linjen är död.
+    private static let waiting: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 120
+        // Fortsätter av sig själv när nätet är tillbaka.
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForResource = 10 * 60
+        return URLSession(configuration: config)
+    }()
     func answerRequest(_ thread: ChatThread) -> URLRequest {
         request("GET", "/api/threads/\(thread.id)/svar?efter=\(Int64(thread.updatedAt))")
     }

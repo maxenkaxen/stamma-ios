@@ -19,7 +19,7 @@ struct Composer: View {
             HStack(alignment: .bottom, spacing: 0) {
                 plus
                 field
-                if role == .stop || (role == .send && dictation.on) { mic.transition(.scale(scale: 0.4).combined(with: .opacity)) }
+                if role == .stop { mic.transition(.scale(scale: 0.4).combined(with: .opacity)) }
                 mainButton
             }
         }
@@ -99,8 +99,10 @@ struct Composer: View {
     }
 
     private var role: MorphKey.Role {
+        // Mikrofonen ligger kvar tills man har pratat klart, så att man inte råkar skicka när man vill sluta.
+        if dictation.on { return .mic }
         if !store.draft.empty { return .send }
-        return store.here?.busy == true && !dictation.on ? .stop : .mic
+        return store.here?.busy == true ? .stop : .mic
     }
 
     private var mainButton: some View {

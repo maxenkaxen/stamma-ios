@@ -70,15 +70,17 @@ enum LocalAlerts {
     }
 
     /// En notis per tråd. En ny ersätter den gamla.
-    static func notify(thread: String, title: String, body: String) async {
-        guard UIApplication.shared.applicationState != .active else { return }
+    @discardableResult
+    static func notify(thread: String, title: String, body: String) async -> Bool {
+        guard UIApplication.shared.applicationState != .active else { return true }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = shorten(body, 180)
         content.sound = .default
         content.userInfo = ["link": "stamma://trad/\(thread)"]
         let request = UNNotificationRequest(identifier: "stamma-\(thread)", content: content, trigger: nil)
-        try? await UNUserNotificationCenter.current().add(request)
+        do { try await UNUserNotificationCenter.current().add(request) } catch { return false }
+        return true
     }
 
     /// Påminnelser ligger i telefonen, så att de kommer även när appen är stängd eller utan nät.
@@ -171,9 +173,6 @@ enum LocalAlerts {
 final class LockScreen {
     static let shared = LockScreen()
     private var ticker: Task<Void, Never>?
-    /// Trådar vars svar redan har aviserats. Samma svar kan komma både från appen och från iOS.
-    private var told: Set<String> = []
-
     private func activity(_ thread: String) -> Activity<StammaActivity>? {
         Activity<StammaActivity>.activities.first {
             $0.attributes.thread == thread && ($0.activityState == .active || $0.activityState == .stale)
@@ -198,7 +197,6 @@ final class LockScreen {
         let live = activity(thread.id)
         if working {
             guard UIApplication.shared.applicationState == .active else { return }
-            told.remove(thread.id)
             if !AnswerWaiter.shared.waiting.contains(thread.id), let server = Keychain.load() {
                 AnswerWaiter.shared.wait(for: thread, on: server)
             }
@@ -230,9 +228,11 @@ final class LockScreen {
         ticker = Task {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { break }
+                // På låsskärmen står linjen still. Varje ändring där drar batteri.
+                if UIApplication.shared.applicationState != .active { break }
                 let working = Activity<StammaActivity>.activities.filter { $0.activityState == .active && $0.content.state.answer == nil }
                 if working.isEmpty { break }
-                for live in working where !told.contains(live.attributes.thread) {
+                for live in working {
                     var state = live.content.state
                     state.pose += 1
                     await live.update(ActivityContent(state: state, staleDate: nil))
@@ -243,20 +243,29 @@ final class LockScreen {
     }
 
     /// Svaret kom medan appen var stängd.
-    func answered(_ thread: ChatThread, _ message: Message?) async {
-        guard UIApplication.shared.applicationState != .active, !told.contains(thread.id) else { return }
-        told.insert(thread.id)
+    func answered(_ thread: ChatThread, _ message: Message?, id: String?, at: Double?) async {
+        // Blev det inget nytt svar ska det förra inte komma en gång till.
+        if let at = at ?? message?.at, NewsLog.shared.isOld(thread.id, at) { return await lost(thread.id) }
+        let raw = message?.data.waiting ?? message?.text ?? thread.last
+        await tell(thread.id, title: thread.main ? "Duet" : thread.title, body: DocText.plain(raw, limit: 240), needs: thread.needs, id: id ?? message?.id ?? "")
+    }
+
+    /// Alla vägar slutar här, så att varje nyhet bara hörs en gång.
+    func tell(_ thread: String, title: String, body: String, needs: Bool, id: String) async {
+        guard UIApplication.shared.applicationState != .active else { return }
+        if !id.isEmpty {
+            guard !NewsLog.shared.has(id, .phone) else { return }
+            NewsLog.shared.add(id, .phone)
+        }
         let errand = Errand()
         defer { errand.end() }
-        let raw = message?.data.waiting ?? message?.text ?? thread.last
-        let body = DocText.plain(raw, limit: 240)
-        let title = thread.main ? "Duet" : thread.title
-        guard let live = activity(thread.id) else {
-            return await LocalAlerts.notify(thread: thread.id, title: title, body: body)
+        guard let live = activity(thread), live.content.state.answer == nil else {
+            if await !LocalAlerts.notify(thread: thread, title: title, body: body), !id.isEmpty { NewsLog.shared.failed(id, .phone) }
+            return
         }
         var state = live.content.state
         state.answer = body
-        state.needs = thread.needs
+        state.needs = needs
         let content = ActivityContent(state: state, staleDate: nil)
         await live.update(content, alertConfiguration: AlertConfiguration(title: "\(title)", body: "\(body)", sound: .default))
         await live.end(content, dismissalPolicy: .after(.now + 30 * 60))
@@ -279,7 +288,6 @@ final class LockScreen {
     func clear() {
         ticker?.cancel()
         ticker = nil
-        told = []
         AnswerWaiter.shared.cancel(nil)
         LocalAlerts.clear()
         let all = Activity<StammaActivity>.activities
@@ -313,6 +321,9 @@ final class AnswerWaiter: NSObject, URLSessionDownloadDelegate {
     private struct Reply: Decodable {
         let thread: ChatThread
         let message: Message?
+        /// Nyhetens id och tid. Samma kort kan be om hjälp flera gånger.
+        var id: String?
+        var at: Double?
     }
 
     func wait(for thread: ChatThread, on server: Server) {
@@ -366,7 +377,7 @@ final class AnswerWaiter: NSObject, URLSessionDownloadDelegate {
             guard latest[thread] == task.taskIdentifier else { return }
             latest[thread] = nil
             if let reply, reply.thread.id == thread, !reply.thread.busy || reply.thread.needs {
-                await LockScreen.shared.answered(reply.thread, reply.message)
+                await LockScreen.shared.answered(reply.thread, reply.message, id: reply.id, at: reply.at)
             } else {
                 await LockScreen.shared.lost(thread)
             }

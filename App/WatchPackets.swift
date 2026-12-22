@@ -179,4 +179,6 @@ struct WatchLine: Decodable, Equatable {
     var text: String?
     var klar: Bool?
     var needs: String?
+    /// Svarets id, så att det inte kommer som notis också.
+    var id: String?
 }

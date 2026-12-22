@@ -195,7 +195,7 @@ private struct ChatList: View {
         }
         .onChange(of: store.spot) { if let row = store.spot { withAnimation(Look.glide) { place.scrollTo(id: row, anchor: .center) } } }
         .onChange(of: store.sent) { withAnimation(Look.glide) { place.scrollTo(edge: .bottom) } }
-        .overlay { if store.list?.isEmpty == true { empty } }
+        .overlay { if store.list?.isEmpty == true { empty.allowsHitTesting(false) } }
         .overlay(alignment: .bottomTrailing) { down }
         .animation(Look.spring, value: far)
     }

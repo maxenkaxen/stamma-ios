@@ -23,7 +23,6 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         static let log = "klocka.logg"
         static let aloud = "klocka.hogt"
         static let notices = "klocka.notiser"
-        static let after = "klocka.efter"
     }
     nonisolated private static let restoreId = "se.stamma.klocka"
 
@@ -59,12 +58,14 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
 
     // Notiser
     @ObservationIgnored private var noticing: Task<Void, Never>?
+    @ObservationIgnored private var delivering: Task<Void, Never>?
     @ObservationIgnored private var lastWake = Date.distantPast
     @ObservationIgnored private var beating: Task<Void, Never>?
     @ObservationIgnored private var complained = Date.distantPast
     /// När telefonen senast frågade servern för klockans skull.
     private(set) var checked: Date?
-    @ObservationIgnored private var answered: [String: Double] = [:]
+    /// Notiser på väg till klockan, tills den har kvitterat.
+    @ObservationIgnored private var inFlight: Set<String> = []
 
     // Ett pågående tal
     @ObservationIgnored private var decoder = WatchAudio()
@@ -79,7 +80,6 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     @ObservationIgnored private var patience: Task<Void, Never>?
     @ObservationIgnored private var asking: Task<Void, Never>?
     @ObservationIgnored private var background: UIBackgroundTaskIdentifier = .invalid
-    @ObservationIgnored private var quiet: AVAudioPlayer?
     @ObservationIgnored private let mouth = Mouth()
     @ObservationIgnored private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
 
@@ -98,7 +98,6 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         if on {
             SFSpeechRecognizer.requestAuthorization { _ in }
             LocalAlerts.prepare()
-            UserDefaults.standard.set(Clock.now, forKey: Key.after)
             start()
         } else {
             beating?.cancel()
@@ -114,7 +113,6 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         revoke()
         thread = ChatThread.mainID
         listed = []
-        answered = [:]
         UserDefaults.standard.removeObject(forKey: Key.notices)
         UserDefaults.standard.removeObject(forKey: Key.device)
     }
@@ -142,6 +140,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         device = nil
         output = nil
         writes.removeAll()
+        lostNotices()
         cancelSpeech()
     }
 
@@ -244,6 +243,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         closeBridge()
         output = nil
         writes.removeAll()
+        lostNotices()
         cancelSpeech()
     }
 
@@ -293,6 +293,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         attempts = 0
         output = nil
         writes.removeAll()
+        lostNotices()
         probes = 0
         connected.delegate = self
         status = "Söker Duet på klockan"
@@ -384,8 +385,10 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         MainActor.assumeIsolated {
             guard found === device, characteristic === output, !writes.isEmpty else { return }
             writes.removeFirst()
+            if writes.isEmpty, error == nil { inFlight = [] }
             if let error {
                 writes.removeAll()
+                lostNotices()
                 proposal = nil
                 note("Svaret nådde inte klockan. " + error.localizedDescription)
             } else if let next = writes.first {
@@ -418,6 +421,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         case .audio(let seq, let adpcm): hear(seq, adpcm)
         case .end: end()
         case .ping:
+            KeepAwake.shared.nudge()
             wake()
             beat()
         case .openNotice(let id): openNotice(id)
@@ -556,7 +560,8 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
 
     /// Klockan väcker telefonen med jämna mellanrum. Då hämtas det som är nytt, högst var 30:e sekund.
     private func wake(force: Bool = false) {
-        guard watchID != nil, noticing == nil, force || Date().timeIntervalSince(lastWake) >= 30, let server = Keychain.load() else { return }
+        // Hålls appen vaken kommer nyheterna direkt ändå.
+        guard UIApplication.shared.applicationState != .active, !KeepAwake.shared.alive || force, watchID != nil, noticing == nil, force || Date().timeIntervalSince(lastWake) >= 30, let server = Keychain.load() else { return }
         lastWake = Date()
         noticing = Task {
             let time = Errand("notiser")
@@ -564,30 +569,57 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
                 time.end()
                 if !Task.isCancelled { noticing = nil }
             }
-            let after = UserDefaults.standard.double(forKey: Key.after)
-            guard let notices = try? await server.notices(after: after) else { return }
+            guard let notices = try? await server.notices(seen: seenNews), !Task.isCancelled else { return }
             checked = Date()
-            for notice in notices.sorted(by: { $0.at < $1.at }) {
-                // Stör inte mitt i ett tal eller ett svar.
-                var waited = 0
-                while request != nil || asking != nil, waited < 120 {
-                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                    waited += 1
-                }
-                guard watchID != nil, !Task.isCancelled else { return }
-                if let shown = answered[notice.threadId], notice.at <= shown, !notice.needs {
-                    UserDefaults.standard.set(notice.at, forKey: Key.after)
-                    continue
-                }
-                await LocalAlerts.notify(thread: notice.threadId, title: notice.title, body: notice.body)
-                guard !Task.isCancelled else { return }
-                if UIApplication.shared.applicationState != .active {
-                    send("N", WatchText.notice(remember(notice.threadId), title: notice.title, body: notice.body))
-                }
-                UserDefaults.standard.set(notice.at, forKey: Key.after)
-                do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
-            }
+            await deliver(notices)
         }
+    }
+
+    var seenNews: [String] { NewsLog.shared.finished(withWatch: watchID != nil) }
+
+    private func lostNotices() {
+        for id in inFlight { NewsLog.shared.failed(id, .watch) }
+        inFlight = []
+    }
+
+    /// Ett samtal eller alarm bryter uppläsningen.
+    func hush() { mouth.stop() }
+
+    /// Visar nyheter i telefonen och på klockan. En omgång i taget, för de kan komma från två håll.
+    func deliver(_ notices: [Notice]) async {
+        guard !notices.isEmpty else { return }
+        let before = delivering
+        let mine = Task {
+            await before?.value
+            let time = Errand("visa")
+            defer { time.end() }
+            for notice in notices.sorted(by: { $0.at < $1.at }) { await show(notice) }
+        }
+        delivering = mine
+        await mine.value
+    }
+
+    private func show(_ notice: Notice) async {
+        let news = NewsLog.shared
+        if news.isOld(notice.threadId, notice.at) { return news.add(notice.id, .phone, .watch) }
+        // Stör inte mitt i ett tal eller ett svar.
+        var waited = 0
+        while request != nil || asking != nil, waited < 120 {
+            try? await Task.sleep(for: .seconds(1))
+            waited += 1
+        }
+        // Mycket kan ha hänt under väntan: appen öppnad, svaret läst på klockan eller telefonen frånkopplad.
+        guard Keychain.load() != nil, UIApplication.shared.applicationState != .active else { return }
+        if !news.has(notice.id, .phone) {
+            await LockScreen.shared.tell(notice.threadId, title: notice.title, body: notice.body, needs: notice.needs, id: notice.id)
+        }
+        if watchID != nil, !news.has(notice.id, .watch) {
+            news.add(notice.id, .watch)
+            // Bara den vanliga kopplingen kvitterar varje skrivning.
+            if receiver == nil { inFlight.insert(notice.id) }
+            send("N", WatchText.notice(remember(notice.threadId), title: notice.title, body: notice.body))
+        }
+        try? await Task.sleep(for: .seconds(1.5))
     }
 
     /// Håller klockan och telefonen igång åt varandra. iOS ger ungefär en halv minut per väckning. Innan den är slut
@@ -595,7 +627,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     func beat() {
         beating?.cancel()
         beating = nil
-        guard watchID != nil, UIApplication.shared.applicationState != .active, Calendar.current.component(.hour, from: Date()) >= 6 else { return }
+        guard !KeepAwake.shared.alive, watchID != nil, UIApplication.shared.applicationState != .active, Calendar.current.component(.hour, from: Date()) >= 6 else { return }
         beating = Task {
             let time = Errand("puls")
             defer { time.end() }
@@ -603,7 +635,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
             while Date().timeIntervalSince(began) < 55, UIApplication.shared.backgroundTimeRemaining > 6 {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }
-            guard !Task.isCancelled, UIApplication.shared.applicationState != .active else { return }
+            guard !Task.isCancelled, !KeepAwake.shared.alive, UIApplication.shared.applicationState != .active else { return }
             let waited = Date().timeIntervalSince(began)
             guard waited >= 12 else {
                 // Tätare än så skulle dra batteri. Då räcker klockans egen minut när den är vaken.
@@ -775,6 +807,8 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
                 if let words = row.text { answer = DocText.plain(words, limit: 500) }
                 if row.klar == true {
                     finished = true
+                    // Svaret läses på klockan, så det behöver inte komma som notis också.
+                    if let id = row.id, row.needs == nil { NewsLog.shared.add(id, .phone, .watch) }
                     if row.needs != nil, answer.isEmpty { answer = "Du behövs. Svep åt vänster från start." }
                     break
                 }
@@ -795,20 +829,30 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         guard current == turn, !Task.isCancelled else { return }
         guard finished, !answer.isEmpty else { return fail("Kontakten bröts. Svaret kommer i mobilen.") }
         send("S", answer)
-        answered[place] = Clock.now
         if aloud { await speak(answer) }
         guard current == turn else { return }
         release()
     }
 
     private func speak(_ text: String) async {
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-        try? session.setActive(true)
+        // Används mikrofonen i appen just nu räcker texten på klockan.
+        guard !KeepAwake.shared.taken(byOtherThan: self) else { return }
+        KeepAwake.shared.borrow(self)
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            Ear.audioQueue.async {
+                let session = AVAudioSession.sharedInstance()
+                try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+                try? session.setActive(true)
+                done.resume()
+            }
+        }
+        guard !Task.isCancelled else { return }
         mouth.say(text)
-        while mouth.busy {
+        let began = Date()
+        while mouth.busy, Date().timeIntervalSince(began) < 180 {
             do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
         }
+        mouth.stop()
     }
 
     /// Bakåt på klockan stoppar även arbetet på servern.
@@ -849,41 +893,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     // MARK: Vaken i bakgrunden
 
     /// Tyst ljud medan telefonen tolkar och väntar. Utan det fryser iOS appen efter ungefär en halv minut.
-    private func stayAwake() {
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers])
-            try session.setActive(true)
-            if quiet == nil {
-                quiet = try AVAudioPlayer(data: Self.silence)
-                quiet?.numberOfLoops = -1
-            }
-            quiet?.play()
-        } catch { note("Kunde inte hålla appen vaken: " + error.localizedDescription) }
-    }
-
-    /// En halv sekund tystnad som WAV (8 kHz, 16 bit, mono).
-    nonisolated private static let silence: Data = {
-        let size = 8_000
-        func le32(_ value: Int) -> [UInt8] {
-            var out: [UInt8] = []
-            for shift in [0, 8, 16, 24] { out.append(UInt8((value >> shift) & 0xFF)) }
-            return out
-        }
-        var data = Data()
-        data.append(contentsOf: Array("RIFF".utf8))
-        data.append(contentsOf: le32(36 + size))
-        data.append(contentsOf: Array("WAVEfmt ".utf8))
-        data.append(contentsOf: le32(16))
-        data.append(contentsOf: [UInt8(1), 0, 1, 0])
-        data.append(contentsOf: le32(8_000))
-        data.append(contentsOf: le32(16_000))
-        data.append(contentsOf: [UInt8(2), 0, 16, 0])
-        data.append(contentsOf: Array("data".utf8))
-        data.append(contentsOf: le32(size))
-        data.append(Data(count: size))
-        return data
-    }()
+    private func stayAwake() { KeepAwake.shared.hold(self) }
 
     private func hold() {
         guard background == .invalid else { return }
@@ -894,11 +904,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
 
     /// Turen är slut: tystnaden stängs av och iOS får tillbaka sin bakgrundstid.
     private func release() {
-        if let quiet {
-            quiet.stop()
-            self.quiet = nil
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        }
+        KeepAwake.shared.giveBack(self)
         endHold()
     }
 

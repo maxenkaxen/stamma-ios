@@ -67,7 +67,7 @@ static struct {
     haptic_device_h haptic;
     int buzz_ms, buzz_strength;
     Voice voice;
-    double pinged, last_seen, ping_at, open_until, action_at;
+    double pinged, last_seen, ping_at, open_until, action_at, knock_until;
     uint8_t action_retry;
     char open_notice[24];
     /* Resultat av notiser som klockan ska berätta för telefonen, äldst först. */
@@ -466,6 +466,7 @@ static void ping_phone(void) {
 static void knocked(void) {
     device_power_request_lock(POWER_LOCK_CPU,2000);
     app.ping_at=awake_time();
+    app.knock_until=app.ping_at+2;
     if (app.timer) { ecore_timer_interval_set(app.timer,.05); ecore_timer_reset(app.timer); }
 }
 
@@ -790,7 +791,8 @@ static bool answering(void) {
 static void network(LinkEvent event, const char *msg) {
     switch (event) {
     case KNOCK:
-        knocked();
+        /* K med fyra siffror är en sen parkopplingskod, ingen knackning. */
+        if (msg && !strcmp(msg,"1")) knocked();
         break;
     case THREAD_LIST:
     case ACCESS_CODE:
@@ -937,7 +939,7 @@ static Eina_Bool tick(void *data) {
     if (app.report_count) send_reports();
     bool bg_busy=answering() || reverse_busy() || (app.report_count>0 && view.linked);
     double delay=(view.phase==TALK || view.phase==FLUSH || app.button!=FREE) ? .012 :
-                 !app.active ? (bg_busy ? 1.0 : 5.0) :
+                 !app.active ? (app.ping_at>0 && awake_time()<app.knock_until ? .1 : bg_busy ? 1.0 : 5.0) :
                  app.action_retry || !view.linked ? .05 : .25;
     ecore_timer_interval_set(app.timer,delay);
     return ECORE_CALLBACK_RENEW;
