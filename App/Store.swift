@@ -645,7 +645,7 @@ final class Store {
     /// Avbockningar sparas i tur och ordning, och bara ovanpå den version man faktiskt såg.
     func toggle(_ id: String, line: Int, seen: String) {
         guard let backend, let doc = docs[id] else { return }
-        if doc.editing { return say("Vänta tills Stämma har skrivit klart.") }
+        if doc.editing { return say("Vänta tills Duet har skrivit klart.") }
         guard doc.text == seen, let text = DocText.toggle(doc.text, line: line) else { return }
         docs[id]?.text = text
         docs[id]?.version = doc.version + 1

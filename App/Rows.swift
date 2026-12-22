@@ -655,7 +655,7 @@ private struct DocCard: View {
         .cardSurface()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel((doc?.title ?? message.text) + ", dokument")
-        .accessibilityValue(doc?.editing == true ? "Stämma skriver" : "")
+        .accessibilityValue(doc?.editing == true ? "Duet skriver" : "")
         .accessibilityAddTraits(.isButton)
     }
 
@@ -687,7 +687,7 @@ private struct DocCard: View {
                     Text(doc?.title ?? message.text).font(Look.sans(16, .semibold, relativeTo: .headline)).lineLimit(1)
                     HStack(spacing: 6) {
                         if doc?.editing == true { BeatDot() }
-                        Text(doc.map { $0.editing ? "Stämma skriver" : "Uppdaterad " + Clock.ago($0.updatedAt) } ?? "Finns inte kvar")
+                        Text(doc.map { $0.editing ? "Duet skriver" : "Uppdaterad " + Clock.ago($0.updatedAt) } ?? "Finns inte kvar")
                     }
                     .font(Look.sans(13.5, relativeTo: .footnote))
                     .foregroundStyle(Look.muted)

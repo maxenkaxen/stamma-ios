@@ -223,7 +223,7 @@ private struct DocSheet: View {
     private func status(_ doc: Doc) -> some View {
         HStack(spacing: 7) {
             if doc.editing { BeatDot() }
-            Text(doc.editing ? "Stämma skriver" : "Uppdaterad " + Clock.ago(doc.updatedAt))
+            Text(doc.editing ? "Duet skriver" : "Uppdaterad " + Clock.ago(doc.updatedAt))
         }
         .font(Look.sans(14, relativeTo: .footnote))
         .foregroundStyle(doc.editing ? Look.accentText : Look.faint)

@@ -262,7 +262,7 @@ struct WaitDots: View {
         .padding(.vertical, 15)
         .background(Look.bubble, in: .rect(cornerRadius: 19))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Stämma skriver")
+        .accessibilityLabel("Duet skriver")
     }
 
     private func dot(_ now: Double, _ index: Double) -> some View {
@@ -334,7 +334,7 @@ private struct MainFace: View {
             }
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .circle)
-            .accessibilityLabel("Prata med Stämma")
+            .accessibilityLabel("Prata med Duet")
             if busy {
                 Text(store.here?.status ?? "Tänker")
                     .font(Look.sans(13, .medium, relativeTo: .footnote))

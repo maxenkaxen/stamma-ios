@@ -108,7 +108,7 @@ void reverse_connection(int result, bool connected, const char *addr) {
 }
 
 /* En telefon som redan är ansluten till klockan behöver inte synas i
-   sökningen. Använd befintlig anslutning bara om Stämmas tjänst finns. */
+   sökningen. Använd befintlig anslutning bara om Duets tjänst finns. */
 bool reverse_scanning(void) { return r.scanning; }
 
 void reverse_try_connected(const char *addr) {
@@ -193,7 +193,7 @@ static void resolve(void) {
     rc=bt_gatt_client_get_service(r.client,SERVICE,&service);
     if (rc || !service) {
         LOG("service %d",rc);
-        /* Den gamla klienten kan ha läst telefonens tjänster innan Stämma hann starta dem:
+        /* Den gamla klienten kan ha läst telefonens tjänster innan Duet hann starta dem:
            skapa en ny var fjärde gång, så att en pågående sökning hinner bli klar. */
         if (r.quiet && ++r.tries%4==0) { bt_gatt_client_destroy(r.client); r.client=NULL; }
         return;
@@ -222,7 +222,7 @@ void reverse_tick(double now) {
         r.expires=0;
     } else if (r.expires && now>r.expires) {
         failure(r.writing ? "Ljudet kom inte fram." : r.sent_code ? "Tiden gick ut. Sök igen." :
-                "Välj Anslut från klockan i Stämma på telefonen. Tryck sedan här.");
+                "Välj Anslut från klockan i Duet på telefonen. Tryck sedan här.");
     } else if (!r.scanning && !r.listening && now>=r.check) {
         r.check=now+1;
         resolve();

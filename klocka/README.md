@@ -1,16 +1,16 @@
-# Stämma på Galaxy Watch Active
+# Duet på Galaxy Watch Active
 
-För SM-R500 med Tizen 5.5 och rund skärm på 360 × 360. Öppna Stämma på klockan och i den parkopplade mobilen. Tillåt Bluetooth och mikrofon när du får frågan.
+För SM-R500 med Tizen 5.5 och rund skärm på 360 × 360. Öppna Duet på klockan och i den parkopplade mobilen. Tillåt Bluetooth och mikrofon när du får frågan.
 
 - Håll in skärmen eller övre knappen. Prata efter vibrationen och släpp när du är klar, senast efter 60 sekunder. Håll in igen för en följdfråga.
 - Tryck eller svep i sidled för att bläddra i svaret. Bakåt stoppar ett pågående svar. Svep nedåt från start eller ett svar för att börja om.
-- Svep uppåt och tryck på en tråd. En rörlig linje betyder att Stämma arbetar. Orange prick betyder att du behövs, vit prick att det finns något oläst.
+- Svep uppåt och tryck på en tråd. En rörlig linje betyder att Duet arbetar. Orange prick betyder att du behövs, vit prick att det finns något oläst.
 - Svep åt vänster från start för att läsa förslag. Skriv eventuell sexsiffrig kod i mobilen. Tryck på **Välj svar** på sista sidan, håll in **Ja** eller **Nej** tills ringen är full och släpp. Svep åt vänster för nästa förslag. Efter två minuter behöver du hämta förslaget igen.
 - Tryck på en notis för att läsa den och be mobilen öppna den.
 
 ## Bluetooth
 
-Stämma har eget paket och egna UUID:er. Vid appbyte släpper Stämma annonseringen och en oanvänd GATT-server. En etablerad länk hålls öppen för notiser. I förgrunden försöker Stämma igen om servern är upptagen.
+Duet har eget paket och egna UUID:er. Vid appbyte släpper Duet annonseringen och en oanvänd GATT-server. En etablerad länk hålls öppen för notiser. I förgrunden försöker Duet igen om servern är upptagen.
 
 Om klockan inte hittas kan mobilen vara server. Välj **Anslut från klockan** i mobilen och **Sök iPhone** på klockan. Bekräfta först på mobilen och sedan på klockan om de fyra siffrorna stämmer. På den vägen används `P` för jämförelsekoden före parkoppling och för delsvar efteråt.
 

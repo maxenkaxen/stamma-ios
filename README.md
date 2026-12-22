@@ -1,4 +1,4 @@
-# Stämma
+# Duet
 
 En personlig assistent i mobilen och på en Galaxy Watch Active. Servern finns inte i det här repot.
 

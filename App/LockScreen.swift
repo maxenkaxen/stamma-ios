@@ -112,7 +112,7 @@ final class LockScreen {
                 return update(live, thread)
             }
             guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-            let attributes = StammaActivity(thread: thread.id, title: thread.main ? "Stämma" : thread.title, since: Date())
+            let attributes = StammaActivity(thread: thread.id, title: thread.main ? "Duet" : thread.title, since: Date())
             let state = StammaActivity.ContentState(doing: thread.status ?? "Tänker")
             _ = try? Activity.request(attributes: attributes, content: ActivityContent(state: state, staleDate: nil))
             tick()
@@ -155,7 +155,7 @@ final class LockScreen {
         defer { errand.end() }
         let raw = message?.data.waiting ?? message?.text ?? thread.last
         let body = DocText.plain(raw, limit: 240)
-        let title = thread.main ? "Stämma" : thread.title
+        let title = thread.main ? "Duet" : thread.title
         guard let live = activity(thread.id) else {
             return await LocalAlerts.notify(thread: thread.id, title: title, body: body)
         }

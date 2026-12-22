@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<manifest xmlns="http://tizen.org/ns/packages" api-version="5.5" package="se.stamma.klocka" version="1.0.0">
+<manifest xmlns="http://tizen.org/ns/packages" api-version="5.5" package="se.stamma.klocka" version="1.0.1">
     <profile name="wearable"/>
     <ui-application appid="se.stamma.klocka" exec="stammaklocka" type="capp" multiple="false" taskmanage="true" nodisplay="false" launch_mode="single">
         <icon>stammaklocka.png</icon>
-        <label>Stämma</label>
+        <label>Duet</label>
         <background-category value="iot-communication"/>
     </ui-application>
     <privileges>

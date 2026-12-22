@@ -136,7 +136,7 @@ int main(void) {
     picture("notis",INFO,.3f,0,"Tåget går från spår 7. Det är dags att gå.");
     picture("delsvar",STREAM,.75f,0,"Det finns två direkttåg på morgonen. Det första");
     picture("langt",RESULT,0,0,"På lördagen öppnar museet klockan 9. Gå genom parken efter frukost, så hinner du se trädgården innan det blir mycket folk. Köp gärna biljetter i förväg.");
-    picture("fel",PROBLEM,.6f,0,"Ge Stämma tillgång till mikrofonen i klockans inställningar.");
+    picture("fel",PROBLEM,.6f,0,"Ge Duet tillgång till mikrofonen i klockans inställningar.");
     picture("vantar",WAIT,0,0,NULL);
     picture("kod",CODE,.7f,0,NULL);
     strcpy(v.code,"123456");

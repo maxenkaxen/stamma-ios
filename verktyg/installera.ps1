@@ -1,4 +1,4 @@
-# Hämtar senaste gröna bygget av Stämma och lägger in det på telefonen genom Sideloadly, över wifi.
+# Hämtar senaste gröna bygget av Duet och lägger in det på telefonen genom Sideloadly, över wifi.
 #   pwsh -File verktyg\installera.ps1          hämta och installera
 #   pwsh -File verktyg\installera.ps1 -Prov    allt utom att trycka Start
 # Skriver aldrig in lösenord eller koder och svarar aldrig på Sideloadlys frågor: då stannar det och säger till.

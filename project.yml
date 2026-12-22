@@ -17,15 +17,15 @@ targets:
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: Stämma
+        CFBundleDisplayName: Duet
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CADisableMinimumFrameDurationOnPhone: true
-        NSCameraUsageDescription: Du kan ta en bild och skicka den till Stämma.
-        NSMicrophoneUsageDescription: Stämma lyssnar bara när du själv startar rösten.
-        NSSpeechRecognitionUsageDescription: Det du säger görs om till text som skickas till Stämma.
+        NSCameraUsageDescription: Du kan ta en bild och skicka den till Duet.
+        NSMicrophoneUsageDescription: Duet lyssnar bara när du själv startar rösten.
+        NSSpeechRecognitionUsageDescription: Det du säger görs om till text som skickas till Duet.
         NSSupportsLiveActivities: true
-        NSBluetoothAlwaysUsageDescription: Stämma pratar med din klocka över Bluetooth när du slår på det.
+        NSBluetoothAlwaysUsageDescription: Duet pratar med din klocka över Bluetooth när du slår på det.
         # bluetooth-central: klockan kan väcka appen när telefonen är låst. audio: svaret kan läsas upp då.
         UIBackgroundModes: [bluetooth-central, bluetooth-peripheral, audio]
         CFBundleURLTypes:
@@ -48,7 +48,7 @@ targets:
     info:
       path: Island-Info.plist
       properties:
-        CFBundleDisplayName: Stämma
+        CFBundleDisplayName: Duet
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:

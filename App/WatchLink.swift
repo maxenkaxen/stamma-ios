@@ -198,7 +198,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
             guard central === self.central, enabled, !incoming else { return }
             switch state {
             case .poweredOn: find()
-            case .unauthorized: status = "Tillåt Bluetooth för Stämma i Inställningar"
+            case .unauthorized: status = "Tillåt Bluetooth för Duet i Inställningar"
             case .poweredOff: status = "Bluetooth är avstängt"
             default: status = "Bluetooth är inte redo"
             }
@@ -290,16 +290,16 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         writes.removeAll()
         probes = 0
         connected.delegate = self
-        status = "Söker Stämma på klockan"
+        status = "Söker Duet på klockan"
         connected.discoverServices([Self.service])
     }
 
-    /// Klockan kan vara ansluten innan Stämma har startat på den. Först snabba försök, sedan var 20:e sekund.
+    /// Klockan kan vara ansluten innan Duet har startat på den. Först snabba försök, sedan var 20:e sekund.
     private func again(_ found: CBPeripheral, _ reason: String) {
         if attempts < 3 || attempts % 10 == 0 { note(reason) }
         retrying?.cancel()
         attempts += 1
-        status = attempts <= 3 ? "Söker igen" : "Öppna Stämma på klockan en gång."
+        status = attempts <= 3 ? "Söker igen" : "Öppna Duet på klockan en gång."
         let delay = attempts <= 3 ? attempts : 20
         retrying = Task { [weak self, weak found] in
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
@@ -432,7 +432,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     /// Ett ärende i taget åt klockan, med bakgrundstid så att det hinner klart när telefonen är låst.
     private func errand(_ work: @escaping @MainActor (Server) async throws -> Void) {
         guard errandTask == nil else { return }
-        guard let server = Keychain.load() else { return send("F", "Koppla Stämma i mobilen först.") }
+        guard let server = Keychain.load() else { return send("F", "Koppla Duet i mobilen först.") }
         errandTask = Task {
             let time = Errand("klocka")
             defer {
@@ -725,7 +725,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
 
     private func ask(_ text: String, in place: String, turn current: Int) async {
         guard current == turn, !Task.isCancelled else { return }
-        guard let server = Keychain.load() else { return fail("Koppla Stämma i mobilen först.") }
+        guard let server = Keychain.load() else { return fail("Koppla Duet i mobilen först.") }
         var answer = ""
         var sent = Date.distantPast
         var finished = false
@@ -898,7 +898,7 @@ struct WatchPage: View {
                     }
                 }
             } footer: {
-                Text("Öppna Stämma på klockan. Håll in skärmen eller övre knappen, prata och släpp. Svep uppåt för trådar och åt vänster för det som väntar på ditt ja.")
+                Text("Öppna Duet på klockan. Håll in skärmen eller övre knappen, prata och släpp. Svep uppåt för trådar och åt vänster för det som väntar på ditt ja.")
             }
             if link.enabled {
                 Section {

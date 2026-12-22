@@ -134,7 +134,7 @@ struct MachineCard: View {
     }
 }
 
-/// Stämma frågar innan något skickas, köps eller tas bort. Bara knappen räknas som ett ja.
+/// Duet frågar innan något skickas, köps eller tas bort. Bara knappen räknas som ett ja.
 struct ApproveCard: View {
     let store: Store
     let message: Message
@@ -246,7 +246,7 @@ struct MachineView: View {
         case .yours: return ("Du styr", Look.accentText)
         case .waiting: return (machine.reason ?? "Behöver dig", Look.amber)
         case .done: return ("Vilar", Look.muted)
-        default: return (machine.step ?? "Stämma jobbar", Look.blue)
+        default: return (machine.step ?? "Duet jobbar", Look.blue)
         }
     }
 
@@ -418,7 +418,7 @@ struct MachineView: View {
                 guard tapped, mine else { return }
                 if reply.typing == true { startTyping(hidden: reply.secret == true) } else if typing { stopTyping() }
             } catch ServerError.refused(let code, let text) {
-                // 409: Stämma har redan tagit tillbaka webbläsaren.
+                // 409: Duet har redan tagit tillbaka webbläsaren.
                 if code != 409 { store.say(text) }
             } catch {
                 store.say("Det nådde inte fram till sidan.")

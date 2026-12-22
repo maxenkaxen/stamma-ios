@@ -69,7 +69,7 @@ final class WatchReceiver: NSObject, CBPeripheralManagerDelegate {
     private func advertise() {
         guard let radio, radio.state == .poweredOn, !radio.isAdvertising else { return }
         radio.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [WatchLink.service]])
-        owner?.state(bridged ? "Ansluten. Öppna Stämma på klockan." : "Tryck på Sök iPhone på klockan. Ha den här sidan öppen.")
+        owner?.state(bridged ? "Ansluten. Öppna Duet på klockan." : "Tryck på Sök iPhone på klockan. Ha den här sidan öppen.")
     }
 
     nonisolated func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) {

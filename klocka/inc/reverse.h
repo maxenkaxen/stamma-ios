@@ -15,7 +15,7 @@ bool reverse_writing(void);
 bool reverse_soft(const uint8_t *packet, size_t length);
 unsigned reverse_mtu(void);
 void reverse_accept(void);
-/* Telefonen har redan anslutit: använd Stämmas tjänst i telefonen över samma länk. */
+/* Telefonen har redan anslutit: använd Duets tjänst i telefonen över samma länk. */
 void reverse_attach(LinkCallback cb, const char *addr);
 /* Sant medan kopplingen sätts upp; inte när den är klar. */
 bool reverse_busy(void);

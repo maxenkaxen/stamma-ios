@@ -1,4 +1,4 @@
-# Regler för alla som kodar i Stämma (Claude, ChatGPT/Codex, Gemini)
+# Regler för alla som kodar i Duet (Claude, ChatGPT/Codex, Gemini)
 
 Det här repot är **publikt på GitHub**. Allt som committas kan läsas av vem som helst, för alltid, även om det tas bort senare.
 

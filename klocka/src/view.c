@@ -99,13 +99,13 @@ void view_labels(const View *v, Measure measure, Label *l) {
     memset(l,0,LABELS*sizeof *l);
     switch (v->phase) {
     case WAIT:
-        label(l,"Öppna Stämma i mobilen",21,239,CREAM);
+        label(l,"Öppna Duet i mobilen",21,239,CREAM);
         label(l+1,"Sök iPhone",22,286,CLAY);
         break;
     case SCAN: label(l,"Söker iPhone",23,265,CREAM); break;
     case CODE: case CONFIRM: case VERIFY:
         label(l,v->code,44,225,CREAM);
-        label(l+1,v->phase==VERIFY ? "Skriv i Stämma i mobilen" :
+        label(l+1,v->phase==VERIFY ? "Skriv i Duet i mobilen" :
                   v->phase==CODE ? "Bekräfta på iPhone" : "Tryck om de stämmer",19,278,MUTED);
         break;
     case FETCH:

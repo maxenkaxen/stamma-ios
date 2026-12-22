@@ -418,11 +418,11 @@ static void post_notice(const char *msg) {
         report_notice(err ? err : -1001);
         return;
     }
-    /* Notisen tänder skärmen. Stämma ska inte lägga sig ovanpå den då. */
+    /* Notisen tänder skärmen. Duet ska inte lägga sig ovanpå den då. */
     app.reopen_on_wake=false;
     if (app.wake_timer) { ecore_timer_del(app.wake_timer); app.wake_timer=NULL; }
     app_control_h open=NULL;
-    notification_set_text(n,NOTIFICATION_TEXT_TYPE_TITLE,*head ? head : "Stämma",NULL,NOTIFICATION_VARIABLE_TYPE_NONE);
+    notification_set_text(n,NOTIFICATION_TEXT_TYPE_TITLE,*head ? head : "Duet",NULL,NOTIFICATION_VARIABLE_TYPE_NONE);
     notification_set_text(n,NOTIFICATION_TEXT_TYPE_CONTENT,sep+1,NULL,NOTIFICATION_VARIABLE_TYPE_NONE);
     notification_set_vibration(n,NOTIFICATION_VIBRATION_TYPE_DEFAULT,NULL);
     notification_set_display_applist(n,NOTIFICATION_DISPLAY_APP_ALL|NOTIFICATION_DISPLAY_APP_ACTIVE);
@@ -645,7 +645,7 @@ static void permitted(ppm_call_cause_e cause, ppm_request_result_e result, const
         LOG("microphone permission granted");
         mic_warm();
         show(view.linked ? IDLE : WAIT,NULL);
-    } else show(PROBLEM,"Ge Stämma tillgång till mikrofonen i klockans inställningar.");
+    } else show(PROBLEM,"Ge Duet tillgång till mikrofonen i klockans inställningar.");
 }
 
 static bool microphone_allowed(void) {
@@ -659,7 +659,7 @@ static bool microphone_allowed(void) {
             app.asked=false;
         }
     }
-    show(PROBLEM,"Tillåt mikrofonen för Stämma i klockans inställningar.");
+    show(PROBLEM,"Tillåt mikrofonen för Duet i klockans inställningar.");
     return false;
 }
 
@@ -911,7 +911,7 @@ static Eina_Bool tick(void *data) {
     }
     if ((view.phase==FETCH || view.phase==VERIFY) && now>=app.deadline) {
         display_lock(false);
-        show(INFO,"Öppna Stämma i mobilen och försök igen.");
+        show(INFO,"Öppna Duet i mobilen och försök igen.");
     }
     if ((view.phase==CARD || view.phase==DECIDE) && awake_time()>=app.card_until) {
         display_lock(false);
@@ -1094,7 +1094,7 @@ static Eina_Bool hardware(void *data, int type, void *event) {
 }
 
 static bool create(void *data) {
-    app.win=elm_win_util_standard_add("stammaklocka","Stämma");
+    app.win=elm_win_util_standard_add("stammaklocka","Duet");
     if (!app.win) return false;
     elm_win_autodel_set(app.win,EINA_TRUE);
     elm_win_indicator_mode_set(app.win,ELM_WIN_INDICATOR_HIDE);

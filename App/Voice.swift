@@ -94,7 +94,7 @@ final class Ear {
         case notAllowed, unavailable
         var errorDescription: String? {
             switch self {
-            case .notAllowed: "Tillåt mikrofon och taligenkänning för Stämma i Inställningar."
+            case .notAllowed: "Tillåt mikrofon och taligenkänning för Duet i Inställningar."
             case .unavailable: "Mikrofonen gick inte att starta. Försök igen."
             }
         }

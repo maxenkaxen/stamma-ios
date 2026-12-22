@@ -42,7 +42,7 @@ try {
         throw 'Kunde inte signera paketet i Tizen Studio'
     }
     $pkg = @(Get-ChildItem -LiteralPath "$folder\Release" -Filter 'se.stamma.klocka-*-arm.tpk')
-    if ($pkg.Count -ne 1) { throw 'Hittade inte ett unikt paket för Stämma' }
+    if ($pkg.Count -ne 1) { throw 'Hittade inte ett unikt paket för Duet' }
     Write-Output $pkg[0].FullName
 } finally {
     Pop-Location

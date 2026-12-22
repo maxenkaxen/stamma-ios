@@ -371,7 +371,7 @@ void link_tick(double now) {
         else b.event(SEARCHING,NULL);
     }
     /* iPhone ser inte klockans tjänst, men telefonen håller ändå länken öppen.
-       Använd då Stämmas tjänst i telefonen över samma länk, med glesare försök när den saknas. */
+       Använd då Duets tjänst i telefonen över samma länk, med glesare försök när den saknas. */
     if (!b.subscribed && !b.pending && !b.probing && now>=b.attach_at) {
         if (b.attach_gap<3) b.attach_gap=3;
         /* Nästa försök räknas från när det här har gett upp (högst 12 s). */

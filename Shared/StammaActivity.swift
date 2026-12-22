@@ -1,7 +1,7 @@
 import ActivityKit
 import Foundation
 
-/// Det som låsskärmen och Dynamic Island visar medan Stämma jobbar.
+/// Det som låsskärmen och Dynamic Island visar medan Duet jobbar.
 struct StammaActivity: ActivityAttributes {
     struct ContentState: Codable, Hashable {
         var doing: String
