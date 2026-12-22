@@ -57,12 +57,12 @@ enum WatchPacket: Equatable {
     case choose(Int)
 
     init?(_ data: Data) {
+        guard data.count <= 512, let op = data.first else { return nil }
         let bytes = [UInt8](data)
-        guard let op = bytes.first else { return nil }
         let rest = Array(bytes.dropFirst())
         let text = String(bytes: rest, encoding: .ascii) ?? ""
         switch op {
-        case 0x02 where rest.count >= 1: self = .audio(seq: rest[0], adpcm: Data(rest.dropFirst()))
+        case 0x02 where rest.count > 1: self = .audio(seq: rest[0], adpcm: Data(rest.dropFirst()))
         case 0x11, 0x12:
             guard rest.count == 16, text.count == 16, text.allSatisfy(\.isHexDigit) else { return nil }
             self = .decide(text, op == 0x11)
@@ -93,11 +93,18 @@ enum WatchPacket: Equatable {
 }
 
 enum WatchText {
+    private static func prefix(_ text: String, bytes limit: Int) -> String {
+        var bytes = Array(text.utf8.prefix(limit))
+        while String(bytes: bytes, encoding: .utf8) == nil { bytes.removeLast() }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
     /// Gemener betyder att mer text följer. Klockan sätter ihop byten innan den läser UTF-8.
     static func frames(_ kind: Character, _ text: String, limit: Int) -> [Data] {
         guard limit >= 2, let end = kind.asciiValue else { return [] }
-        var bytes = Array(text.utf8.prefix(511))
-        while String(bytes: bytes, encoding: .utf8) == nil { bytes.removeLast() }
+        let bytes: [UInt8] = prefix(text, bytes: 511).utf8.map { byte in
+            byte == 127 || (byte < 32 && byte != 9 && byte != 10 && byte != 13) ? 32 : byte
+        }
         var packets: [Data] = []
         var offset = 0
         repeat {
@@ -114,7 +121,7 @@ enum WatchText {
     /// Klockan delar texten vid `|`, så titeln får inte innehålla något.
     static func notice(_ id: Int, title: String, body: String) -> String {
         let head = title.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "|", with: "/").prefix(60)
-        return "\(id)|\(head)|" + body.replacingOccurrences(of: "\n", with: " ")
+        return "\(id)|\(prefix(String(head), bytes: 95))|" + body.replacingOccurrences(of: "\n", with: " ")
     }
 
     /// En rad per tråd: siffran, ett tecken för läget och titeln. `*` jobbar, `?` behöver dig, `+` har nytt.
@@ -122,7 +129,9 @@ enum WatchText {
         threads.prefix(6).enumerated().map { index, thread in
             let state = thread.needs ? "?" : thread.busy ? "*" : thread.unread > 0 ? "+" : "."
             let title = thread.title.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-            return "\(index)" + state + (title.isEmpty ? "Tråd" : String(title.prefix(30)))
+            // Alla sex rader måste få plats i klockans 511 byte.
+            let short = prefix(String(title.prefix(30)), bytes: 82)
+            return "\(index)" + state + (short.isEmpty ? "Tråd" : short)
         }.joined(separator: "\n")
     }
 }
@@ -155,6 +164,7 @@ struct WatchProposal {
 
     private static func hidden(_ scalar: Unicode.Scalar) -> Bool {
         if scalar.value < 32 { return ![9, 10, 13].contains(scalar.value) }
+        if scalar.value == 127 { return true }
         return (0x202A...0x202E).contains(scalar.value) || (0x2066...0x2069).contains(scalar.value)
     }
 

@@ -239,7 +239,8 @@ private struct SentPictures: View {
         HStack(spacing: 6) {
             ForEach(Array(paths.enumerated()), id: \.offset) { _, path in
                 RemotePicture(path: path)
-                    .frame(width: paths.count == 1 ? 200 : 118, height: paths.count == 1 ? 200 : 118)
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(maxWidth: paths.count == 1 ? 200 : 118)
                     .clipShape(.rect(cornerRadius: 18))
             }
         }
@@ -255,6 +256,8 @@ struct RemotePicture: View {
     @State private var image: UIImage?
     private static let cache = NSCache<NSString, UIImage>()
 
+    static func clearCache() { cache.removeAllObjects() }
+
     var body: some View {
         Rectangle()
             .fill(Look.panel)
@@ -265,19 +268,20 @@ struct RemotePicture: View {
     }
 
     private func load() async {
-        let key = String(path.prefix(200) + "\(path.count)") as NSString
+        let key = path as NSString
         if let known = Self.cache.object(forKey: key) {
             image = known
             return
         }
+        image = nil
         var data: Data?
         if path.hasPrefix("data:"), let comma = path.firstIndex(of: ",") {
             data = Data(base64Encoded: String(path[path.index(after: comma)...]))
         } else if path.hasPrefix("/api/files/") {
             data = try? await backend?.file(path)
         }
-        guard let data, let found = await UIImage(data: data)?.byPreparingForDisplay() else { return }
-        Self.cache.setObject(found, forKey: key)
+        guard let data, let found = await UIImage(data: data)?.byPreparingForDisplay(), !Task.isCancelled else { return }
+        if !path.hasPrefix("data:") { Self.cache.setObject(found, forKey: key) }
         image = found
     }
 }
@@ -713,9 +717,9 @@ struct HoldMenu: View {
         GeometryReader { area in
             let home = area.frame(in: .global)
             let menuHeight: CGFloat = mine ? 166 : 236
-            let bubble = min(held.frame.height, home.height * 0.4)
-            let lowest = home.height - menuHeight - bubble - 40
-            let y = min(max(60, held.frame.minY - home.minY), max(60, lowest))
+            let space = max(0, home.height - menuHeight)
+            let bubble = min(held.frame.height, home.height * 0.4, space)
+            let y = min(max(60, held.frame.minY - home.minY), space - bubble)
             ZStack(alignment: .topLeading) {
                 Rectangle()
                     .fill(.ultraThinMaterial)

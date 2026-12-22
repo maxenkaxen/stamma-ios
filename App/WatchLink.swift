@@ -10,11 +10,11 @@ import UIKit
 final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     static let shared = WatchLink()
 
-    nonisolated static let service = CBUUID(string: "B41C5A01-6F0D-4C57-9A3E-5D2F7C1E8A10")
+    static let service = CBUUID(string: "B41C5A01-6F0D-4C57-9A3E-5D2F7C1E8A10")
     /// Klockan till telefonen.
-    nonisolated static let speech = CBUUID(string: "B41C5A02-6F0D-4C57-9A3E-5D2F7C1E8A10")
+    static let speech = CBUUID(string: "B41C5A02-6F0D-4C57-9A3E-5D2F7C1E8A10")
     /// Telefonen till klockan.
-    nonisolated static let reply = CBUUID(string: "B41C5A03-6F0D-4C57-9A3E-5D2F7C1E8A10")
+    static let reply = CBUUID(string: "B41C5A03-6F0D-4C57-9A3E-5D2F7C1E8A10")
 
     private enum Key {
         static let on = "klocka.pa"
@@ -41,6 +41,8 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     @ObservationIgnored private var central: CBCentralManager?
     @ObservationIgnored private var device: CBPeripheral?
     @ObservationIgnored private var output: CBCharacteristic?
+    @ObservationIgnored private var writes: [Data] = []
+    @ObservationIgnored private var probes = 0
     @ObservationIgnored private var receiver: WatchReceiver?
     @ObservationIgnored private var attempts = 0
     @ObservationIgnored private var retrying: Task<Void, Never>?
@@ -58,6 +60,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     // Notiser
     @ObservationIgnored private var noticing: Task<Void, Never>?
     @ObservationIgnored private var lastWake = Date.distantPast
+    @ObservationIgnored private var answered: [String: Double] = [:]
 
     // Ett pågående tal
     @ObservationIgnored private var decoder = WatchAudio()
@@ -101,6 +104,16 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         }
     }
 
+    func unpair() {
+        setEnabled(false)
+        revoke()
+        thread = ChatThread.mainID
+        listed = []
+        answered = [:]
+        UserDefaults.standard.removeObject(forKey: Key.notices)
+        UserDefaults.standard.removeObject(forKey: Key.device)
+    }
+
     private func start() {
         guard central == nil else { return }
         status = "Startar Bluetooth"
@@ -112,8 +125,6 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
 
     private func disconnect() {
         retrying?.cancel()
-        noticing?.cancel()
-        noticing = nil
         digits = nil
         receiver?.close()
         receiver = nil
@@ -125,6 +136,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         }
         device = nil
         output = nil
+        writes.removeAll()
         cancelSpeech()
     }
 
@@ -225,9 +237,8 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
 
     private func dropped() {
         closeBridge()
-        noticing?.cancel()
-        noticing = nil
         output = nil
+        writes.removeAll()
         cancelSpeech()
     }
 
@@ -276,6 +287,8 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         retrying?.cancel()
         attempts = 0
         output = nil
+        writes.removeAll()
+        probes = 0
         connected.delegate = self
         status = "Söker Stämma på klockan"
         connected.discoverServices([Self.service])
@@ -328,7 +341,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
             }
             output = answer
             status = "Ansluter ljudet"
-            if sound.isNotifying { connected(found) } else { found.setNotifyValue(true, for: sound) }
+            if sound.isNotifying { connected(found); ready() } else { found.setNotifyValue(true, for: sound) }
         }
     }
 
@@ -347,20 +360,32 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         UserDefaults.standard.set(found.identifier.uuidString, forKey: Key.device)
         status = "Redo. Håll in på klockan och prata."
         note("Klockan är ansluten")
-        ready()
     }
 
     nonisolated func peripheral(_ found: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         MainActor.assumeIsolated {
-            guard found === device, characteristic.uuid == Self.speech, error == nil, let data = characteristic.value else { return }
+            guard found === device, receiver == nil, characteristic.uuid == Self.speech, error == nil, let data = characteristic.value else { return }
+            // Klockan hittar telefonen med två prov innan den kan ta emot svar.
+            if data.count == 1, data.first == 0 {
+                probes += 1
+                if probes == 2 { ready() }
+                return
+            }
             receive(data)
         }
     }
 
     nonisolated func peripheral(_ found: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         MainActor.assumeIsolated {
-            guard found === device, let error else { return }
-            note("Svaret nådde inte klockan. " + error.localizedDescription)
+            guard found === device, characteristic === output, !writes.isEmpty else { return }
+            writes.removeFirst()
+            if let error {
+                writes.removeAll()
+                proposal = nil
+                note("Svaret nådde inte klockan. " + error.localizedDescription)
+            } else if let next = writes.first {
+                found.writeValue(next, for: characteristic, type: .withResponse)
+            }
         }
     }
 
@@ -374,12 +399,15 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     private func send(_ kind: Character, _ text: String) {
         if let receiver { return receiver.send(kind, text) }
         guard let device, let output, device.state == .connected else { return }
-        let room = min(512, device.maximumWriteValueLength(for: .withResponse))
-        for packet in WatchText.frames(kind, text, limit: room) { device.writeValue(packet, for: output, type: .withResponse) }
+        // Klockan tar bara emot skrivningar med offset noll, alltså högst en ATT-ram.
+        let room = min(512, device.maximumWriteValueLength(for: .withoutResponse), device.maximumWriteValueLength(for: .withResponse))
+        let idle = writes.isEmpty
+        writes.append(contentsOf: WatchText.frames(kind, text, limit: room))
+        if idle, let first = writes.first { device.writeValue(first, for: output, type: .withResponse) }
     }
 
     func receive(_ data: Data) {
-        guard enabled, let packet = WatchPacket(data) else { return }
+        guard enabled, watchID != nil, let packet = WatchPacket(data) else { return }
         switch packet {
         case .start: begin()
         case .audio(let seq, let adpcm): hear(seq, adpcm)
@@ -409,9 +437,13 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
             let time = Errand("klocka")
             defer {
                 time.end()
-                errandTask = nil
+                if !Task.isCancelled { errandTask = nil }
             }
-            do { try await work(server) } catch is CancellationError {} catch {
+            do {
+                try Task.checkCancellation()
+                try await work(server)
+            } catch is CancellationError {} catch {
+                guard !Task.isCancelled else { return }
                 send("F", (error as? LocalizedError)?.errorDescription ?? "Det gick inte. Prova igen.")
             }
         }
@@ -424,6 +456,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     private func listThreads() {
         errand { [self] server in
             let rows = Array(sorted(try await server.state().threads).prefix(6))
+            try Task.checkCancellation()
             listed = rows.map(\.id)
             send("L", WatchText.threads(rows))
         }
@@ -432,6 +465,8 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     // MARK: Förslag. Klockan måste godkännas med en kod innan den får svara ja.
 
     func revoke() {
+        errandTask?.cancel()
+        errandTask = nil
         UserDefaults.standard.removeObject(forKey: Key.trusted)
         WatchReceiver.forgetWatch()
         trusted = nil
@@ -479,6 +514,8 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         guard isTrusted() else { return }
         errand { [self] server in
             let all = try await waiting(server)
+            try Task.checkCancellation()
+            guard let id = watchID, trusted == id else { return }
             guard !all.isEmpty else { return send("A", "Inget väntar på dig.") }
             var index = 0
             if next, let lastShown, let old = all.firstIndex(where: { $0.id == lastShown }) { index = (old + 1) % all.count }
@@ -497,10 +534,13 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         guard isTrusted() else { return }
         errand { [self] server in
             let current = try await waiting(server).first { $0.id == shown?.message.id }
+            try Task.checkCancellation()
+            guard let id = watchID, trusted == id else { return }
             guard let shown, shown.accepts(tag, current: current, now: Date()) else {
                 return send("A", "Förslaget har ändrats eller gått ut. Öppna det igen.")
             }
             let reply = try await server.act(shown.message.id, ["state": yes ? "yes" : "no"])
+            try Task.checkCancellation()
             send("A", reply.message.state == "yes" ? "Godkänt" : reply.message.state == "no" ? "Nekat" : "Se resultatet i mobilen.")
         }
     }
@@ -509,7 +549,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
 
     /// Klockan väcker telefonen med jämna mellanrum. Då hämtas det som är nytt, högst var 30:e sekund.
     private func wake(force: Bool = false) {
-        guard noticing == nil, force || Date().timeIntervalSince(lastWake) >= 30, let server = Keychain.load() else { return }
+        guard watchID != nil, noticing == nil, force || Date().timeIntervalSince(lastWake) >= 30, let server = Keychain.load() else { return }
         lastWake = Date()
         noticing = Task {
             let time = Errand("notiser")
@@ -519,7 +559,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
             }
             let after = UserDefaults.standard.double(forKey: Key.after)
             guard let notices = try? await server.notices(after: after), !notices.isEmpty else { return }
-            for notice in notices.suffix(5) {
+            for notice in notices.sorted(by: { $0.at < $1.at }) {
                 // Stör inte mitt i ett tal eller ett svar.
                 var waited = 0
                 while request != nil || asking != nil, waited < 120 {
@@ -527,7 +567,12 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
                     waited += 1
                 }
                 guard watchID != nil, !Task.isCancelled else { return }
+                if let shown = answered[notice.threadId], notice.at <= shown, !notice.needs {
+                    UserDefaults.standard.set(notice.at, forKey: Key.after)
+                    continue
+                }
                 await LocalAlerts.notify(thread: notice.threadId, title: notice.title, body: notice.body)
+                guard !Task.isCancelled else { return }
                 if UIApplication.shared.applicationState != .active {
                     send("N", WatchText.notice(remember(notice.threadId), title: notice.title, body: notice.body))
                 }
@@ -564,6 +609,8 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     // MARK: Ett tal
 
     private func begin() {
+        errandTask?.cancel()
+        errandTask = nil
         proposal = nil
         challenge = nil
         awaitingCode = false
@@ -611,7 +658,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     }
 
     private func hear(_ seq: UInt8, _ adpcm: Data) {
-        guard let request else { return }
+        guard let request, released == nil else { return }
         if seq != nextSeq { lost += Int(seq &- nextSeq) }
         nextSeq = seq &+ 1
         bytes += adpcm.count
@@ -677,6 +724,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     }
 
     private func ask(_ text: String, in place: String, turn current: Int) async {
+        guard current == turn, !Task.isCancelled else { return }
         guard let server = Keychain.load() else { return fail("Koppla Stämma i mobilen först.") }
         var answer = ""
         var sent = Date.distantPast
@@ -700,6 +748,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
                 }
             }
         } catch ServerError.refused(404, _) {
+            guard current == turn, !Task.isCancelled else { return }
             thread = ChatThread.mainID
             return fail("Tråden finns inte kvar. Nu pratar vi i Allt.")
         } catch {
@@ -709,8 +758,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         guard current == turn, !Task.isCancelled else { return }
         guard finished, !answer.isEmpty else { return fail("Kontakten bröts. Svaret kommer i mobilen.") }
         send("S", answer)
-        // Det som redan visats på klockan ska inte komma som notis också.
-        UserDefaults.standard.set(Clock.now, forKey: Key.after)
+        answered[place] = Clock.now
         if aloud { await speak(answer) }
         guard current == turn else { return }
         release()
@@ -722,7 +770,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         try? session.setActive(true)
         mouth.say(text)
         while mouth.busy {
-            do { try await Task.sleep(for: .milliseconds(200)) } catch { return mouth.stop() }
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
         }
     }
 
@@ -741,11 +789,14 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
 
     func cancelSpeech() {
         turn += 1
+        noticing?.cancel()
+        noticing = nil
         stopRecognition()
         asking?.cancel()
         asking = nil
         mouth.stop()
         errandTask?.cancel()
+        errandTask = nil
         proposal = nil
         challenge = nil
         awaitingCode = false

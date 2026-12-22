@@ -104,9 +104,9 @@ final class Store {
     /// Mina bubblor som servern inte har svarat på än, efter clientId.
     @ObservationIgnored private var pending: [String: Message] = [:]
     /// Gick inte fram, men kan ha hunnit: samma id vid nästa försök ger ingen dubblett.
-    @ObservationIgnored private var unsure: (thread: String, text: String, photos: Int, id: String)?
-    /// Händelser som kom före trådens första hämtning.
-    @ObservationIgnored private var early: [Message] = []
+    @ObservationIgnored private var unsure: [String: (text: String, photos: [Data], reply: String?, doc: String?, id: String)] = [:]
+    @ObservationIgnored private var session = 0
+    @ObservationIgnored private var refreshing = 0
     @ObservationIgnored private var reading = 0
     @ObservationIgnored private(set) var active = true
 
@@ -136,13 +136,17 @@ final class Store {
     // MARK: Koppla
 
     func useDemo() {
+        guard !paired else { return }
+        forgetAll()
         isDemo = true
         backend = Demo()
         follow()
     }
 
     func pair(_ link: PairLink) async throws {
+        let current = session
         let server = try await Server.pair(link)
+        guard current == session else { throw CancellationError() }
         guard Keychain.save(server) else { throw ServerError.refused(0, "Telefonen kunde inte spara kopplingen.") }
         forgetAll()
         isDemo = false
@@ -151,15 +155,31 @@ final class Store {
     }
 
     func unpair() {
-        following?.cancel()
-        if !isDemo { Keychain.save(nil) }
+        if !isDemo {
+            Keychain.save(nil)
+            WatchLink.shared.unpair()
+            LockScreen.shared.clear()
+        }
         forgetAll()
         isDemo = false
         backend = nil
-        LockScreen.shared.clear()
     }
 
     private func forgetAll() {
+        session += 1
+        sleep()
+        active = true
+        toastTimer?.cancel()
+        bannerTimer?.cancel()
+        saving?.cancel()
+        saving = nil
+        toast = nil
+        banner = nil
+        offline = false
+        hasOlder = []
+        fresh = []
+        RemotePicture.clearCache()
+        unsure = [:]
         threads = [:]
         messages = [:]
         docs = [:]
@@ -174,7 +194,6 @@ final class Store {
         talking = false
         menuOpen = false
         pending = [:]
-        early = []
     }
 
     // MARK: Kontakt
@@ -183,14 +202,18 @@ final class Store {
         active = true
         follow()
         seen()
-        LockScreen.shared.clearAnswered()
+        if !isDemo { LockScreen.shared.clearAnswered() }
     }
 
     func sleep() {
         active = false
+        reading += 1
+        refreshing += 1
+        seenTimer?.cancel()
         following?.cancel()
         following = nil
         offlineTimer?.cancel()
+        offlineTimer = nil
     }
 
     private func follow() {
@@ -208,6 +231,7 @@ final class Store {
                         self?.take(event)
                     }
                 } catch ServerError.login {
+                    guard !Task.isCancelled else { return }
                     self?.lostLogin()
                     return
                 } catch {}
@@ -240,10 +264,15 @@ final class Store {
     /// Kör något och visar felet om det inte gick. Svarar nil då.
     @discardableResult
     private func attempt<T>(_ work: () async throws -> T) async -> T? {
-        do { return try await work() } catch is CancellationError { return nil } catch ServerError.login {
-            lostLogin()
+        let current = session
+        do {
+            let result = try await work()
+            return current == session ? result : nil
+        } catch is CancellationError { return nil } catch ServerError.login {
+            if current == session { lostLogin() }
             return nil
         } catch {
+            guard current == session else { return nil }
             say((error as? LocalizedError)?.errorDescription ?? "Det gick inte.")
             return nil
         }
@@ -259,58 +288,101 @@ final class Store {
     }
 
     private func refresh() async {
-        guard let backend, let state = await attempt({ try await backend.state() }) else { return }
-        threads = Dictionary(state.threads.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
-        memory = state.memory
-        settings = state.settings
+        guard active, let backend else { return }
+        refreshing += 1
+        let number = refreshing
+        let oldThreads = threads, oldMachines = machines, oldMemory = memory, oldSettings = settings
+        guard let state = await attempt({ try await backend.state() }), number == refreshing else { return }
+        threads = merged(state.threads, by: \.id, before: oldThreads, now: threads)
+        machines = merged(state.datorer ?? [], by: \.threadId, before: oldMachines, now: machines)
+        if oldMemory == memory { memory = state.memory }
+        if oldSettings == settings { settings = state.settings }
         usage = state.usage
-        machines = Dictionary((state.datorer ?? []).map { ($0.threadId, $0) }, uniquingKeysWith: { $1 })
+        if !isDemo { LockScreen.shared.sync(threads) }
         if threads[at] == nil { at = ChatThread.mainID }
-        messages = messages.filter { $0.key == at }
+        let sending = Set(pending.values.map(\.threadId))
+        messages = messages.filter { $0.key == at || sending.contains($0.key) }
+        hasOlder = hasOlder.intersection([at])
         await read()
+    }
+
+    /// Händelser som kom under hämtningen har företräde, även borttagningar.
+    private func merged<T: Equatable>(_ values: [T], by key: KeyPath<T, String>,
+                                      before: [String: T], now: [String: T]) -> [String: T] {
+        var result = Dictionary(values.map { ($0[keyPath: key], $0) }, uniquingKeysWith: { $1 })
+        for id in Set(before.keys).union(now.keys) where before[id] != now[id] { result[id] = now[id] }
+        return result
     }
 
     /// Bara den senast begärda hämtningen får rita. Ett äldre svar kan komma fram sist.
     private func read() async {
-        guard let backend else { return }
+        guard active, let backend else { return }
         reading += 1
         let number = reading
         let id = at
-        guard let page = await attempt({ try await backend.open(id, before: nil) }), number == reading, id == at else { return }
-        load(page)
+        let oldThread = threads[id], oldDocs = docs
+        let before = Dictionary((messages[id] ?? []).map { ($0.row, $0) }, uniquingKeysWith: { $1 })
+        guard let page = await attempt({ try await backend.open(id, before: nil) }),
+              number == reading, id == at, page.thread.id == id else { return }
+        if oldThread == threads[id] { put(page.thread) }
+        for doc in page.docs where oldDocs[doc.id] == docs[doc.id] && doc.version >= (docs[doc.id]?.version ?? 0) {
+            docs[doc.id] = doc
+        }
+        load(page, before: before)
         seen()
     }
 
-    private func load(_ page: ThreadPage) {
+    private func load(_ page: ThreadPage, before: [String: Message]) {
         let id = page.thread.id
-        var known = Set(page.messages.map(\.id))
-        known.formUnion(page.messages.compactMap(\.clientId))
-        let last = page.messages.last?.at ?? 0
-        // Behåll det som hann hända medan hämtningen var på väg.
-        let recent = (messages[id] ?? []) + early
-        var later: [Message] = []
-        for message in recent where message.threadId == id && !known.contains(message.id) && message.at > last {
-            if pending[message.id] == nil, !later.contains(where: { $0.id == message.id }) { later.append(message) }
+        let current = messages[id] ?? []
+        var rows: [Message] = []
+        var indices: [String: Int] = [:]
+        for message in page.messages {
+            if let client = message.clientId { pending[client] = nil }
+            if let index = indices[message.row] ?? indices[message.id] {
+                rows[index] = message
+                continue
+            }
+            indices[message.row] = rows.count
+            indices[message.id] = rows.count
+            rows.append(message)
         }
-        let own = pending.values.filter { $0.threadId == id && !known.contains($0.id) }.sorted { $0.at < $1.at }
-        early = []
-        threads[id] = page.thread
-        messages[id] = page.messages + later + own
+        let last = rows.last?.at ?? 0
+        // Behåll inläst historik om sidorna överlappar.
+        let start = rows.first.flatMap { first in current.firstIndex { $0.row == first.row } } ?? 0
+        let overlap = page.more ? start : 0
+        let history = current.prefix(overlap).filter { indices[$0.row] == nil }
+        for message in current.dropFirst(overlap) {
+            let changed = before[message.row] != message
+            if let index = indices[message.row] ?? indices[message.id] {
+                let fetched = rows[index]
+                guard message.id == fetched.id else { continue }
+                let longer = message.text.count > fetched.text.count
+                if fetched.streaming && (longer || !message.streaming) || changed && !message.streaming { rows[index] = message }
+            } else if changed || message.at >= last || pending[message.id] != nil {
+                rows.append(message)
+            }
+        }
+        messages[id] = Array(history) + rows
+        if !history.isEmpty { return }
         if page.more { hasOlder.insert(id) } else { hasOlder.remove(id) }
-        for doc in page.docs { docs[doc.id] = doc }
     }
 
     /// Svarar med id:t på raden som låg överst, så att vyn kan stå kvar.
     func older() async -> String? {
         let id = at
         guard let backend, hasOlder.contains(id), let first = messages[id]?.first else { return nil }
+        let number = reading
         hasOlder.remove(id)
-        guard let page = await attempt({ try await backend.open(id, before: first.at) }) else {
+        let result = await attempt { try await backend.open(id, before: first.at) }
+        guard number == reading, id == at, first.id == messages[id]?.first?.id else { return nil }
+        guard let page = result else {
             hasOlder.insert(id)
             return nil
         }
-        let known = Set((messages[id] ?? []).map(\.id))
-        messages[id] = page.messages.filter { !known.contains($0.id) } + (messages[id] ?? [])
+        var known = Set((messages[id] ?? []).map(\.row))
+        messages[id] = page.messages.filter { known.insert($0.row).inserted } + (messages[id] ?? [])
+        for doc in page.docs where docs[doc.id] == nil { docs[doc.id] = doc }
         if page.more { hasOlder.insert(id) }
         return first.row
     }
@@ -324,8 +396,8 @@ final class Store {
         case "thread-gone": if let id = event.id { gone(id) }
         case "message": if let message = event.message { put(message) }
         case "delta": grow(event)
-        case "doc": if let doc = event.doc { docs[doc.id] = doc }
-        case "docdelta": if let id = event.id, let text = event.text { docs[id]?.text += text }
+        case "doc": if let doc = event.doc, doc.version >= (docs[doc.id]?.version ?? 0) { docs[doc.id] = doc }
+        case "docdelta": if let id = event.id, let text = event.text, docs[id]?.editing == true { docs[id]?.text += text }
         case "memory": if let memory = event.memory { self.memory = memory }
         case "settings": if let settings = event.settings { self.settings = settings }
         case "dator": if let machine = event.dator { put(machine) }
@@ -335,7 +407,7 @@ final class Store {
 
     private func grow(_ event: ServerEvent) {
         guard let id = event.id, let thread = event.threadId, let text = event.text,
-              let index = messages[thread]?.lastIndex(where: { $0.id == id }) else { return }
+              let index = messages[thread]?.lastIndex(where: { $0.id == id && $0.streaming }) else { return }
         messages[thread]?[index].text += text
     }
 
@@ -369,22 +441,28 @@ final class Store {
     private func gone(_ id: String) {
         guard threads.removeValue(forKey: id) != nil else { return }
         messages[id] = nil
+        hasOlder.remove(id)
+        pending = pending.filter { $0.value.threadId != id }
+        unsure[id] = nil
+        if watching == id { watching = nil }
+        if !isDemo { LockScreen.shared.remove(id) }
         drafts[id] = nil
         docs = docs.filter { $0.value.threadId != id }
         machines[id] = nil
         if banner?.id == id { banner = nil }
-        if at == id { go(ChatThread.mainID) }
+        if at == id {
+            sheet = nil
+            talking = false
+            go(ChatThread.mainID)
+        }
     }
 
     private func put(_ message: Message) {
         if let client = message.clientId, pending[client] != nil { return adopt(client, message) }
-        guard let index = messages[message.threadId]?.firstIndex(where: { $0.id == message.id }) else {
-            guard messages[message.threadId] != nil else {
-                if message.threadId == at { early.append(message) }
-                return
-            }
+        guard let index = messages[message.threadId]?.firstIndex(where: { $0.id == message.id || $0.row == message.row }) else {
+            guard message.threadId == at || messages[message.threadId] != nil else { return }
             fresh.insert(message.row)
-            messages[message.threadId]?.append(message)
+            messages[message.threadId, default: []].append(message)
             return
         }
         messages[message.threadId]?[index] = message
@@ -394,7 +472,7 @@ final class Store {
     private func adopt(_ client: String, _ real: Message) {
         pending[client] = nil
         guard var list = messages[real.threadId], let index = list.firstIndex(where: { $0.id == client }) else { return put(real) }
-        if list.contains(where: { $0.id == real.id }) { list.remove(at: index) } else { list[index] = real }
+        if real.id != client, list.contains(where: { $0.id == real.id }) { list.remove(at: index) } else { list[index] = real }
         messages[real.threadId] = list
     }
 
@@ -434,7 +512,7 @@ final class Store {
             return true
         }
         guard let backend, let thread = await attempt({ try await backend.create(title: nil, prompt: nil) }) else { return false }
-        threads[thread.id] = thread
+        put(thread)
         go(thread.id)
         return true
     }
@@ -444,7 +522,7 @@ final class Store {
         let prompt = (message.mine ? "" : "Fortsätt på det här: ") + message.text
         let title = DocText.plain(message.text, limit: 34)
         guard let thread = await attempt({ try await backend.create(title: title, prompt: prompt) }) else { return }
-        threads[thread.id] = thread
+        put(thread)
         go(thread.id)
     }
 
@@ -453,7 +531,8 @@ final class Store {
         guard let backend, let old = here, !old.main, !clean.isEmpty, clean != old.title else { return }
         threads[old.id]?.title = clean
         Task {
-            if await attempt({ try await backend.patch(old.id, ["title": clean]) }) == nil { threads[old.id]?.title = old.title }
+            if await attempt({ try await backend.patch(old.id, ["title": clean]) }) == nil,
+               threads[old.id]?.title == clean { threads[old.id]?.title = old.title }
         }
     }
 
@@ -470,10 +549,13 @@ final class Store {
         let thread = at
         let draft = self.draft
         guard !draft.empty else { return }
+        let current = session
         drafts[thread] = nil
         let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
-            if await post(text, photos: draft.photos, reply: draft.reply?.id, to: thread) == nil, drafts[thread]?.empty ?? true {
+            guard current == session else { return }
+            if await post(text, photos: draft.photos, reply: draft.reply?.id, to: thread) == nil,
+               current == session, threads[thread] != nil, drafts[thread] == nil || drafts[thread] == Draft() {
                 drafts[thread] = draft
             }
         }
@@ -482,9 +564,13 @@ final class Store {
     @discardableResult
     func post(_ text: String, photos: [Data] = [], reply: String? = nil, doc: String? = nil, to thread: String) async -> Message? {
         guard let backend else { return nil }
+        let current = session
         var client = "c" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        if let unsure, unsure.thread == thread, unsure.text == text, unsure.photos == photos.count { client = unsure.id }
-        unsure = nil
+        if let previous = unsure.removeValue(forKey: thread), previous.text == text, previous.photos == photos,
+           previous.reply == reply, previous.doc == doc {
+            if let sent = messages[thread]?.first(where: { $0.row == previous.id }) { return sent }
+            client = previous.id
+        }
         var data = MessageData()
         data.replyTo = reply
         let images = photos.map { "data:image/jpeg;base64," + $0.base64EncodedString() }
@@ -492,7 +578,7 @@ final class Store {
         let mine = Message(id: client, threadId: thread, role: "me", at: Clock.now, text: text, data: data, clientId: client)
         pending[client] = mine
         fresh.insert(client)
-        messages[thread]?.append(mine)
+        messages[thread, default: []].append(mine)
         sent += 1
         if !isDemo { LocalAlerts.prepare() }
 
@@ -501,14 +587,17 @@ final class Store {
         if let reply { body["replyTo"] = reply }
         if let doc { body["docId"] = doc }
         do {
-            let real = try await backend.send(thread, body)
+            var real = try await backend.send(thread, body)
+            guard current == session else { return nil }
+            if real.clientId == nil { real.clientId = client }
             if pending[client] != nil { adopt(client, real) }
             return real
         } catch {
+            guard current == session else { return nil }
             // Händelsen kan ha hunnit före det tappade svaret. Då gick det fram.
-            guard pending.removeValue(forKey: client) != nil else { return mine }
+            guard pending.removeValue(forKey: client) != nil else { return messages[thread]?.first { $0.row == client } }
             messages[thread]?.removeAll { $0.id == client }
-            unsure = (thread, text, photos.count, client)
+            unsure[thread] = (text, photos, reply, doc, client)
             if case ServerError.login = error { lostLogin() } else { say((error as? LocalizedError)?.errorDescription ?? "Det gick inte fram.") }
             return nil
         }
@@ -522,7 +611,9 @@ final class Store {
 
     func act(_ message: Message, state: String? = nil, reaction: String?? = nil, text: String? = nil) {
         guard let backend else { return }
-        var next = message
+        guard let original = messages[message.threadId]?.first(where: { $0.id == message.id }) else { return }
+        if message.sort == .approve, original != message || original.state != nil { return }
+        var next = original
         var body: [String: Any] = [:]
         if let state {
             next.state = state
@@ -539,9 +630,11 @@ final class Store {
         }
         put(next)
         Task {
-            guard let reply = await attempt({ try await backend.act(message.id, body) }) else { return put(message) }
-            put(reply.message)
-            if let thread = reply.thread { threads[thread.id] = thread }
+            let reply = await attempt { try await backend.act(message.id, body) }
+            if messages[message.threadId]?.first(where: { $0.id == message.id }) == next {
+                put(reply?.message ?? original)
+            }
+            if let thread = reply?.thread { put(thread) }
         }
     }
 
@@ -555,11 +648,14 @@ final class Store {
         docs[id]?.text = text
         docs[id]?.version = doc.version + 1
         let before = saving
+        let current = session
         saving = Task {
             await before?.value
+            guard current == session, !Task.isCancelled else { return }
             if await attempt({ try await backend.save(doc: id, text: text, version: doc.version) }) == nil,
-               let page = try? await backend.open(doc.threadId, before: nil) {
-                for fresh in page.docs { docs[fresh.id] = fresh }
+               current == session, let page = try? await backend.open(doc.threadId, before: nil),
+               current == session, let fresh = page.docs.first(where: { $0.id == id }), docs[id]?.text == text {
+                docs[id] = fresh
             }
         }
     }

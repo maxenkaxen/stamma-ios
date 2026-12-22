@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Speech
 import SwiftUI
 import UIKit
@@ -109,7 +110,6 @@ final class Ear {
     @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
     @ObservationIgnored private var task: SFSpeechRecognitionTask?
     @ObservationIgnored private var session = 0
-    @ObservationIgnored private var talkback = false
     /// Ljudet startas och stängs här, utanför huvudtråden, så att animationerna aldrig fastnar.
     nonisolated private static let audioQueue = DispatchQueue(label: "stamma.ljud", qos: .userInitiated)
     private static let swedish = SFSpeechRecognizer(locale: Locale(identifier: "sv-SE"))
@@ -118,12 +118,13 @@ final class Ear {
 
     /// `talkback`: svaret läses upp i samma samtal, så ljudet ställs in för båda hållen.
     func start(talkback: Bool = false) async throws {
+        try Task.checkCancellation()
         stop(keepSession: true)
         session += 1
         let current = session
-        self.talkback = talkback
-        guard await Self.allowed() else { throw Problem.notAllowed }
-        guard current == session else { throw CancellationError() }
+        let allowed = await Self.allowed()
+        guard current == session, !Task.isCancelled else { throw CancellationError() }
+        guard allowed else { throw Problem.notAllowed }
         guard let recognizer = Self.swedish, recognizer.isAvailable else { throw Problem.unavailable }
         transcript = Transcript()
         words = []
@@ -141,7 +142,7 @@ final class Ear {
             if request === self.request { self.request = nil }
             throw Problem.unavailable
         }
-        guard current == session, request === self.request else {
+        guard current == session, request === self.request, !Task.isCancelled else {
             Self.audioQueue.async {
                 started.inputNode.removeTap(onBus: 0)
                 started.stop()
@@ -190,12 +191,13 @@ final class Ear {
     private func silence() {
         level.set(0)
         on = false
-        if let engine {
+        guard let engine else { return }
+        self.engine = nil
+        Self.audioQueue.async { [request] in
             engine.inputNode.removeTap(onBus: 0)
-            Self.audioQueue.async { engine.stop() }
+            engine.stop()
+            request?.endAudio()
         }
-        engine = nil
-        request?.endAudio()
     }
 
     /// För provläget, som varken har mikrofon eller server.
@@ -217,7 +219,7 @@ final class Ear {
                     if talkback {
                         try audio.setCategory(.playAndRecord, mode: .default, options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP])
                     } else {
-                        try audio.setCategory(.record, mode: .default, options: .duckOthers)
+                        try audio.setCategory(.record, mode: .default)
                     }
                     try? audio.setAllowHapticsAndSystemSoundsDuringRecording(true)
                     try audio.setActive(true)
@@ -284,6 +286,7 @@ final class Dictation {
                     do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
                 }
             } catch is CancellationError {} catch {
+                guard !Task.isCancelled else { return }
                 problem((error as? LocalizedError)?.errorDescription ?? "Mikrofonen gick inte att starta.")
             }
             guard !Task.isCancelled else { return }
@@ -307,9 +310,10 @@ final class Dictation {
 @MainActor
 final class Mouth: NSObject, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
-    private var waiting = 0
+    private var waiting: Set<ObjectIdentifier> = []
+    private var queued = Date.distantPast
     private var beat = Date.distantPast
-    var busy: Bool { waiting > 0 }
+    var busy: Bool { !waiting.isEmpty && (synthesizer.isSpeaking || Date().timeIntervalSince(queued) < 2) }
 
     /// Rösten ger ingen ljudstyrka, så varje nytt ord blir en puls som klingar av.
     var level: Double { busy ? 0.18 + 0.72 * exp(-Date().timeIntervalSince(beat) * 4.5) : 0.1 }
@@ -330,12 +334,13 @@ final class Mouth: NSObject, AVSpeechSynthesizerDelegate {
         guard !clean.isEmpty else { return }
         let utterance = AVSpeechUtterance(string: clean)
         utterance.voice = Self.voice
-        waiting += 1
+        queued = Date()
+        waiting.insert(ObjectIdentifier(utterance))
         synthesizer.speak(utterance)
     }
 
     func stop() {
-        waiting = 0
+        waiting.removeAll()
         synthesizer.stopSpeaking(at: .immediate)
     }
 
@@ -343,7 +348,13 @@ final class Mouth: NSObject, AVSpeechSynthesizerDelegate {
         Task { @MainActor in self.beat = Date() }
     }
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.waiting = max(0, self.waiting - 1) }
+        finished(ObjectIdentifier(utterance))
+    }
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        finished(ObjectIdentifier(utterance))
+    }
+    nonisolated private func finished(_ id: ObjectIdentifier) {
+        Task { @MainActor in self.waiting.remove(id) }
     }
 
     /// Hela meningar från början av texten, och hur många tecken de tog. Resten väntar tills den är färdigskriven.
@@ -390,6 +401,7 @@ final class Talk {
         mouth.stop()
         note = nil
         round = Task {
+            guard !Task.isCancelled else { return }
             if store.isDemo { return await pretend() }
             while !Task.isCancelled {
                 guard let said = await listen(), !Task.isCancelled else { return }
@@ -430,9 +442,11 @@ final class Talk {
         caption = ""
         mode = .starting
         do { try await ear.start(talkback: true) } catch is CancellationError { return nil } catch {
+            guard !Task.isCancelled else { return nil }
             pause((error as? LocalizedError)?.errorDescription)
             return nil
         }
+        guard !Task.isCancelled else { return nil }
         mode = .listening
         let start = ProcessInfo.processInfo.systemUptime
         var silence = TurnSilence()
@@ -458,13 +472,22 @@ final class Talk {
     private func answer(to said: String) async {
         mode = .thinking
         caption = said
-        guard let mine = await store.post(said, to: thread) else { return pause("Det gick inte fram.") }
+        let posted = await store.post(said, to: thread)
+        guard !Task.isCancelled else { return }
+        guard let mine = posted else { return pause("Det gick inte fram.") }
         var spoken: [String: Int] = [:]
         var quiet = 0
+        var started = false
+        var lastSound = Date()
         while !Task.isCancelled {
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-            let busy = store.threads[thread]?.busy == true
-            for message in store.messages[thread] ?? [] where !message.mine && message.at > mine.at {
+            guard let here = store.threads[thread], !store.offline else { return pause() }
+            let list = store.messages[thread] ?? []
+            let index = list.firstIndex { $0.id == mine.id || $0.row == mine.row }
+            let replies = list.dropFirst(index.map { $0 + 1 } ?? list.count)
+            let busy = here.busy || replies.contains(where: { $0.streaming })
+            if busy || !replies.isEmpty { started = true }
+            for message in replies where !message.mine {
                 guard message.sort != .dator, message.sort != .doc else { continue }
                 let text = DocText.plain(message.text, limit: 1_000_000)
                 let done = spoken[message.id] ?? 0
@@ -476,11 +499,12 @@ final class Talk {
                 mode = .speaking
                 mouth.say(next.spoken)
             }
-            if mouth.busy { quiet = 0; continue }
+            if mouth.busy { lastSound = Date(); quiet = 0; continue }
             if mode == .speaking, busy { mode = .thinking }
-            if store.threads[thread]?.needs == true, !spoken.isEmpty, waitsForTap { return pause("Svara i chatten när du vill.") }
+            if here.needs && waitsForTap || store.machines[thread]?.state == .waiting { return pause("Svara i chatten när du vill.") }
+            if Date().timeIntervalSince(lastSound) > 60 { return pause() }
             // Svaret kan vara klart innan servern har sagt att tråden är det.
-            quiet = busy ? 0 : quiet + 1
+            quiet = busy || !started ? 0 : quiet + 1
             if quiet > 8 { return }
         }
     }

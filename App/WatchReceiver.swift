@@ -134,13 +134,10 @@ final class WatchReceiver: NSObject, CBPeripheralManagerDelegate {
     }
 
     func accept() {
-        guard let watch, !approved, owner?.digits != nil else { return }
+        guard let watch, !approved, let digits = owner?.digits else { return }
         timeout?.cancel()
-        approved = true
         UserDefaults.standard.set(watch.identifier.uuidString, forKey: Self.knownKey)
-        send("R", "")
-        owner?.state("Redo. Håll in på klockan och prata.")
-        owner?.ready()
+        welcomeBack(watch.identifier, digits)
     }
 
     private func reset() {

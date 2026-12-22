@@ -20,6 +20,7 @@ struct TurnActivity: Widget {
         ActivityConfiguration(for: StammaActivity.self) { context in
             LockCard(context: context)
                 .padding(16)
+                .widgetURL(context.attributes.link)
                 .activityBackgroundTint(Ink.page)
                 .activitySystemActionForegroundColor(Ink.dark)
         } dynamicIsland: { context in

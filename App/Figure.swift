@@ -15,8 +15,9 @@ struct Figure: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: mode == .idle ? 1.0 / 30.0 : nil, paused: calm)) { time in
             let now = time.date.timeIntervalSinceReferenceDate
+            let volume = level()
             Canvas { context, area in
-                motion.advance(to: now, mode: mode, level: level(), calm: calm)
+                motion.advance(to: now, mode: mode, level: volume, calm: calm)
                 FigurePainter.paint(in: &context, size: area.width, motion: motion)
             }
         }

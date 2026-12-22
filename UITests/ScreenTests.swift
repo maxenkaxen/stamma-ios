@@ -5,15 +5,27 @@ import XCTest
     private let app = XCUIApplication()
 
     private func shot(_ name: String) {
-        try? FileManager.default.createDirectory(atPath: "/tmp/stamma-bilder", withIntermediateDirectories: true)
-        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "/tmp/stamma-bilder/\(name).png"))
+        let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+        image.name = name
+        image.lifetime = .keepAlways
+        add(image)
     }
 
     private func open(_ view: String? = nil) {
         app.terminate()
         app.launchArguments = ["-demo"] + (view.map { ["-vy", $0] } ?? [])
         app.launch()
-        XCTAssert(app.descendants(matching: .any).matching(identifier: "skriv").firstMatch.waitForExistence(timeout: 20))
+        let target: XCUIElement
+        switch view {
+        case "meny": target = app.buttons["Ny tråd"]
+        case "plan": target = app.buttons["penna"]
+        case "dator": target = app.descendants(matching: .any)["sidan"]
+        case "prata": target = app.buttons["Avsluta"]
+        case "installningar": target = app.navigationBars["Inställningar"]
+        case "rom", "bord", "cykel": target = app.buttons["Tillbaka till Allt"]
+        default: target = app.descendants(matching: .any)["skriv"]
+        }
+        XCTAssert(target.firstMatch.waitForExistence(timeout: 30))
     }
 
     func testScreens() {
@@ -36,7 +48,7 @@ import XCTest
         sleep(1)
         shot("20-tangentbord")
         app.typeText("Planera julmaten")
-        app.buttons["Skicka"].firstMatch.tap()
+        app.buttons["huvudknapp"].firstMatch.tap()
         XCTAssert(app.staticTexts["Planera julmaten"].firstMatch.waitForExistence(timeout: 4))
         sleep(4)
         shot("21-skriver")

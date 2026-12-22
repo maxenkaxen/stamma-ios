@@ -88,7 +88,7 @@ struct DocPreview: View {
 
 // MARK: - Interna hjälptyper
 
-private final class DocToggleBox {
+@MainActor private final class DocToggleBox {
     var handler: ((Int) -> Void)?
 }
 
@@ -233,7 +233,7 @@ private struct DocBlockRow: View, Equatable {
     let canToggle: Bool
     let toggleBox: DocToggleBox
 
-    static func == (lhs: DocBlockRow, rhs: DocBlockRow) -> Bool {
+    nonisolated static func == (lhs: DocBlockRow, rhs: DocBlockRow) -> Bool {
         lhs.block == rhs.block
             && lhs.isActive == rhs.isActive
             && lhs.isLast == rhs.isLast

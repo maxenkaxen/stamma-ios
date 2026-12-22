@@ -85,23 +85,39 @@ final class LockScreen {
         }
     }
 
+    func sync(_ threads: [String: ChatThread]) {
+        let working = Set(threads.values.filter { $0.busy && !$0.needs }.map(\.id))
+        let live = Activity<StammaActivity>.activities.map { $0.attributes.thread }
+        for id in Set(live).union(AnswerWaiter.shared.waiting).subtracting(working) { remove(id) }
+        for thread in threads.values where working.contains(thread.id) { follow(thread) }
+    }
+
+    func remove(_ id: String) {
+        AnswerWaiter.shared.cancel(id)
+        if let live = activity(id) { Task { await live.end(nil, dismissalPolicy: .immediate) } }
+    }
+
     /// Kallas för varje ändring av en tråd medan appen lever.
     func follow(_ thread: ChatThread) {
         let working = thread.busy && !thread.needs
         let live = activity(thread.id)
         if working {
-            guard live == nil else { return update(live, thread) }
             guard UIApplication.shared.applicationState == .active else { return }
             told.remove(thread.id)
-            if let server = Keychain.load() { AnswerWaiter.shared.wait(for: thread, on: server) }
+            if !AnswerWaiter.shared.waiting.contains(thread.id), let server = Keychain.load() {
+                AnswerWaiter.shared.wait(for: thread, on: server)
+            }
+            if let live {
+                tick()
+                return update(live, thread)
+            }
             guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
             let attributes = StammaActivity(thread: thread.id, title: thread.main ? "Stämma" : thread.title, since: Date())
             let state = StammaActivity.ContentState(doing: thread.status ?? "Tänker")
             _ = try? Activity.request(attributes: attributes, content: ActivityContent(state: state, staleDate: nil))
             tick()
         } else if UIApplication.shared.applicationState == .active {
-            AnswerWaiter.shared.cancel(thread.id)
-            if let live { Task { await live.end(nil, dismissalPolicy: .immediate) } }
+            remove(thread.id)
         }
     }
 
@@ -121,13 +137,13 @@ final class LockScreen {
                 do { try await Task.sleep(for: .seconds(1)) } catch { break }
                 let working = Activity<StammaActivity>.activities.filter { $0.activityState == .active && $0.content.state.answer == nil }
                 if working.isEmpty { break }
-                for live in working {
+                for live in working where !told.contains(live.attributes.thread) {
                     var state = live.content.state
                     state.pose += 1
                     await live.update(ActivityContent(state: state, staleDate: nil))
                 }
             }
-            ticker = nil
+            if !Task.isCancelled { ticker = nil }
         }
     }
 
@@ -177,19 +193,24 @@ final class LockScreen {
 }
 
 /// Förfrågan som iOS håller öppen åt appen. Servern svarar först när tråden är klar eller behöver dig.
+@MainActor
 final class AnswerWaiter: NSObject, URLSessionDownloadDelegate {
     static let shared = AnswerWaiter()
     static let id = "se.stamma.svar"
     /// Systemet vill veta när appen har tagit hand om svaret.
     private var handled: (() -> Void)?
-    private var pending: [Task<Void, Never>] = []
-    private var latest: [String: Int] = [:]
+    private var pending: Task<Void, Never>?
+    // iOS kan lämna svaret till en nystartad app.
+    private var latest = UserDefaults.standard.dictionary(forKey: AnswerWaiter.id) as? [String: Int] ?? [:] {
+        didSet { UserDefaults.standard.set(latest, forKey: Self.id) }
+    }
+    var waiting: Set<String> { Set(latest.keys) }
 
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.background(withIdentifier: Self.id)
         config.isDiscretionary = false
         config.sessionSendsLaunchEvents = true
-        config.timeoutIntervalForRequest = 90
+        config.timeoutIntervalForRequest = 26 * 60
         config.timeoutIntervalForResource = 2 * 3600
         return URLSession(configuration: config, delegate: self, delegateQueue: .main)
     }()
@@ -199,17 +220,18 @@ final class AnswerWaiter: NSObject, URLSessionDownloadDelegate {
         let message: Message?
     }
 
-    @MainActor func wait(for thread: ChatThread, on server: Server) {
-        cancel(thread.id)
-        let task = session.downloadTask(with: server.answerRequest(thread.id))
+    func wait(for thread: ChatThread, on server: Server) {
+        let task = session.downloadTask(with: server.answerRequest(thread))
         task.taskDescription = thread.id
         latest[thread.id] = task.taskIdentifier
         task.resume()
     }
 
     /// Nil avbryter alla.
-    @MainActor func cancel(_ thread: String?) {
-        if let thread { latest[thread] = nil } else { latest = [:] }
+    func cancel(_ thread: String?) {
+        if let thread {
+            guard latest.removeValue(forKey: thread) != nil else { return }
+        } else { latest = [:] }
         session.getAllTasks { tasks in
             Task { @MainActor in
                 for task in tasks where thread == nil || task.taskDescription == thread {
@@ -221,42 +243,51 @@ final class AnswerWaiter: NSObject, URLSessionDownloadDelegate {
         }
     }
 
-    @MainActor func reconnect(_ handled: @escaping () -> Void) {
+    func reconnect(_ handled: @escaping () -> Void) {
         self.handled = handled
         _ = session
     }
 
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        var reply: Reply?
-        if (downloadTask.response as? HTTPURLResponse)?.statusCode == 200, let data = try? Data(contentsOf: location) {
-            reply = try? JSONDecoder().decode(Reply.self, from: data)
-        }
-        let thread = downloadTask.taskDescription ?? ""
+    nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         MainActor.assumeIsolated {
-            pending.append(Task { @MainActor in
-                // Servern släpper anropet efter 25 minuter även om tråden fortfarande jobbar.
-                if let reply, !reply.thread.busy || reply.thread.needs {
-                    await LockScreen.shared.answered(reply.thread, reply.message)
-                } else {
-                    await LockScreen.shared.lost(thread)
-                }
-            })
+            var reply: Reply?
+            if (downloadTask.response as? HTTPURLResponse)?.statusCode == 200, let data = try? Data(contentsOf: location) {
+                reply = try? JSONDecoder().decode(Reply.self, from: data)
+            }
+            finish(downloadTask, reply)
         }
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let error, (error as? URLError)?.code != .cancelled, let thread = task.taskDescription else { return }
-        MainActor.assumeIsolated { pending.append(Task { @MainActor in await LockScreen.shared.lost(thread) }) }
+    nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard error != nil else { return }
+        MainActor.assumeIsolated { finish(task, nil) }
     }
 
-    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        let complete = handled
-        handled = nil
-        let work = pending
-        pending = []
-        Task { @MainActor in
-            for job in work { await job.value }
-            complete?()
+    private func finish(_ task: URLSessionTask, _ reply: Reply?) {
+        guard let thread = task.taskDescription else { return }
+        let before = pending
+        pending = Task {
+            await before?.value
+            guard latest[thread] == task.taskIdentifier else { return }
+            latest[thread] = nil
+            if let reply, reply.thread.id == thread, !reply.thread.busy || reply.thread.needs {
+                await LockScreen.shared.answered(reply.thread, reply.message)
+            } else {
+                await LockScreen.shared.lost(thread)
+            }
+        }
+    }
+
+    nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        MainActor.assumeIsolated {
+            let complete = handled
+            handled = nil
+            let work = pending
+            pending = nil
+            Task { @MainActor in
+                await work?.value
+                complete?()
+            }
         }
     }
 }

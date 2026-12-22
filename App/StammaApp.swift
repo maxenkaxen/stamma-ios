@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UserNotifications
 
@@ -52,7 +53,8 @@ struct StammaApp: App {
         guard store.isDemo, let index = words.firstIndex(of: "-vy"), index + 1 < words.count else { return }
         let view = words[index + 1]
         Task {
-            try? await Task.sleep(for: .milliseconds(900))
+            for _ in 0..<200 where store.list == nil { try? await Task.sleep(for: .milliseconds(50)) }
+            guard store.isDemo, store.list != nil else { return }
             switch view {
             case "meny": store.menuOpen = true
             case "prata": store.talking = true
@@ -84,7 +86,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         AnswerWaiter.shared.reconnect(completionHandler)
     }
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                           withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
         let raw = response.notification.request.content.userInfo["link"] as? String
         Task { @MainActor in
             if let raw, let url = URL(string: raw) { LocalAlerts.open(url) }

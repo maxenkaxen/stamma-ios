@@ -254,7 +254,7 @@ struct MachineView: View {
 
     private var page: some View {
         GeometryReader { area in
-            let ratio = (machine?.w ?? 390) / max(1, machine?.h ?? 720)
+            let ratio = CGFloat(max(1, machine?.w ?? 390) / max(1, machine?.h ?? 720))
             let width = min(area.size.width, area.size.height * ratio)
             let size = CGSize(width: width, height: width / ratio)
             ZStack {
@@ -274,8 +274,7 @@ struct MachineView: View {
             .clipShape(.rect(cornerRadius: 26))
             .overlay { RoundedRectangle(cornerRadius: 26).strokeBorder(edge, lineWidth: mine ? 3 : 1) }
             .contentShape(.rect)
-            .gesture(tap(size), including: mine ? .all : .none)
-            .simultaneousGesture(scroll(size), including: mine ? .all : .none)
+            .gesture(scroll(size).exclusively(before: tap(size)), isEnabled: mine && screen.image != nil)
             .shadow(color: Look.ink.opacity(0.1), radius: 18, y: 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityElement(children: .ignore)
@@ -288,6 +287,7 @@ struct MachineView: View {
 
     private func tap(_ size: CGSize) -> some Gesture {
         SpatialTapGesture().onEnded { value in
+            guard size.width > 0, size.height > 0 else { return }
             Haptics.tap()
             let touch = Touch(point: value.location)
             touches.append(touch)
@@ -318,6 +318,7 @@ struct MachineView: View {
     }
 
     private func wheel(_ step: CGFloat, _ point: CGPoint, _ size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
         let scale = (machine?.w ?? 390) / Double(size.width)
         input(["type": "scroll", "x": Double(point.x / size.width), "y": Double(point.y / size.height), "dy": Double(step) * scale])
     }
@@ -379,6 +380,7 @@ struct MachineView: View {
         Task {
             // Fältet måste finnas innan det kan få tangentbordet.
             try? await Task.sleep(for: .milliseconds(60))
+            guard typing, mine, secret == isSecret else { return }
             if isSecret { hidden = true } else { focused = true }
         }
     }
@@ -402,17 +404,18 @@ struct MachineView: View {
     }
 
     private func act(_ action: String) {
-        Task { await store.machine(thread, action) }
+        hands.enqueue { await store.machine(thread, action) }
     }
 
     /// Allt går i tur och ordning, annars kan texten hinna före trycket i fältet.
     private func input(_ body: [String: Any]) {
-        guard let backend = store.backend else { return }
+        guard mine, let backend = store.backend else { return }
         let tapped = body["type"] as? String == "tap"
-        hands.enqueue {
+        hands.enqueue(scroll: body["type"] as? String == "scroll") {
+            guard mine else { return }
             do {
                 let reply = try await backend.input(thread, body)
-                guard tapped else { return }
+                guard tapped, mine else { return }
                 if reply.typing == true { startTyping(hidden: reply.secret == true) } else if typing { stopTyping() }
             } catch ServerError.refused(let code, let text) {
                 // 409: Stämma har redan tagit tillbaka webbläsaren.
@@ -424,14 +427,14 @@ struct MachineView: View {
     }
 }
 
-/// En sak i taget. Rullningar som hopar sig hoppas inte över, men kön är kort.
+/// Bara rullningar får hoppas över när kön är lång.
 @MainActor
 final class Hands {
     private var last: Task<Void, Never>?
     private var waiting = 0
 
-    func enqueue(_ work: @escaping @MainActor () async -> Void) {
-        guard waiting < 40 else { return }
+    func enqueue(scroll: Bool = false, _ work: @escaping @MainActor () async -> Void) {
+        guard !scroll || waiting < 40 else { return }
         waiting += 1
         let before = last
         last = Task { @MainActor in

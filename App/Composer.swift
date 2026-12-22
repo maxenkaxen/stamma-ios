@@ -18,7 +18,7 @@ struct Composer: View {
             HStack(alignment: .bottom, spacing: 0) {
                 plus
                 field
-                if store.draft.empty { mic }
+                if store.draft.empty || dictation.on { mic }
                 mainButton
             }
         }
@@ -39,6 +39,8 @@ struct Composer: View {
             .ignoresSafeArea()
         }
         .onChange(of: store.at) { dictation.stop() }
+        .onChange(of: store.talking) { if store.talking { dictation.stop(); focused = false } }
+        .onDisappear { dictation.stop() }
         .onChange(of: store.draft.reply?.id) { if store.draft.reply != nil { focused = true } }
         .onChange(of: store.menuOpen) { if store.menuOpen { focused = false } }
     }
@@ -92,7 +94,7 @@ struct Composer: View {
     }
 
     private var mainButton: some View {
-        let role = role
+        let role = self.role
         return Button {
             Haptics.tap()
             press(role)
@@ -205,7 +207,7 @@ struct Composer: View {
     }
 
     private func add(_ image: UIImage, to thread: String) {
-        guard let data = Self.shrink(image), store.drafts[thread, default: Draft()].photos.count < 4 else { return }
+        guard store.threads[thread] != nil, let data = Self.shrink(image), store.drafts[thread, default: Draft()].photos.count < 4 else { return }
         store.drafts[thread, default: Draft()].photos.append(data)
     }
 
@@ -214,7 +216,7 @@ struct Composer: View {
         let longest = max(image.size.width, image.size.height)
         guard longest > 0 else { return nil }
         let k = min(1, 1600 / longest)
-        let size = CGSize(width: (image.size.width * k).rounded(), height: (image.size.height * k).rounded())
+        let size = CGSize(width: max(1, (image.size.width * k).rounded()), height: max(1, (image.size.height * k).rounded()))
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true

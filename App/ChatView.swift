@@ -3,12 +3,12 @@ import SwiftUI
 /// Samtalet med menyn bakom. Man drar undan samtalet för att se trådarna.
 struct RootView: View {
     @Bindable var store: Store
-    @State private var pull: CGFloat = 0
+    @GestureState(resetTransaction: Transaction(animation: Look.glide)) private var pull: CGFloat = 0
     @State private var held: HeldBubble?
 
     var body: some View {
         GeometryReader { area in
-            let reach = min(area.size.width * 0.84, 344)
+            let reach = max(1, min(area.size.width * 0.84, 344))
             let offset = min(reach, max(0, (store.menuOpen ? reach : 0) + pull))
             ZStack(alignment: .topLeading) {
                 Look.menu.ignoresSafeArea()
@@ -16,14 +16,16 @@ struct RootView: View {
                     .frame(width: reach)
                     .offset(x: -26 * (1 - offset / reach))
                     .opacity(offset > 0 ? 1 : 0)
+                    .allowsHitTesting(store.menuOpen)
                     .accessibilityHidden(!store.menuOpen)
                 ChatPage(store: store, held: $held)
                     .modifier(PushedPage(offset: offset, open: store.menuOpen, edges: area.safeAreaInsets) { close() })
-                    .simultaneousGesture(drag(reach: reach))
             }
+            .simultaneousGesture(drag)
             .animation(Look.glide, value: store.menuOpen)
         }
         .overlay { if let held { HoldMenu(store: store, held: held) { self.held = nil } } }
+        .onChange(of: store.at) { held = nil }
         .overlay(alignment: .top) { bannerView }
         .animation(Look.spring, value: store.banner?.id)
         .sheet(item: $store.sheet) { sheet in SheetView(store: store, sheet: sheet) }
@@ -47,24 +49,24 @@ struct RootView: View {
     private func close() { store.menuOpen = false }
 
     /// Från vänsterkanten när menyn är stängd, var som helst när den är öppen.
-    private func drag(reach: CGFloat) -> some Gesture {
+    private var drag: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            .onChanged { value in
+            .updating($pull) { value, distance, _ in
                 guard store.menuOpen || value.startLocation.x < 34 else { return }
-                guard pull != 0 || abs(value.translation.width) > abs(value.translation.height) else { return }
-                if store.here?.main == true || store.menuOpen { pull = value.translation.width }
+                guard distance != 0 || abs(value.translation.width) > abs(value.translation.height) else { return }
+                if store.here?.main == true || store.menuOpen { distance = value.translation.width }
             }
             .onEnded { value in
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
                 let far = value.predictedEndTranslation.width
                 let fromEdge = value.startLocation.x < 34
                 let open = store.menuOpen
                 withAnimation(Look.glide) {
                     if open {
-                        if pull != 0, far < -70 { store.menuOpen = false }
-                    } else if fromEdge, far > 90, abs(value.translation.width) > abs(value.translation.height) {
+                        if far < -70 { store.menuOpen = false }
+                    } else if fromEdge, far > 90 {
                         if store.here?.main == true { store.menuOpen = true } else { store.go(ChatThread.mainID) }
                     }
-                    pull = 0
                 }
             }
     }
@@ -418,6 +420,6 @@ private struct Banner: View {
         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 25))
         .padding(.horizontal, 10)
         .padding(.top, 4)
-        .gesture(DragGesture(minimumDistance: 8).onEnded { if $0.translation.height < -10 { close() } })
+        .simultaneousGesture(DragGesture(minimumDistance: 8).onEnded { if $0.translation.height < -10 { close() } })
     }
 }

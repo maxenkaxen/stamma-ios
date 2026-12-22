@@ -577,11 +577,12 @@ final class DocTextTests: XCTestCase {
                 lastID = block.id
             }
 
-            // Alla tidigare färdiga block (alla utom det allra sista) måste behålla exakt samma id och innehåll
-            if previousBlocks.count > 1 {
-                let settledCount: Int = previousBlocks.count - 1
+            // En påbörjad rad kan fortfarande höra till samma lista eller tabell.
+            if let gap = current.range(of: "\n\n", options: .backwards) {
+                let line = current[..<gap.lowerBound].filter { $0 == "\n" }.count
+                let settledCount = previousBlocks.prefix { $0.line <= line }.count
                 XCTAssertGreaterThanOrEqual(blocks.count, settledCount)
-                for idx in 0..<settledCount {
+                for idx in 0..<min(blocks.count, settledCount) {
                     XCTAssertEqual(
                         blocks[idx].id,
                         previousBlocks[idx].id,

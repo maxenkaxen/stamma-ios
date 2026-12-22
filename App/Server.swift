@@ -53,7 +53,7 @@ struct Server: Codable, Equatable {
     let token: String
 
     func request(_ method: String, _ path: String, _ body: [String: Any]? = nil) -> URLRequest {
-        var request = URLRequest(url: URL(string: path, relativeTo: base) ?? base)
+        var request = URLRequest(url: URL(string: path, relativeTo: base) ?? base, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if let body {
@@ -150,7 +150,9 @@ struct Server: Codable, Equatable {
         let reply: Reply = try await get("/api/notiser?efter=\(Int64(after))")
         return reply.notiser
     }
-    func answerRequest(_ thread: String) -> URLRequest { request("GET", "/api/threads/\(thread)/svar") }
+    func answerRequest(_ thread: ChatThread) -> URLRequest {
+        request("GET", "/api/threads/\(thread.id)/svar?efter=\(Int64(thread.updatedAt))")
+    }
 
     // MARK: Webbläsaren
 
@@ -241,7 +243,7 @@ private final class FrameReader: NSObject, URLSessionDataDelegate, @unchecked Se
     init(_ continuation: AsyncThrowingStream<Data, Error>.Continuation) { self.continuation = continuation }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+                    completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
         do {
             try Server.check(response)
             completionHandler(.allow)

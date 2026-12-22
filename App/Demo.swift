@@ -137,6 +137,7 @@ final class Demo: Backend {
             done.streaming = false
             change(done)
         }
+        for doc in docs.values where doc.threadId == id && doc.editing { close(doc) }
         summarize(id)
     }
 
@@ -348,6 +349,9 @@ final class Demo: Backend {
     func change(_ body: [String: Any]) async throws {
         if let name = body["name"] as? String { settings.name = name }
         if let effort = body["effort"] as? String { settings.effort = effort }
+        if let brief = body["brief"] as? [String: Any], let on = brief["on"] as? Bool, let time = brief["time"] as? String {
+            settings.brief = Settings.Brief(on: on, time: time)
+        }
     }
     func file(_ path: String) async throws -> Data { page.jpeg() }
 

@@ -22,6 +22,9 @@ final class PairTests: XCTestCase {
         let request = server.request("GET", "/api/state")
         XCTAssertEqual(request.url?.absoluteString, "https://exempel.ts.net:10000/api/state")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer x")
+        let thread = ChatThread(id: "rom", title: "Rom", main: false, busy: true, status: nil,
+                                unread: 0, needs: false, updatedAt: 1234, last: "")
+        XCTAssertEqual(server.answerRequest(thread).url?.query, "efter=1234")
     }
 }
 
@@ -73,6 +76,8 @@ final class WatchTests: XCTestCase {
     func testPackets() {
         XCTAssertEqual(WatchPacket(Data([1])), .start)
         XCTAssertEqual(WatchPacket(Data([2, 9, 1, 2])), .audio(seq: 9, adpcm: Data([1, 2])))
+        XCTAssertNil(WatchPacket(Data([2, 9])))
+        XCTAssertNil(WatchPacket(Data(repeating: 2, count: 513)))
         XCTAssertEqual(WatchPacket(Data([0x19]) + Data("4".utf8)), .choose(4))
         XCTAssertNil(WatchPacket(Data([0x19]) + Data("6".utf8)))
         XCTAssertEqual(WatchPacket(Data([0x11]) + Data("0123456789abcdef".utf8)), .decide("0123456789abcdef", true))
@@ -93,6 +98,7 @@ final class WatchTests: XCTestCase {
         XCTAssertEqual(String(data: joined, encoding: .utf8), text)
         let cut = WatchText.frames("S", String(repeating: "ö", count: 400), limit: 512)
         XCTAssertNotNil(String(data: Data(cut[0].dropFirst()), encoding: .utf8))
+        XCTAssertEqual(WatchText.frames("S", "a\u{7F}b\n", limit: 20), [Data("Sa b\n".utf8)])
     }
 
     func testThreadList() {
@@ -101,6 +107,10 @@ final class WatchTests: XCTestCase {
         }
         let list = WatchText.threads([thread("allt", "Allt"), thread("a", "Rom", busy: true), thread("b", "Bord\npå fredag", busy: true, needs: true), thread("c", "Tal", unread: 2)])
         XCTAssertEqual(list, "0.Allt\n1*Rom\n2?Bord på fredag\n3+Tal")
+        let long = (0..<6).map { thread(String($0), String(repeating: "🌙", count: 30)) }
+        let rows = WatchText.threads(long)
+        XCTAssertLessThanOrEqual(rows.utf8.count, 511)
+        XCTAssertEqual(rows.split(separator: "\n").count, 6)
     }
 
     func testProposalOnlyAcceptsWhatWasShown() throws {
@@ -116,6 +126,7 @@ final class WatchTests: XCTestCase {
         XCTAssertNil(WatchProposal(approve(state: "yes"), index: 0, total: 1, now: now))
         XCTAssertNil(WatchProposal(approve(String(repeating: "x", count: 600)), index: 0, total: 1, now: now))
         XCTAssertNil(WatchProposal(approve("Skicka\u{202E}apmäts"), index: 0, total: 1, now: now))
+        XCTAssertNil(WatchProposal(approve("Boka\u{7F}bord"), index: 0, total: 1, now: now))
     }
 
     func testSilenceDecodesToSilence() {
@@ -173,9 +184,13 @@ final class StoreTests: XCTestCase {
 
     func testNothingIsKeptAfterUnpairing() async throws {
         let store = try await ready()
+        store.draft.text = "Fråga nummer 17"
+        store.send()
         store.unpair()
+        await Task.yield()
         XCTAssertFalse(store.paired)
         XCTAssertTrue(store.threads.isEmpty)
         XCTAssertTrue(store.messages.isEmpty)
+        XCTAssertTrue(store.drafts.isEmpty)
     }
 }

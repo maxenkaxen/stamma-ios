@@ -33,11 +33,10 @@ jobs:
           zip -qry Stamma.ipa Payload
       - name: Starta simulatorn
         run: |
-          ID=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))] | ((map(select(.name == "iPhone 17 Pro")) | last) // last) | .udid')
+          ID=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains(".iOS-26-")) | .value[] | select(.name | startswith("iPhone"))] | ((map(select(.name == "iPhone 17 Pro")) | last) // last) | .udid')
           echo "ID=$ID" >> "$GITHUB_ENV"
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
-          xcrun simctl boot "$ID"
-          xcrun simctl bootstatus "$ID"
+          xcrun simctl bootstatus "$ID" -b
       - name: Enhetstester
         run: |
           set -o pipefail
@@ -54,7 +53,7 @@ jobs:
       - name: Skärmbilder med påhittat innehåll
         run: |
           set -o pipefail
-          xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" -only-testing:StammaUITests -derivedDataPath build CODE_SIGNING_ALLOWED=NO | tee bild.log | tail -60
+          xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" -only-testing:StammaUITests -parallel-testing-enabled NO -derivedDataPath build -resultBundlePath build/Bilder.xcresult CODE_SIGNING_ALLOWED=NO | tee bild.log | tail -60
       - name: Spara logg och bilder på grenen bygglogg
         if: always()
         run: |
@@ -66,7 +65,12 @@ jobs:
               tail -60 $f.log >> logg/$f.txt
             fi
           done
-          cp /tmp/stamma-bilder/*.png logg/ 2>/dev/null || true
+          if xcrun xcresulttool export attachments --path build/Bilder.xcresult --output-path build/bilder; then
+            jq -r '.[] | .attachments[] | (.suggestedHumanReadableName // "" | match("^[0-9]{2}-[a-z]+").string) as $name | [.exportedFileName, $name] | @tsv' build/bilder/manifest.json |
+            while read -r file name; do
+              cp "build/bilder/$file" "logg/$name.png"
+            done
+          fi
           cd logg
           git init -q -b bygglogg
           git add -A
