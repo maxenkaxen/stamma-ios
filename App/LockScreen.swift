@@ -82,6 +82,9 @@ enum LocalAlerts {
     @discardableResult
     static func notify(thread: String, title: String, body: String) async -> Bool {
         guard UIApplication.shared.applicationState != .active else { return true }
+        // Utan tillåtelse säger iOS inte ifrån, notisen bara försvinner.
+        let allowed = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        guard allowed == .authorized || allowed == .provisional else { return false }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = shorten(body, 180)
@@ -277,7 +280,7 @@ final class LockScreen {
         demo()
         let errand = Errand("prov")
         Task {
-            while UIApplication.shared.applicationState == .active { try? await Task.sleep(for: .milliseconds(300)) }
+            while UIApplication.shared.applicationState != .background { try? await Task.sleep(for: .milliseconds(300)) }
             try? await Task.sleep(for: .seconds(4))
             await tell("bord", title: "Bord på fredag", body: "Bordet är bokat till klockan sju.", needs: false, id: "")
             errand.end()

@@ -99,6 +99,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         AnswerWaiter.shared.reconnect(completionHandler)
     }
 
+    /// På väg ut ur appen räknas den fortfarande som framme. Då ska notisen ändå synas och vibrera.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                           withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void) {
+        Task { @MainActor in
+            completionHandler(UIApplication.shared.applicationState == .active ? [] : [.banner, .list, .sound])
+        }
+    }
+
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                            withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
         let raw = response.notification.request.content.userInfo["link"] as? String
