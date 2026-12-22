@@ -137,7 +137,10 @@ import XCTest
             .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)))
         sleep(1)
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Rom i februari'")).firstMatch
-        XCTAssert(row.waitForExistence(timeout: 4))
+        let came = row.waitForExistence(timeout: 4)
+        shot("50-svep")
+        if !came { print("FELSÖK menyn", app.debugDescription.prefix(7000)) }
+        XCTAssert(came)
         row.tap()
         XCTAssert(app.buttons["Tillbaka till Allt"].firstMatch.waitForExistence(timeout: 5))
     }
