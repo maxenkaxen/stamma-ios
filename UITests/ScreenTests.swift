@@ -120,6 +120,20 @@ import XCTest
         shot("49-ja")
     }
 
+    /// Samtalet ska glida in under figuren, utan ett block som kapar det.
+    func testTopInDark() {
+        app.launchArguments = ["-demo", "-vy", "bord", "-utseende", "morkt"]
+        app.launch()
+        XCTAssert(app.buttons["Ja, gör det"].firstMatch.waitForExistence(timeout: 60))
+        sleep(1)
+        shot("51-topp")
+        app.buttons["Tillbaka till Allt"].firstMatch.tap()
+        sleep(2)
+        app.swipeUp(velocity: .slow)
+        sleep(1)
+        shot("52-topp")
+    }
+
     func testTapAboveHidesKeyboard() {
         open()
         app.descendants(matching: .any).matching(identifier: "skriv").firstMatch.tap()
