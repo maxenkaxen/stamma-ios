@@ -83,7 +83,7 @@ while ((Get-Date) -lt $slut) {
   $text = (Get-Delar | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Text -and $_.Current.Name -and $_.Current.Name -notmatch '^(iDevice|Apple ID):|Stamma\.ipa|@Sideloadly|^\d+%?$' } | ForEach-Object { $_.Current.Name }) -join ' '
   if ($text -and $text -ne $sist) { Write-Output "  $text"; $sist = $text }
   $nu = Get-Installation
-  if ($nu -and $nu[0] -ne $fore[0]) {
+  if ($nu -and (-not $fore -or $nu[0] -ne $fore[0])) {
     if ($nu[1]) { Stop-Med "Sideloadly: $($nu[1])" }
     if ($nu[2]) { Stop-Med 'tillägget för Dynamic Island togs bort' }
     Start-Sleep 3; $null = $p.CloseMainWindow()
