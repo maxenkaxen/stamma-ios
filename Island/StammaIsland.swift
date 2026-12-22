@@ -27,7 +27,7 @@ struct TurnActivity: Widget {
             let state = context.state
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    MiniFigure(since: context.attributes.since, working: state.answer == nil).frame(width: 44, height: 44).padding(.leading, 4)
+                    MiniFigure(since: context.attributes.since, working: state.answer == nil).frame(width: 50, height: 50).padding(.leading, 2)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     if state.answer == nil { Elapsed(since: context.attributes.since).foregroundStyle(.white.opacity(0.65)).padding(.trailing, 6) }
@@ -45,7 +45,7 @@ struct TurnActivity: Widget {
                         .contentTransition(.opacity)
                 }
             } compactLeading: {
-                MiniFigure(since: context.attributes.since, working: state.answer == nil).frame(width: 24, height: 24)
+                MiniFigure(since: context.attributes.since, working: state.answer == nil).frame(width: 31, height: 31)
             } compactTrailing: {
                 Text(state.answer == nil ? Self.short(state.doing) : state.needs ? "Fråga" : "Klar")
                     .font(.system(size: 14, weight: .medium))
@@ -53,7 +53,7 @@ struct TurnActivity: Widget {
                     .lineLimit(1)
                     .frame(maxWidth: 64)
             } minimal: {
-                MiniFigure(since: context.attributes.since, working: state.answer == nil).frame(width: 22, height: 22)
+                MiniFigure(since: context.attributes.since, working: state.answer == nil).frame(width: 29, height: 29)
             }
             .widgetURL(context.attributes.link)
         }
@@ -79,7 +79,7 @@ private struct LockCard: View {
     var body: some View {
         let state = context.state
         HStack(alignment: .top, spacing: 14) {
-            MiniFigure(since: context.attributes.since, working: state.answer == nil, ink: Ink.dark).frame(width: 46, height: 46)
+            MiniFigure(since: context.attributes.since, working: state.answer == nil, ink: Ink.dark).frame(width: 52, height: 52)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(context.attributes.title).font(.subheadline.weight(.semibold)).lineLimit(1)
@@ -106,7 +106,7 @@ private struct MiniFigure: View {
     var ink = Color.white
 
     /// Steg per sekund. Ett varv tar två sekunder.
-    private static let rate = 6
+    private static let rate = 8
 
     var body: some View {
         GeometryReader { area in
