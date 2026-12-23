@@ -4,7 +4,9 @@ SNABBT="CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION
 mkdir -p ut logg vyer
 fel() { { grep -E -A40 "FELSÖK" "$1" | head -120; grep -E "error:|warning:|failed|passed|\*\* " "$1" | sort -u | head -150; tail -60 "$1"; } > "$2" || true; }
 # Tester och bilder tar det mesta av gratistiden, så de körs bara när commiten säger [bilder].
-bilder() { git log -1 --format=%B | grep -qE '\[(bilder|prov)\]'; }
+bilder() { git log -1 --format=%B | grep -qE '\[(bilder|prov|bara [A-Za-z ]+)\]'; }
+# [bara testCamera testX] kör bara de vyproven och filmar dem.
+utvalda() { git log -1 --format=%B | grep -oE '\[bara [A-Za-z ]+\]' | head -1 | tr -d '[]' | cut -c6- || true; }
 # [prov] kör testerna men hoppar över bilderna av varje vy och filmen.
 bara_prov() { git log -1 --format=%B | grep -q '\[prov\]'; }
 
@@ -69,6 +71,17 @@ J
       sleep 7
       xcrun simctl io "$ID" screenshot "vyer/$1.png" || true
     }
+    URVAL="$(utvalda)"
+    if [ -n "$URVAL" ]; then
+      BARA=""; for prov in $URVAL; do BARA="$BARA -only-testing:StammaUITests/ScreenTests/$prov"; done
+      xcrun simctl privacy "$ID" grant camera se.stamma.app || true
+      xcrun simctl io "$ID" recordVideo --codec h264 --force hemma.mp4 & FILM=$!
+      # shellcheck disable=SC2086
+      xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" $BARA -parallel-testing-enabled NO -derivedDataPath build -resultBundlePath build/Bilder.xcresult $SNABBT > bild.log 2>&1 || touch bildfel
+      kill -INT $FILM; wait $FILM || true
+      grep -E "error:|\*\* |Executed" bild.log | sort -u | tail -40 || true
+      exit 0
+    fi
     if ! bara_prov; then
     N=1
     for vy in allt meny sok rutiner rom bord cykel tal plan dator prata installningar widgetar enheter dela koll konto tolken samtal samtalssidan; do ta "$(printf %02d $N)-$vy" $vy; N=$((N+1)); done
