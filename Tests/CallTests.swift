@@ -38,14 +38,17 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(echo.person(words("ska jag boka tåget ja tack"), overlap: 4, open: true), ["ja", "tack"])
         XCTAssertEqual(echo.person(words("bokar tågen ja tack"), overlap: 2, open: true), ["ja", "tack"], "Det som liknar ett eko från högtalaren")
         XCTAssertEqual(echo.person(["ja"], overlap: 1, open: true), ["ja"], "Ett snabbt svar mitt i")
+        XCTAssertEqual(echo.person(words("ska jag boka tåget"), overlap: 2, open: true), [], "Resten av ekot kom efteråt")
+        XCTAssertEqual(echo.person(words("ska jag boka tåget nej vänta"), overlap: 2, open: true), ["nej", "vänta"])
     }
 
-    /// Rösten ska gå genom samma motor som mikrofonen. Simulatorn har kanske ingen mikrofon, så då skrivs det bara ut.
+    /// Rösten ska gå genom samma motor som mikrofonen. Simulatorns ekofilter går mycket långsammare än en telefons, därav de långa gränserna.
     func testVoiceThroughEngine() async throws {
         let audio = CallAudio()
         let mouth = CallMouth(audio)
         try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat)
         try? AVAudioSession.sharedInstance().setActive(true)
+        audio.activation(true)
         let works = await audio.start(rate: CallMouth.rate)
         print("FELSÖK samtalets motor:", works, "röstens takt:", CallMouth.rate)
         guard works else { return }
@@ -55,7 +58,7 @@ final class CallTests: XCTestCase {
         XCTAssertTrue(mouth.busy)
         var heard: [String] = []
         var steps = ""
-        while mouth.busy, Date().timeIntervalSince(start) < 20 {
+        while mouth.busy, Date().timeIntervalSince(start) < 60 {
             let new = mouth.started()
             heard += new
             let now = String(format: "%.1f", Date().timeIntervalSince(start))
@@ -73,47 +76,12 @@ final class CallTests: XCTestCase {
         mouth.stop()
         XCTAssertFalse(mouth.busy)
         mouth.say("Klart.")
-        while mouth.busy, Date().timeIntervalSince(start) < 40 {
+        while mouth.busy, Date().timeIntervalSince(start) < 100 {
             _ = mouth.started()
             try await Task.sleep(for: .milliseconds(80))
         }
         print("FELSÖK samtalets röst igen, reserv:", mouth.spared, "bitar:", audio.progress)
         audio.stop()
-    }
-
-    /// Hur fort en sekund ljud spelas i många små bitar, med och utan iOS bortfiltrering av eko. Skrivs bara ut.
-    func testEnginePace() async throws {
-        try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat)
-        try? AVAudioSession.sharedInstance().setActive(true)
-        for clearing in [true, false] {
-            for size in [256, 5_512] {
-                let engine = AVAudioEngine()
-                if clearing { try? engine.inputNode.setVoiceProcessingEnabled(true) }
-                let player = AVAudioPlayerNode()
-                let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 22_050, channels: 1, interleaved: false)!
-                engine.attach(player)
-                engine.connect(player, to: engine.mainMixerNode, format: format)
-                engine.prepare()
-                do { try engine.start() } catch {
-                    print("FELSÖK takten: motorn startar inte", clearing, error.localizedDescription)
-                    continue
-                }
-                player.play()
-                let start = Date()
-                let all = 22_050 / size
-                let left = expectation(description: "spelat")
-                left.expectedFulfillmentCount = all
-                for _ in 0..<all {
-                    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(size))!
-                    buffer.frameLength = AVAudioFrameCount(size)
-                    player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in left.fulfill() }
-                }
-                await fulfillment(of: [left], timeout: 15)
-                print("FELSÖK takten: ekofilter", clearing, "bit", size, "sekunder", Date().timeIntervalSince(start), "ut", engine.outputNode.outputFormat(forBus: 0).sampleRate, "in", engine.inputNode.outputFormat(forBus: 0))
-                player.stop()
-                engine.stop()
-            }
-        }
     }
 
     func testAnswerInPieces() throws {
