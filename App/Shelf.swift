@@ -20,7 +20,8 @@ struct Blob: Codable, Equatable {
     }
 
     init(from decoder: Decoder) throws {
-        name = try decoder.singleValueContainer().decode(String.self)
+        let name = try decoder.singleValueContainer().decode(String.self)
+        self.name = name
         let folder = decoder.userInfo[.blobs] as? URL
         // En fil som saknas ger tomt innehåll i stället för att hela hyllan blir oläslig.
         data = folder.flatMap { try? Data(contentsOf: $0.appendingPathComponent(name)) } ?? Data()
