@@ -202,6 +202,8 @@ final class Phone: NSObject {
         ear = CallEar(audio)
         mouth = CallMouth(audio)
         super.init()
+        // Rösten på servern säger ”sju noll fem” där texten har 7.05, och mikrofonen kan höra båda.
+        mouth.heardAs = { [weak self] in self?.echo.spoke($0) }
         audio.changed = { works in
             Task { @MainActor in Phone.shared.soundChanged(works) }
         }

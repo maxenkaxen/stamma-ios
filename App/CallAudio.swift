@@ -78,6 +78,7 @@ final class CallAudio: @unchecked Sendable {
     private var player: AVAudioPlayerNode?
     private var watching: NSObjectProtocol?
     private var track: [(id: Int, buffer: AVAudioPCMBuffer)] = []
+    private var latest = 0
     private var round = 0
     private var wanted = false
     private var allowed = false
@@ -177,6 +178,7 @@ final class CallAudio: @unchecked Sendable {
         }
         Ear.audioQueue.async {
             self.track.append((id, buffer))
+            self.latest = id
             self.schedule(id, buffer)
         }
         return id
@@ -193,6 +195,25 @@ final class CallAudio: @unchecked Sendable {
         }
     }
 
+    /// Kastar bitarna från och med `id`. Det som kom före spelas klart.
+    func drop(from id: Int) {
+        Ear.audioQueue.async {
+            guard self.track.contains(where: { $0.id >= id }) else { return }
+            self.track.removeAll { $0.id >= id }
+            self.round += 1
+            self.player?.stop()
+            if self.engine?.isRunning == true { self.player?.play() }
+            for (id, buffer) in self.track { self.schedule(id, buffer) }
+            self.count()
+        }
+    }
+
+    /// Allt före den första biten som är kvar är spelat eller kastat.
+    private func count() {
+        let gone = (track.first?.id ?? latest + 1) - 1
+        lock.withLock { played = max(played, gone) }
+    }
+
     private func schedule(_ id: Int, _ buffer: AVAudioPCMBuffer) {
         // Står motorn still spelas biten när den är igång igen.
         guard let player, engine?.isRunning == true else { return }
@@ -205,7 +226,7 @@ final class CallAudio: @unchecked Sendable {
     private func finished(_ id: Int, _ round: Int) {
         guard round == self.round else { return }
         track.removeAll { $0.id <= id }
-        lock.withLock { played = max(played, id) }
+        count()
     }
 
     // MARK: Motorn
@@ -422,21 +443,37 @@ final class CallMouth {
         }
     }
 
+    /// En mening från att den ska sägas tills den har hörts klart. Den följer med om en annan röst tar över.
+    @MainActor
+    private final class Line {
+        let text: String
+        /// Första och sista biten i motorn.
+        var first: Int?
+        var last: Int?
+        /// Alla bitar är beställda.
+        var whole = false
+        /// Redan med i `started()`.
+        var told = false
+
+        init(_ text: String) { self.text = text }
+    }
+
+    private enum News { case words(String), first(Int) }
+
     private let audio: CallAudio
     /// Servern när rösten kommer därifrån. Utan den, eller när den inte svarar, talar telefonens egen röst.
     var cloud: Server?
+    /// Orden så som rösten på servern säger dem, till exempel ”sju noll fem”.
+    var heardAs: ((String) -> Void)?
     private var loading: Task<Void, Never>?
     private var misses = 0
     private lazy var synthesizer = AVSpeechSynthesizer()
     /// Tar över om rösten inte går att spela genom motorn.
     private lazy var spare = Mouth()
     private(set) var spared = false
-    private var waiting: [String] = []
-    private var writing: Sentence?
-    private var heard = false
-    private var marks: [(id: Int, text: String)] = []
-    /// Meningen som hörs just nu.
-    private var current: String?
+    /// Det som inte har hörts klart, i ordning.
+    private var lines: [Line] = []
+    private var writing: (sentence: Sentence, line: Line)?
     private var fresh: [String] = []
     private var last = (played: 0, at: 0.0)
 
@@ -449,7 +486,7 @@ final class CallMouth {
     var busy: Bool {
         if spared { return spare.busy }
         let progress = audio.progress
-        return writing != nil || !waiting.isEmpty || progress.asked > progress.played
+        return lines.contains { !$0.whole } || progress.asked > progress.played
     }
     var level: Double {
         guard busy else { return 0.1 }
@@ -459,11 +496,14 @@ final class CallMouth {
     /// Den vanliga rösten, utan motorn. För besked när mikrofonen inte går att starta.
     func useSpare() {
         guard !spared else { return }
-        // Det som inte har hörts till slut sägs om.
-        let left = [current].compactMap { $0 } + marks.map(\.text) + [heard ? nil : writing?.text].compactMap { $0 } + waiting
+        sweep()
+        // Det som inte har hörts till slut sägs om, men räknas bara en gång.
+        let left = lines
+        let news = fresh
         stop()
         spared = true
-        for text in left { say(text) }
+        fresh = news + left.filter { !$0.told }.map(\.text)
+        for line in left { spare.say(line.text) }
     }
 
     func reset() {
@@ -479,24 +519,60 @@ final class CallMouth {
             return spare.say(text)
         }
         if !busy { last = (audio.progress.played, ProcessInfo.processInfo.systemUptime) }
-        waiting.append(text)
+        lines += Self.pieces(text).map(Line.init)
         next()
     }
 
+    /// Långa texter delas mellan meningarna, så att varje bit går fort att hämta och att säga om.
+    nonisolated static func pieces(_ text: String, limit: Int = 300) -> [String] {
+        var rest = Array(text)
+        var out: [String] = []
+        while rest.count > limit {
+            var end: Int?
+            var space: Int?
+            for index in 0..<limit {
+                if rest[index].isWhitespace { space = index }
+                guard ".!?".contains(rest[index]), rest[index + 1].isWhitespace else { continue }
+                // ”kl. 9” är inte slutet på en mening.
+                if rest[index] == ".", rest[..<index].reversed().prefix(while: { !$0.isWhitespace }).count < 4 { continue }
+                end = index
+            }
+            let cut = end ?? space ?? limit - 1
+            out.append(String(rest[...cut]))
+            rest = Array(rest[(cut + 1)...])
+        }
+        out.append(String(rest))
+        return out.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
     func stop() {
-        waiting = []
-        marks = []
+        lines = []
         fresh = []
-        current = nil
         if spared { spare.stop() }
         loading?.cancel()
         loading = nil
         if let writing {
-            writing.cancel()
+            writing.sentence.cancel()
             self.writing = nil
             synthesizer.stopSpeaking(at: .immediate)
         }
         audio.hush()
+    }
+
+    /// Noterar vilka meningar som hörs och tar bort dem som har hörts klart.
+    private func sweep() {
+        let played = audio.progress.played
+        for line in lines {
+            guard let first = line.first, played >= first - 1 else { break }
+            if !line.told {
+                line.told = true
+                fresh.append(line.text)
+            }
+        }
+        lines.removeAll { line in
+            guard line.whole, let end = line.last else { return false }
+            return played >= end
+        }
     }
 
     /// Meningarna som har börjat höras sedan sist. Körs ofta, och ser också till att inget fastnar.
@@ -506,107 +582,125 @@ final class CallMouth {
             if spare.stalled { stop() }
             return fresh
         }
+        sweep()
         let now = ProcessInfo.processInfo.systemUptime
-        let played = audio.progress.played
-        if played != last.played || !busy { last = (played, now) }
-        while let mark = marks.first, played >= mark.id - 1 {
-            current = mark.text
-            fresh.append(mark.text)
-            marks.removeFirst()
-        }
-        if !busy { current = nil }
-        if let writing, loading != nil {
-            // Nätet: inget ljud alls, eller tyst mitt i meningen.
-            let progress = audio.progress
-            let dry = heard && progress.asked == progress.played && now - last.at > 2
-            let mute = !heard && now - writing.start > 2.5
-            if dry || mute {
-                fallBack(writing)
-                return fresh
-            }
+        let progress = audio.progress
+        let playing = progress.asked > progress.played
+        if progress.played != last.played || !busy { last = (progress.played, now) }
+        if let (sentence, line) = writing {
+            let quiet = playing ? 0 : now - max(sentence.start, last.at)
+            if loading != nil {
+                // Nätet: inget ljud alls, eller tyst mitt i meningen.
+                let mute = line.first == nil && (quiet > 2.5 || now - sentence.start > 8)
+                let dry = line.first != nil && quiet > 2
+                if mute || dry { fallBack(line) }
+            } else if line.first == nil, quiet > 3 { useSpare() }
         }
         // Längre än de åtta sekunder ett alarm får låna ljudet.
-        if let writing, loading == nil, !heard, now - writing.start > 3 { useSpare() } else if now - last.at > 10 { useSpare() }
+        if !spared, now - last.at > 10 { useSpare() }
         return fresh
     }
 
     private func next() {
-        guard writing == nil, !waiting.isEmpty else { return }
+        guard writing == nil, let line = lines.first(where: { !$0.whole }) else { return }
         guard let format = audio.format else { return useSpare() }
-        let sentence = Sentence(waiting.removeFirst(), format)
-        if let cloud, misses < 2 { fetch(sentence, cloud) } else { write(sentence) }
+        if let cloud, misses < 2 { fetch(line, format, cloud) } else { write(line, format) }
+    }
+
+    private func finish(_ line: Line) {
+        line.last = audio.progress.asked
+        line.whole = true
+        writing = nil
+        next()
     }
 
     /// Meningen från servern. Den hämtas fortare än den spelas, så nästa hinner bli klar i god tid.
-    private func fetch(_ sentence: Sentence, _ cloud: Server) {
-        writing = sentence
-        heard = false
+    private func fetch(_ line: Line, _ format: AVAudioFormat, _ cloud: Server) {
+        let sentence = Sentence(line.text, format)
+        writing = (sentence, line)
         loading = Task { [audio] in
-            let whole = await Self.load(sentence, cloud, audio) { [weak self] id in
-                guard let self, self.writing === sentence else { return }
-                self.heard = true
-                self.marks.append((id, sentence.text))
+            let whole = await Self.load(sentence, cloud, audio) { [weak self] news in
+                guard let self, self.writing?.sentence === sentence else { return }
+                switch news {
+                case .words(let words): self.heardAs?(words)
+                case .first(let id): line.first = id
+                }
             }
-            guard writing === sentence else { return }
-            guard whole, heard else { return fallBack(sentence) }
+            guard writing?.sentence === sentence else { return }
+            guard whole, line.first != nil else { return fallBack(line) }
             loading = nil
-            writing = nil
             misses = 0
-            next()
+            finish(line)
         }
     }
 
     /// Rösten på servern svarade inte. Telefonen tar meningen i stället, och resten av samtalet om det händer igen.
-    private func fallBack(_ sentence: Sentence) {
+    private func fallBack(_ line: Line) {
         misses += 1
-        sentence.cancel()
+        writing?.sentence.cancel()
+        writing = nil
         loading?.cancel()
         loading = nil
+        if let first = line.first {
+            audio.drop(from: first)
+            line.first = nil
+        }
         guard let format = audio.format else { return useSpare() }
-        // Hann den börja höras sägs den om, men den räknas bara en gång.
-        write(Sentence(sentence.text, format), again: heard)
+        write(line, format)
     }
 
     /// Sant när hela meningen kom fram.
-    nonisolated private static func load(_ sentence: Sentence, _ cloud: Server, _ audio: CallAudio, began: @escaping @MainActor (Int) -> Void) async -> Bool {
+    nonisolated private static func load(_ sentence: Sentence, _ cloud: Server, _ audio: CallAudio, news: @escaping @MainActor (News) -> Void) async -> Bool {
         guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: cloudRate, channels: 1, interleaved: false) else { return false }
+        // Lite extra i början, så att ett ryckigt nät inte hörs. Sedan en tjugondels sekund i taget.
+        let step = 1_200
+        var lead = 3_600
+        var need = lead
         var part: [UInt8] = []
-        var first = true
+        var begun = false
         func pass() async -> Bool {
             guard let sound = MuLaw.buffer(part, format), let ready = sentence.fit(sound), let id = sentence.play(ready, audio) else { return false }
             part.removeAll(keepingCapacity: true)
-            if first {
-                first = false
-                await began(id)
+            if !begun {
+                begun = true
+                await news(.first(id))
             }
             return true
         }
         do {
-            for try await byte in try await cloud.stream("POST", "/api/rost/las", ["text": sentence.text]) {
+            let bytes = try await cloud.stream("POST", "/api/rost/las", ["text": sentence.text])
+            if let words = (bytes.task.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Uttal")?.removingPercentEncoding { await news(.words(words)) }
+            for try await byte in bytes {
                 part.append(byte)
-                // Lite extra i början, så att ett ryckigt nät inte hörs. Sedan en tjugondels sekund i taget.
-                if part.count == (first ? 3_600 : 1_200) { guard await pass() else { return false } }
+                guard part.count >= need else { continue }
+                let progress = audio.progress
+                if begun, need == step, progress.asked == progress.played {
+                    // Nätet hinner inte med. Hellre en paus än hack i varje ord.
+                    lead = min(lead * 2, 24_000)
+                    need = lead
+                    continue
+                }
+                guard await pass() else { return false }
+                need = step
             }
             if !part.isEmpty { return await pass() }
-            return !first
+            return begun
         } catch { return false }
     }
 
-    private func write(_ sentence: Sentence, again: Bool = false) {
-        writing = sentence
-        heard = false
+    private func write(_ line: Line, _ format: AVAudioFormat) {
+        let sentence = Sentence(line.text, format)
+        writing = (sentence, line)
         let utterance = AVSpeechUtterance(string: sentence.text)
         utterance.voice = Mouth.voice("sv-SE")
         synthesizer.write(utterance, toBufferCallback: Self.writer(sentence, audio) { [weak self] id in
-            guard let self, self.writing === sentence else { return }
+            guard let self, self.writing?.sentence === sentence else { return }
             if let id {
-                self.heard = true
-                if !again { self.marks.append((id, sentence.text)) }
+                line.first = id
             } else {
                 // Kom det inget ljud alls är det något fel på vägen.
-                guard self.heard else { return self.useSpare() }
-                self.writing = nil
-                self.next()
+                guard line.first != nil else { return self.useSpare() }
+                self.finish(line)
             }
         })
     }
