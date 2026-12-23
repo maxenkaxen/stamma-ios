@@ -24,7 +24,7 @@ struct BoardProvider: TimelineProvider {
         }
     }
 
-    private func fetch() async -> BoardEntry {
+    func fetch() async -> BoardEntry {
         guard let server = Keychain.load() else {
             return BoardEntry(date: Date(), board: Board(now: .trouble("Öppna Duet en gång", "Sedan syns det viktigaste här."), list: nil, at: Date().timeIntervalSince1970))
         }
@@ -108,6 +108,56 @@ private struct ListWidgetView: View {
         ListFace(list: list, most: family == .systemLarge ? 10 : 3)
             .containerBackground(Look.page, for: .widget)
             .widgetURL(URL(string: list.map { "stamma://dokument/\($0.id)" } ?? "stamma://trad/allt"))
+    }
+}
+
+// MARK: Horisonten
+
+struct HorizonEntry: TimelineEntry {
+    let date: Date
+    let board: Board
+    let horizon: Horizon
+}
+
+struct HorizonProvider: AppIntentTimelineProvider {
+    func placeholder(in context: Context) -> HorizonEntry { HorizonEntry(date: Date(), board: .demo, horizon: .shifting) }
+
+    func snapshot(for choice: HorizonChoice, in context: Context) async -> HorizonEntry {
+        if context.isPreview { return placeholder(in: context) }
+        return HorizonEntry(date: Date(), board: await BoardProvider().fetch().board, horizon: choice.horizon)
+    }
+
+    func timeline(for choice: HorizonChoice, in context: Context) async -> Timeline<HorizonEntry> {
+        let board = await BoardProvider().fetch().board
+        let now = Date()
+        var entries = [HorizonEntry(date: now, board: board, horizon: choice.horizon)]
+        // Datumet och materialet byts vid midnatt även om iOS dröjer med att fråga igen.
+        if let midnight = Calendar.current.dateInterval(of: .day, for: now)?.end {
+            entries.append(HorizonEntry(date: midnight, board: board, horizon: choice.horizon))
+        }
+        return Timeline(entries: entries, policy: .after(now.addingTimeInterval(board.age > 60 ? 10 * 60 : 25 * 60)))
+    }
+}
+
+struct HorizonWidget: Widget {
+    var body: some WidgetConfiguration {
+        AppIntentConfiguration(kind: "se.stamma.horisont", intent: HorizonChoice.self, provider: HorizonProvider()) { HorizonWidgetView(entry: $0) }
+            .configurationDisplayName("Horisont")
+            .description("Dagen och det som väntar, över en horisont som byts varje dag.")
+            .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+            .containerBackgroundRemovable(false)
+    }
+}
+
+private struct HorizonWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: HorizonEntry
+    private var size: HorizonSize { family == .systemLarge ? .large : family == .systemMedium ? .medium : .small }
+
+    var body: some View {
+        HorizonText(board: entry.board, date: entry.date, size: size)
+            .containerBackground(for: .widget) { HorizonPicture(material: entry.horizon.material(on: entry.date), size: size) }
+            .widgetURL(URL(string: "stamma://trad/\(entry.board.now.kort.trad)"))
     }
 }
 

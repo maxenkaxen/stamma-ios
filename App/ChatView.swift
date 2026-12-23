@@ -232,7 +232,7 @@ private struct ChatList: View {
                 if store.hasOlder.contains(store.at) { olderButton }
                 rows
                 if store.parted.contains(store.at) { newerButton }
-                if waiting { WaitDots().padding(.top, 18) }
+                if waiting { Quill().padding(.top, 14).transition(.opacity) }
             }
             .scrollTargetLayout()
             .padding(.horizontal, 15)
@@ -276,7 +276,7 @@ private struct ChatList: View {
         return page.row
     }
 
-    /// Tre prickar tills första ordet kommer.
+    /// Prickarna och fjädern, tills första ordet kommer.
     private var waiting: Bool {
         guard store.here?.busy == true, let last = store.list?.last else { return false }
         return last.mine || last.state == "retried" || (last.sort == .approve && last.state != nil)
@@ -327,36 +327,6 @@ private struct ChatList: View {
             .padding(.bottom, 10)
             .transition(.scale(scale: 0.7).combined(with: .opacity))
         }
-    }
-}
-
-struct WaitDots: View {
-    @Environment(\.accessibilityReduceMotion) private var calm
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: calm)) { time in
-            let now = time.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 5) {
-                dot(now, 0)
-                dot(now, 1)
-                dot(now, 2)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 15)
-        .background(Look.bubble, in: .rect(cornerRadius: Look.round))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Duet skriver")
-    }
-
-    private func dot(_ now: Double, _ index: Double) -> some View {
-        let t = (now - index * 0.15).truncatingRemainder(dividingBy: 1.2) / 1.2
-        let lift = t < 0.6 ? sin(t / 0.6 * Double.pi) : 0
-        return Circle()
-            .fill(Color(red: 0.643, green: 0.639, blue: 0.616))
-            .frame(width: 7, height: 7)
-            .opacity(0.5 + 0.5 * lift)
-            .offset(y: -4 * lift)
     }
 }
 
