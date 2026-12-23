@@ -84,6 +84,16 @@ final class CallTests: XCTestCase {
         audio.stop()
     }
 
+    func testLongTextIsDivided() {
+        let one = "Det här är en mening som är ungefär femtio tecken. "
+        let pieces = CallMouth.pieces(String(repeating: one, count: 14))
+        XCTAssertGreaterThan(pieces.count, 1)
+        XCTAssertTrue(pieces.allSatisfy { $0.count <= 300 && $0.hasSuffix(".") })
+        XCTAssertEqual(pieces.joined(separator: " "), String(repeating: one, count: 14).trimmingCharacters(in: .whitespaces))
+        XCTAssertEqual(CallMouth.pieces("Hej! Vi ses kl. 7."), ["Hej! Vi ses kl. 7."])
+        XCTAssertEqual(CallMouth.pieces(String(repeating: "a", count: 650)).map(\.count), [300, 300, 50])
+    }
+
     func testSoundFromTheServer() {
         XCTAssertEqual(MuLaw.table[0xff], 0)
         XCTAssertEqual(MuLaw.table[0x7f], 0)
@@ -99,8 +109,7 @@ final class CallTests: XCTestCase {
         try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat)
         try? AVAudioSession.sharedInstance().setActive(true)
         audio.activation(true)
-        mouth.cloud = Server(address: "https://127.0.0.1:1", code: "123456")
-        XCTAssertNotNil(mouth.cloud)
+        mouth.cloud = Server(base: URL(string: "https://127.0.0.1:1")!, token: "test")
         guard await audio.start(rate: mouth.rate) else { return }
         let start = Date()
         mouth.say("Hej!")

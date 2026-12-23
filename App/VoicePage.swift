@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import SwiftUI
 
 // Duets röst i samtalen. Nyckeln till Fish Audio klistras in här och sparas bara på servern.
@@ -28,7 +29,7 @@ final class VoiceSample: NSObject, AVAudioPlayerDelegate {
 
     func play(_ id: String, _ data: Data) async {
         stop()
-        guard !Phone.shared.live, let player = try? AVAudioPlayer(data: data) else { return }
+        guard !Phone.shared.live, !Task.isCancelled, let player = try? AVAudioPlayer(data: data) else { return }
         playing = id
         KeepAwake.shared.borrow(self)
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
@@ -39,8 +40,9 @@ final class VoiceSample: NSObject, AVAudioPlayerDelegate {
                 done.resume()
             }
         }
-        // Någon kan ha hunnit trycka på stopp eller börjat ringa.
-        guard playing == id, self.player == nil, !Phone.shared.live else { return }
+        // Någon kan ha hunnit trycka på stopp, lämna sidan eller börja ringa.
+        guard playing == id, self.player == nil else { return }
+        guard !Phone.shared.live, !Task.isCancelled else { return stop() }
         player.delegate = self
         self.player = player
         if !player.play() { stop() }
@@ -59,7 +61,10 @@ final class VoiceSample: NSObject, AVAudioPlayerDelegate {
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        Task { @MainActor in self.stop() }
+        let done = ObjectIdentifier(player)
+        Task { @MainActor in
+            if let current = self.player, ObjectIdentifier(current) == done { self.stop() }
+        }
     }
 }
 
@@ -72,6 +77,7 @@ struct VoicePage: View {
     @State private var problem: String?
     @State private var forgets = false
     @State private var sample = VoiceSample()
+    @State private var listening: Task<Void, Never>?
 
     private static let own = "telefon"
     private static let keys = URL(string: "https://fish.audio/app/api-keys/")!
@@ -98,7 +104,14 @@ struct VoicePage: View {
                 voice = VoiceState(kopplad: true, rost: "elias", roster: [.init(id: "elias", namn: "Elias"), .init(id: "alva", namn: "Alva")])
             } else { await ask { try await $0.voice() } }
         }
-        .onDisappear { sample.stop() }
+        .onDisappear {
+            listening?.cancel()
+            sample.stop()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification).receive(on: RunLoop.main)) { note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            if raw == AVAudioSession.InterruptionType.began.rawValue { sample.stop() }
+        }
     }
 
     @ViewBuilder private func choices(_ voice: VoiceState) -> some View {
@@ -194,9 +207,9 @@ struct VoicePage: View {
         guard !store.isDemo, let server = Keychain.load() else { return }
         fetching = id
         problem = nil
-        Task {
+        listening = Task {
             defer { fetching = nil }
-            do { await sample.play(id, try await server.voiceSample(id)) } catch { problem = Self.words(error) }
+            do { await sample.play(id, try await server.voiceSample(id)) } catch is CancellationError {} catch { problem = Self.words(error) }
         }
     }
 
