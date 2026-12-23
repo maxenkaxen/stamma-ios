@@ -185,7 +185,7 @@ struct Bubble: View {
                     if writing, let end = Self.end(layouts, area) {
                         QuillTip()
                             .offset(x: end.x - QuillTip.nib.x + 3, y: end.y - QuillTip.nib.y + 1)
-                            .animation(.spring(response: 0.26, dampingFraction: 0.78), value: end)
+                            .animation(.spring(response: 0.13, dampingFraction: 0.9), value: end)
                             // Den lyfter från pappret när allt är skrivet.
                             .transition(.asymmetric(insertion: .opacity, removal: .offset(x: 14, y: -20).combined(with: .opacity)))
                     }
@@ -238,7 +238,8 @@ private struct TextRow: View {
     }
 
     /// Orden är fortfarande på väg fram.
-    private var writing: Bool { !message.mine && reveal.shown != Int.max && reveal.wet == Reveal.damp }
+    /// Fjädern hinner fram till sista ordet innan den lyfter.
+    private var writing: Bool { !message.mine && reveal.shown != Int.max && reveal.wet > Reveal.damp - 8 }
 
     private var bubble: some View {
         let text = reveal.shown == Int.max ? message.text : BubbleText.cut(message.text, reveal.shown)

@@ -367,7 +367,7 @@ final class Demo: Backend {
         listener?.yield(ServerEvent(type: "message", message: message))
         if body["kamera"] as? Bool == true {
             run(thread) { [self] in
-                try await reply(thread, "**Ett blad i närbild.** Det vita nätet är bladets vattenledningar. Går en gren av hittar vattnet en annan väg, precis som i ett vägnät. Färgen är påhittad, blad är nästan aldrig så här blå.")
+                try await reply(thread, "**Ett blad i närbild.** Det vita nätet är bladets vattenledningar. Går en gren av, hittar vattnet en annan väg, precis som i ett vägnät. Färgen är påhittad, blad är nästan aldrig så här blå.")
             }
             return message
         }
