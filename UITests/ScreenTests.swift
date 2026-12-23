@@ -29,6 +29,14 @@ import XCTest
         let entry = app.buttons["Tolken"].firstMatch
         XCTAssert(entry.waitForExistence(timeout: 5))
         shot("40-plus")
+        app.buttons["Min plats"].firstMatch.tap()
+        let field = app.descendants(matching: .any)["skriv"].firstMatch
+        XCTAssert(field.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssert((field.value as? String ?? "").hasPrefix("Jag är vid Via Garibaldi 12"), field.value as? String ?? "tomt")
+        shot("39-plats")
+        app.buttons["Lägg till bild eller fil"].firstMatch.tap()
+        XCTAssert(entry.waitForExistence(timeout: 5))
         entry.tap()
         let ask = app.buttons["Vad kostar det?"].firstMatch
         XCTAssert(ask.waitForExistence(timeout: 5))

@@ -94,6 +94,7 @@ struct StammaApp: App {
             case "dela": UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.rootViewController?.present(UIHostingController(rootView: ShareView(share: Share(demo: ()))), animated: false)
             case "widgetar": store.sheet = .widgets
             case "enheter": store.sheet = .devices
+            case "koll": store.sheet = .watched
             case "dator":
                 store.go("bord")
                 try? await Task.sleep(for: .milliseconds(500))

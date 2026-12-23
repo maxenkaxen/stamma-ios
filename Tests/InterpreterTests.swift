@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreLocation
 import Speech
 import Translation
 import XCTest
@@ -49,5 +50,13 @@ final class InterpreterTests: XCTestCase {
             print("FELSÖK språk", tongue.locale, "hör:", ears.contains(tongue.locale), "röst:", voices.contains(tongue.locale), "utan nät:", own.contains(tongue.id))
         }
         print("FELSÖK Apples översättning", own.joined(separator: " "))
+    }
+}
+
+final class PlaceTests: XCTestCase {
+    func testWords() {
+        let spot = CLLocationCoordinate2D(latitude: 41.8895, longitude: 12.4668)
+        XCTAssertEqual(PlaceFinder.sentence("Via Garibaldi 12, Rom", spot), "Jag är vid Via Garibaldi 12, Rom (41.88950, 12.46680). ")
+        XCTAssertEqual(PlaceFinder.sentence(nil, spot), "Jag är här: 41.88950, 12.46680. ")
     }
 }

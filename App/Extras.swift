@@ -125,3 +125,75 @@ struct DevicesPage: View {
         return UIImage(cgImage: ready)
     }
 }
+
+/// En lapp som Duet har lagt till sig själv, för att följa upp något senare.
+struct Watched: Decodable, Identifiable, Equatable {
+    let id: String
+    let text: String
+    let at: Double
+    let trad: String
+}
+
+struct WatchedPage: View {
+    let store: Store
+    @State private var notes: [Watched]?
+    @State private var lost = false
+
+    var body: some View {
+        List {
+            Section {
+                if let notes {
+                    if notes.isEmpty { Text("Inget just nu").foregroundStyle(Look.muted) }
+                    ForEach(notes) { row($0) }
+                        .onDelete { places in places.map { notes[$0].id }.forEach(drop) }
+                } else if lost {
+                    Button("Jag når inte servern. Försök igen.") { Task { await load() } }
+                } else { ProgressView().frame(maxWidth: .infinity) }
+            } footer: {
+                Text("När du berättar om något som ska hända lägger Duet en lapp till sig själv och hör av sig efteråt. Svep åt vänster för att ta bort en.")
+            }
+            .listRowBackground(Look.card)
+        }
+        .scrollContentBackground(.hidden)
+        .background(Look.page)
+        .navigationTitle("Det här håller Duet koll på")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+    }
+
+    private func row(_ note: Watched) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(note.text).foregroundStyle(Look.ink)
+            Text([Self.when(note.at), note.trad].filter { !$0.isEmpty }.joined(separator: ", "))
+                .font(Look.sans(14.5, relativeTo: .subheadline))
+                .foregroundStyle(Look.muted)
+        }
+        .padding(.vertical, 3)
+        .accessibilityElement(children: .combine)
+    }
+
+    static func when(_ ms: Double) -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "sv_SE")
+        format.dateFormat = "EEEE d MMMM 'kl.' HH:mm"
+        let text = format.string(from: Clock.date(ms))
+        return text.prefix(1).uppercased() + String(text.dropFirst())
+    }
+
+    private func load() async {
+        lost = false
+        guard let backend = store.backend else { return }
+        do { notes = try await backend.watched() } catch { if notes == nil { lost = true } }
+    }
+
+    private func drop(_ id: String) {
+        guard let backend = store.backend else { return }
+        notes?.removeAll { $0.id == id }
+        Task {
+            do { try await backend.forget(watched: id) } catch {
+                store.say("Det gick inte att ta bort den just nu.")
+                await load()
+            }
+        }
+    }
+}
