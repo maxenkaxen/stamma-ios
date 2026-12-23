@@ -205,7 +205,7 @@ struct RightNowView: View {
             }
             words
             if !card.val.isEmpty { replies }
-            if !now.sedan.isEmpty { later }
+            if !rows.isEmpty { later }
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -213,6 +213,9 @@ struct RightNowView: View {
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .environment(\.locale, Locale(identifier: "sv_SE"))
     }
+
+    /// Kortet går före. Är det stort får färre rader plats under.
+    private var rows: ArraySlice<RightNow.Row> { now.sedan.prefix(card.val.count > 2 ? 0 : card.text.count > 160 ? 1 : 2) }
 
     private var mark: some View {
         ZStack {
@@ -233,7 +236,7 @@ struct RightNowView: View {
                 Text(card.text)
                     .font(card.rubrik.isEmpty ? .system(.body, design: .serif) : .system(.subheadline))
                     .foregroundStyle(card.rubrik.isEmpty ? .primary : .secondary)
-                    .lineLimit(card.rubrik.isEmpty ? (now.sedan.isEmpty ? 7 : 5) : 3)
+                    .lineLimit(card.rubrik.isEmpty ? (rows.isEmpty ? 7 : 5) : 3)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -273,7 +276,7 @@ struct RightNowView: View {
     private var later: some View {
         VStack(alignment: .leading, spacing: 0) {
             Divider().padding(.bottom, 4)
-            ForEach(now.sedan) { row in
+            ForEach(rows) { row in
                 Button(intent: OpenThreadIntent(thread: row.trad)) {
                     HStack(spacing: 10) {
                         Image(systemName: row.symbol).font(.system(size: 14)).foregroundStyle(.secondary).frame(width: 20)

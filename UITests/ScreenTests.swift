@@ -91,7 +91,14 @@ import XCTest
         let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let yes = [shortcuts, home].map { $0.buttons["Ja, gör det"].firstMatch }.first { $0.exists }
         print("FELSÖK kortet syns:", yes != nil)
-        if yes == nil { print("FELSÖK hemskärmen", home.debugDescription.prefix(6000)) }
+        guard yes == nil else { return }
+        // Går inte Prata heller är det simulatorn och inte kortet.
+        shortcuts.buttons["OK"].firstMatch.tap()
+        sleep(1)
+        shortcuts.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Prata'")).firstMatch.tap()
+        sleep(4)
+        shot("63-prata")
+        print("FELSÖK Prata öppnade Duet:", app.state == .runningForeground)
     }
 
     /// Svaret ska komma som en vanlig notis även när ön redan visar tråden.
