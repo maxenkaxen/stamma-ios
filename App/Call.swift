@@ -187,7 +187,7 @@ final class Phone: NSObject {
 
     var level: Double {
         if pretending { return 0.35 + 0.3 * abs(sin(Date().timeIntervalSinceReferenceDate * 3.1)) }
-        return speaking ? mouth.level : stage == .talking ? max(0.06, ear.level) : 0.12
+        return speaking ? mouth.level : stage == .talking ? max(0.06, audio.ear.value) : 0.12
     }
 
     override init() {
@@ -582,7 +582,7 @@ final class Phone: NSObject {
             if text.isEmpty { began = nil } else if began == nil { began = now }
             if muted, text.isEmpty { start = now }
             let long = began.map { now - $0 > 55 } ?? false
-            let paused = silence.ready(text, level: muted ? 0 : ear.level, at: now - start)
+            let paused = silence.ready(text, level: muted ? 0 : audio.ear.value, at: now - start)
             if paused || (!text.isEmpty && (ear.ended || long)) {
                 let heard = await ear.take()
                 let said = echo.person(heard, overlap: overlap, open: loud).joined(separator: " ")
