@@ -35,7 +35,8 @@ final class KeepAwake {
     @ObservationIgnored private var everConnected = false
     var canFetchAhead: Bool {
         let path = paths.currentPath
-        return path.status == .satisfied && !path.isExpensive && !path.isConstrained
+        // Trådarna är bara text, så mobilnätet duger. Lågdataläge respekteras.
+        return path.status == .satisfied && !path.isConstrained
     }
 
     /// Linjen till servern lever. Då behöver klockan inte väcka telefonen.
