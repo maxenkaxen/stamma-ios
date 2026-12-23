@@ -216,7 +216,6 @@ struct WatchedPage: View {
 
 /// Serverns inloggning i Claude, som går ut efter några veckor.
 struct ClaudeAccount: Decodable, Equatable {
-    static let link = "stamma://inloggning"
     var inloggad: Bool?
     var till: Double?
     var url: String?

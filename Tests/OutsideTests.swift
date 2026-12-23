@@ -9,7 +9,7 @@ final class OutsideTests: XCTestCase {
         XCTAssertEqual(ClaudeAccount.code(in: "  abc_DEF-123#prov-4567\n"), "abc_DEF-123#prov-4567")
         XCTAssertNil(ClaudeAccount.code(in: "abc_DEF-123"))
         XCTAssertNil(ClaudeAccount.code(in: "abc_DEF-123#prov 4567"))
-        XCTAssertNotNil(DocText.safeURL(ClaudeAccount.link))
+        XCTAssertNotNil(DocText.safeURL(DocText.signIn))
         XCTAssertNil(DocText.safeURL("stamma://koppla?kod=123456"))
     }
 
