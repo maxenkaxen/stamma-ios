@@ -87,15 +87,6 @@ struct Outgoing: Codable, Equatable, Identifiable {
     }
 }
 
-/// En avbockning som servern inte har fått än. Raden hittas på sin text, för dokumentet kan ha ändrats under tiden.
-struct Tick: Codable, Equatable {
-    let doc: String
-    let label: String
-    /// Vilken i ordningen, när flera rader har samma text.
-    let nth: Int
-    let on: Bool
-}
-
 /// Hyllan i telefonen: det som gör att Duet öppnas direkt, även utan nät, och att inget man har skrivit försvinner.
 final class Shelf: @unchecked Sendable {
     /// Det senaste från servern. Går alltid att hämta igen.

@@ -1,5 +1,14 @@
 import Foundation
 
+/// En avbockning som servern inte har fått än. Raden hittas på sin text, för dokumentet kan ha ändrats under tiden.
+struct Tick: Codable, Equatable {
+    let doc: String
+    let label: String
+    /// Vilken i ordningen, när flera rader har samma text.
+    let nth: Int
+    let on: Bool
+}
+
 // MARK: - Block- och inline-modeller
 
 struct DocBlock: Identifiable, Equatable, Sendable {
@@ -330,6 +339,16 @@ enum DocText {
         guard all.indices.contains(target), let check = matchCheck(all[target]) else { return nil }
         let nth = all[..<target].filter { matchCheck($0)?.text == check.text }.count
         return Tick(doc: doc, label: check.text, nth: nth, on: !check.checked)
+    }
+
+    /// Alla rader som går att bocka av, var och en som den blir när man trycker på den.
+    static func ticks(_ text: String, doc: String) -> [(line: Int, tick: Tick)] {
+        var seen: [String: Int] = [:]
+        return lines(text).enumerated().compactMap { line, words in
+            guard let check = matchCheck(words) else { return nil }
+            defer { seen[check.text, default: 0] += 1 }
+            return (line, Tick(doc: doc, label: check.text, nth: seen[check.text, default: 0], on: !check.checked))
+        }
     }
 
     /// Rader som inte finns kvar hoppas över.

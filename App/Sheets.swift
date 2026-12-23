@@ -309,6 +309,8 @@ struct SheetView: View {
         case .settings: SettingsSheet(store: store)
         case .thread: ThreadSheet(store: store)
         case .routines: RoutineSheet(store: store)
+        case .widgets: NavigationStack { WidgetPage() }
+        case .devices: NavigationStack { DevicesPage(store: store) }
         }
     }
 }
@@ -562,6 +564,8 @@ private struct SettingsSheet: View {
                     logins
                     awake
                     Section {
+                        NavigationLink { WidgetPage() } label: { Label("Widgetar och genvägar", systemImage: "square.grid.2x2") }
+                        NavigationLink { DevicesPage(store: store) } label: { Label("Fler enheter", systemImage: "laptopcomputer.and.iphone") }
                         NavigationLink { WatchPage() } label: { Label("Klockan", systemImage: "applewatch") }
                     }
                     quota

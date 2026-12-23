@@ -1,18 +1,4 @@
 import Foundation
-import Security
-
-enum ServerError: LocalizedError, Equatable {
-    case login, unreachable
-    case refused(Int, String)
-
-    var errorDescription: String? {
-        switch self {
-        case .login: "Koppla telefonen till servern igen."
-        case .unreachable: "Jag når inte servern just nu."
-        case .refused(_, let text): text
-        }
-    }
-}
 
 /// Adressen och koden som kopplar telefonen, från en länk eller från det man skriver.
 struct PairLink: Equatable {
@@ -48,42 +34,8 @@ struct PairLink: Equatable {
     }
 }
 
-struct Server: Codable, Equatable {
-    let base: URL
-    let token: String
-
-    func request(_ method: String, _ path: String, _ body: [String: Any]? = nil) -> URLRequest {
-        var request = URLRequest(url: URL(string: path, relativeTo: base) ?? base, cachePolicy: .reloadIgnoringLocalCacheData)
-        request.httpMethod = method
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        if let body {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        }
-        return request
-    }
-
-    static func check(_ response: URLResponse, _ data: Data = Data()) throws {
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if (200..<300).contains(status) { return }
-        if status == 401 { throw ServerError.login }
-        let reply = try? JSONDecoder().decode([String: String].self, from: data)
-        throw ServerError.refused(status, reply?["error"] ?? "Servern svarade med fel \(status).")
-    }
-
-    @discardableResult
-    func load(_ method: String, _ path: String, _ body: [String: Any]? = nil) async throws -> Data {
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await URLSession.shared.data(for: request(method, path, body))
-        } catch {
-            if Task.isCancelled { throw CancellationError() }
-            throw ServerError.unreachable
-        }
-        try Self.check(response, data)
-        return data
-    }
+extension Server {
+    func rightNow() async throws -> RightNow { try await rightNow(12) }
 
     private func get<T: Decodable>(_ path: String) async throws -> T {
         try JSONDecoder().decode(T.self, from: await load("GET", path))
@@ -184,17 +136,6 @@ struct Server: Codable, Equatable {
     }
     func homePicture() async throws -> Data { try await load("GET", "/api/hem/bild") }
 
-    /// Kortet på åtgärdsknappen. Hellre ett snabbt besked om att nätet är borta än en lång väntan.
-    func rightNow() async throws -> RightNow {
-        var asking = request("GET", "/api/nu")
-        asking.timeoutInterval = 7
-        let data: Data
-        let response: URLResponse
-        do { (data, response) = try await URLSession.shared.data(for: asking) } catch { throw ServerError.unreachable }
-        try Self.check(response, data)
-        return try JSONDecoder().decode(RightNow.self, from: data)
-    }
-
     private struct NewsReply: Decodable { let notiser: [Notice] }
 
     /// `signal`: Genvägar väckte appen efter en signal från servern.
@@ -293,7 +234,9 @@ struct Server: Codable, Equatable {
         return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(2)) { continuation in
             let reader = FrameReader(continuation)
             let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = 24 * 3600
+            // Servern skickar en bild minst var tionde sekund även när inget händer.
+            config.timeoutIntervalForRequest = 30
+            config.timeoutIntervalForResource = 24 * 3600
             let session = URLSession(configuration: config, delegate: reader, delegateQueue: nil)
             let task = session.dataTask(with: request)
             continuation.onTermination = { _ in
@@ -352,40 +295,5 @@ private final class FrameReader: NSObject, URLSessionDataDelegate, @unchecked Se
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error { continuation.finish(throwing: error) } else { continuation.finish() }
-    }
-}
-
-enum Keychain {
-    private static let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "stamma",
-        kSecAttrAccount as String: "server",
-    ]
-
-    static func load() -> Server? {
-        var item: CFTypeRef?
-        let search = query.merging([kSecReturnData as String: true]) { $1 }
-        guard SecItemCopyMatching(search as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
-        return try? JSONDecoder().decode(Server.self, from: data)
-    }
-
-    @discardableResult
-    static func save(_ server: Server?) -> Bool {
-        guard let server else {
-            let removed = SecItemDelete(query as CFDictionary)
-            return removed == errSecSuccess || removed == errSecItemNotFound
-        }
-        guard let data = try? JSONEncoder().encode(server) else { return false }
-        let fields: [String: Any] = [
-            kSecValueData as String: data,
-            // Klockan kan väcka appen medan telefonen är låst.
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        let result = SecItemUpdate(query as CFDictionary, fields as CFDictionary)
-        if result == errSecItemNotFound {
-            let item = query.merging(fields) { $1 }
-            return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
-        }
-        return result == errSecSuccess
     }
 }

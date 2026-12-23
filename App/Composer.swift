@@ -55,6 +55,15 @@ struct Composer: View {
         .onChange(of: store.draft.reply?.id) { if store.draft.reply != nil { focused = true } }
         .onChange(of: store.menuOpen) { if store.menuOpen { focused = false } }
         .onChange(of: store.tappedAway) { focused = false }
+        .onChange(of: store.writing, initial: true) {
+            guard store.writing else { return }
+            store.writing = false
+            Task {
+                // Tangentbordet kommer inte fram medan ett ark stängs eller appen öppnas.
+                try? await Task.sleep(for: .milliseconds(400))
+                focused = true
+            }
+        }
     }
 
     private var resting: Bool { !focused && store.draft.empty && store.draft.reply == nil && !dictation.on }

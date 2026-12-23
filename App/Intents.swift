@@ -1,32 +1,7 @@
 import AppIntents
 import Foundation
 import UIKit
-
-/// För åtgärdsknappen, Siri och Genvägar. Kräver inget betalt utvecklarkonto.
-struct TalkIntent: AppIntent {
-    static let title: LocalizedStringResource = "Prata med Duet"
-    static let description = IntentDescription("Öppnar Duet och börjar lyssna.")
-    static let openAppWhenRun = true
-
-    @MainActor
-    func perform() async throws -> some IntentResult {
-        LocalAlerts.startTalking()
-        return .result()
-    }
-}
-
-/// Datorn, tv:n och Duet i en egen ö. Trycker man en gång till görs nästa steg, till exempel att kasta bubblan.
-struct IslandIntent: AppIntent {
-    static let title: LocalizedStringResource = "Öppna ön"
-    static let description = IntentDescription("Väck datorn och tv:n, eller kasta bilden mellan dem.")
-    static let openAppWhenRun = true
-
-    @MainActor
-    func perform() async throws -> some IntentResult {
-        LocalAlerts.startIsland()
-        return .result()
-    }
-}
+import WidgetKit
 
 struct AskIntent: AppIntent {
     static let title: LocalizedStringResource = "Skicka till Duet"
@@ -62,6 +37,7 @@ struct NewsIntent: AppIntent {
         // Det som redan syns i appen ska inte heller komma via Bark.
         let handled = news.map(\.id).filter { UIApplication.shared.applicationState == .active || NewsLog.shared.has($0, .phone) }
         if !handled.isEmpty { _ = try? await server.claim(handled) }
+        WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }
 }
@@ -71,6 +47,7 @@ struct DuetShortcuts: AppShortcutsProvider {
         AppShortcut(intent: IslandIntent(), phrases: ["Öppna ön i \(.applicationName)"], shortTitle: "Ön", systemImageName: "tv.and.mediabox")
         AppShortcut(intent: RightNowIntent(), phrases: ["Vad är nytt i \(.applicationName)", "Just nu i \(.applicationName)"], shortTitle: "Just nu", systemImageName: "rectangle.topthird.inset.filled")
         AppShortcut(intent: TalkIntent(), phrases: ["Prata med \(.applicationName)", "Starta \(.applicationName)"], shortTitle: "Prata", systemImageName: "waveform")
+        AppShortcut(intent: WriteIntent(), phrases: ["Skriv till \(.applicationName)"], shortTitle: "Skriv", systemImageName: "square.and.pencil")
         AppShortcut(intent: AskIntent(), phrases: ["Skicka till \(.applicationName)"], shortTitle: "Skicka text", systemImageName: "text.bubble")
     }
 }

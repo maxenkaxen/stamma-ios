@@ -12,8 +12,9 @@ targets:
   Stamma:
     type: application
     platform: iOS
-    sources: [App, Shared]
-    dependencies: [{ target: StammaIsland }]
+    # Dela är med så att arket kan provas och ritas i testerna.
+    sources: [App, Shared, Widgets, Dela]
+    dependencies: [{ target: StammaIsland }, { target: StammaDela }]
     info:
       path: Info.plist
       properties:
@@ -48,7 +49,7 @@ targets:
   StammaIsland:
     type: app-extension
     platform: iOS
-    sources: [Island, Shared]
+    sources: [Island, Shared, Widgets, App/DocText.swift]
     info:
       path: Island-Info.plist
       properties:
@@ -63,6 +64,33 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: se.stamma.app.island
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) EXTENSION
+  # Dela till Duet från andra appar.
+  StammaDela:
+    type: app-extension
+    platform: iOS
+    sources: [Dela, Shared]
+    info:
+      path: Dela-Info.plist
+      properties:
+        CFBundleDisplayName: Duet
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: ShareController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsImageWithMaxCount: 4
+              NSExtensionActivationSupportsFileWithMaxCount: 4
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: se.stamma.app.dela
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) EXTENSION
   StammaTests:
     type: bundle.unit-test
     platform: iOS
@@ -82,6 +110,6 @@ targets:
 schemes:
   Stamma:
     build:
-      targets: { Stamma: all, StammaIsland: all, StammaTests: [test], StammaUITests: [test] }
+      targets: { Stamma: all, StammaIsland: all, StammaDela: all, StammaTests: [test], StammaUITests: [test] }
     test:
       targets: [StammaTests, StammaUITests]

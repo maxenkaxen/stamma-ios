@@ -480,9 +480,12 @@ final class Talk {
         var quiet = 0
         var started = false
         var lastSound = Date()
+        var lastContact = Date()
         while !Task.isCancelled {
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-            guard let here = store.threads[thread], !store.offline else { return pause() }
+            if !store.offline { lastContact = Date() }
+            // Ett kort avbrott i nätet, till exempel i en hiss, ska inte avsluta samtalet.
+            guard let here = store.threads[thread], Date().timeIntervalSince(lastContact) < 20 else { return pause() }
             let list = store.messages[thread] ?? []
             let index = list.firstIndex { $0.id == mine.id || $0.row == mine.row }
             let replies = list.dropFirst(index.map { $0 + 1 } ?? list.count)
@@ -503,7 +506,8 @@ final class Talk {
             if mouth.busy { lastSound = Date(); quiet = 0; continue }
             if mode == .speaking, busy { mode = .thinking }
             if here.needs && waitsForTap || store.machines[thread]?.state == .waiting { return pause("Svara i chatten när du vill.") }
-            if Date().timeIntervalSince(lastSound) > 60 { return pause() }
+            // Ett svårt uppdrag får ta sin tid så länge Duet arbetar.
+            if Date().timeIntervalSince(lastSound) > (busy ? 600 : 60) { return pause() }
             // Svaret kan vara klart innan servern har sagt att tråden är det.
             quiet = busy || !started ? 0 : quiet + 1
             if quiet > 8 { return }
