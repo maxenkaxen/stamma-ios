@@ -68,6 +68,17 @@ enum LocalAlerts {
         return talk
     }
 
+    private static var calling = false
+    static func startCalling() {
+        calling = true
+        NotificationCenter.default.post(name: .stammaLink, object: nil)
+    }
+
+    static func takeCalling() -> Bool {
+        defer { calling = false }
+        return calling
+    }
+
     private static var island = false
     static func startIsland() {
         island = true

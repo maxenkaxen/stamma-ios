@@ -136,11 +136,9 @@ extension Server {
     }
     func homePicture() async throws -> Data { try await load("GET", "/api/hem/bild") }
 
-    private struct NewsReply: Decodable { let notiser: [Notice] }
-
     /// `signal`: Genvägar väckte appen efter en signal från servern.
-    func notices(seen: [String], signal: Bool = false) async throws -> [Notice] {
-        try JSONDecoder().decode(NewsReply.self, from: await load("POST", "/api/notiser", ["sedda": seen, "signal": signal])).notiser
+    func notices(seen: [String], signal: Bool = false) async throws -> News {
+        try JSONDecoder().decode(News.self, from: await load("POST", "/api/notiser", ["sedda": seen, "signal": signal, "samtal": true]))
     }
     /// Appen tar hand om de här nyheterna. Svarar med dem som Bark redan har visat.
     func claim(_ ids: [String]) async throws -> [String] {
@@ -152,10 +150,10 @@ extension Server {
         return try JSONDecoder().decode(Reply.self, from: data).redan
     }
     /// Svarar när något nytt har hänt, annars tomt efter fyra minuter. `pulse` körs varje gång servern hör av sig.
-    func awaitNotices(seen: [String], pulse: @MainActor () -> Void) async throws -> [Notice] {
+    func awaitNotices(seen: [String], pulse: @MainActor () -> Void) async throws -> News {
         var data = Data()
         do {
-            let (bytes, response) = try await Self.waiting.bytes(for: request("POST", "/api/notiser", ["sedda": seen, "vanta": true]))
+            let (bytes, response) = try await Self.waiting.bytes(for: request("POST", "/api/notiser", ["sedda": seen, "vanta": true, "samtal": true]))
             try Self.check(response)
             for try await byte in bytes {
                 if data.isEmpty { await pulse() }
@@ -168,7 +166,7 @@ extension Server {
             if Task.isCancelled { throw CancellationError() }
             throw ServerError.unreachable
         }
-        return try JSONDecoder().decode(NewsReply.self, from: data).notiser
+        return try JSONDecoder().decode(News.self, from: data)
     }
     /// Servern hör av sig var 50:e sekund. Tystnad i två minuter betyder att linjen är död.
     private static let waiting: URLSession = {

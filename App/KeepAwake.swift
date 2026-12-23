@@ -206,7 +206,8 @@ final class KeepAwake {
                     pause = 2
                     // Ett avbrott som aldrig fick något slut ska inte hålla ljudet tyst för alltid.
                     silenced = false
-                    await WatchLink.shared.deliver(news)
+                    if let call = news.samtal { await Phone.shared.ring(call) }
+                    await WatchLink.shared.deliver(news.notiser)
                     // Skulle samma nyhet komma igen får det inte bli en snurra.
                     try await Task.sleep(for: .seconds(2))
                 } catch is CancellationError {

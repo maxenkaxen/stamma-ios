@@ -22,6 +22,8 @@ struct StammaApp: App {
             .environment(\.locale, Locale(identifier: "sv_SE"))
             .background { WindowStyle(style: style) }
             .onOpenURL { open($0) }
+            // Från Senaste i appen Telefon.
+            .onContinueUserActivity("INStartCallIntent") { _ in LocalAlerts.startCalling() }
             .onReceive(NotificationCenter.default.publisher(for: .stammaLink)) { _ in takeLink() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in store.unlock() }
             .onChange(of: store.loading) { if !store.loading { takeLink() } }
@@ -48,6 +50,7 @@ struct StammaApp: App {
         guard !store.loading else { return }
         if let url = LocalAlerts.takeLink() { open(url) }
         if LocalAlerts.takeTalk(), store.paired { store.talking = true }
+        if LocalAlerts.takeCalling(), store.paired { Phone.shared.dial(demo: store.isDemo) }
         if LocalAlerts.takeIsland() { store.showIsland() }
         if LocalAlerts.takeWriting() { store.write() }
         if LocalAlerts.takeInterpreting() { store.interpret() }
@@ -60,6 +63,10 @@ struct StammaApp: App {
         if url.host() == "trad" {
             let id = url.lastPathComponent
             if store.paired, id.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil { store.jump(id) }
+        } else if url.host() == "samtal" {
+            let id = url.lastPathComponent
+            guard store.paired, !store.isDemo, id.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil else { return }
+            Phone.shared.pickUp(id) { store.jump(ChatThread.mainID) }
         } else if url.host() == "dokument" {
             let id = url.lastPathComponent
             if id.range(of: "^[A-Za-z0-9_.-]{1,160}$", options: .regularExpression) != nil { store.open(doc: id) }
@@ -87,6 +94,8 @@ struct StammaApp: App {
             case "meny", "sok": store.menuOpen = true
             case "rutiner": store.sheet = .routines
             case "prata": store.talking = true
+            case "samtal": Phone.shared.dial(demo: true)
+            case "samtalssidan": store.sheet = .calls
             case "hemma": store.showIsland()
             case "tolken": store.interpret()
             case "on": LockScreen.shared.demo()

@@ -569,9 +569,10 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
                 time.end()
                 if !Task.isCancelled { noticing = nil }
             }
-            guard let notices = try? await server.notices(seen: seenNews), !Task.isCancelled else { return }
+            guard let news = try? await server.notices(seen: seenNews), !Task.isCancelled else { return }
             checked = Date()
-            await deliver(notices)
+            if let call = news.samtal { await Phone.shared.ring(call) }
+            await deliver(news.notiser)
         }
     }
 

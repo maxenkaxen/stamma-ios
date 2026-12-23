@@ -93,11 +93,12 @@ final class Ear {
     enum Use { case dictation, talk, interpreter }
 
     enum Problem: LocalizedError {
-        case notAllowed, unavailable, deaf
+        case notAllowed, unavailable, deaf, busy
         var errorDescription: String? {
             switch self {
             case .notAllowed: "Tillåt mikrofon och taligenkänning för Duet i Inställningar."
             case .unavailable: "Mikrofonen gick inte att starta. Försök igen."
+            case .busy: "Du är redan i ett samtal med Duet."
             case .deaf: "Taligenkänningen svarar inte just nu. Kontrollera nätet, eller skriv i stället."
             }
         }
@@ -121,7 +122,7 @@ final class Ear {
     nonisolated static let audioQueue = DispatchQueue(label: "stamma.ljud", qos: .userInitiated)
     private static var recognizers: [String: SFSpeechRecognizer] = [:]
 
-    private static func recognizer(_ language: String) -> SFSpeechRecognizer? {
+    static func recognizer(_ language: String) -> SFSpeechRecognizer? {
         if let ready = recognizers[language] { return ready }
         let new = SFSpeechRecognizer(locale: Locale(identifier: language))
         recognizers[language] = new
@@ -132,6 +133,7 @@ final class Ear {
 
     func start(_ use: Use = .dictation, language: String = "sv-SE") async throws {
         try Task.checkCancellation()
+        guard !Phone.shared.live else { throw Problem.busy }
         stop(keepSession: true)
         let current = session
         defer { if current == session, !on { stop() } }
@@ -211,7 +213,7 @@ final class Ear {
 
     /// Så att en röst hörs även när telefonen står på ljudlöst och mikrofonen inte har varit igång.
     func readyToSpeak() async -> Bool {
-        guard !Task.isCancelled else { return false }
+        guard !Task.isCancelled, !Phone.shared.live else { return false }
         KeepAwake.shared.borrow(self)
         return await withCheckedContinuation { done in
             Self.audioQueue.async {
@@ -272,7 +274,7 @@ final class Ear {
         }
     }
 
-    nonisolated private static func results(_ heard: @escaping @MainActor (String?, TimeInterval?, Bool, Bool) -> Void) -> (SFSpeechRecognitionResult?, Error?) -> Void {
+    nonisolated static func results(_ heard: @escaping @MainActor (String?, TimeInterval?, Bool, Bool) -> Void) -> (SFSpeechRecognitionResult?, Error?) -> Void {
         { result, error in
             let text = result?.bestTranscription.formattedString
             let first = result?.bestTranscription.segments.first
@@ -283,7 +285,12 @@ final class Ear {
         }
     }
 
-    nonisolated private static func allowed() async -> Bool {
+    /// Utan att fråga.
+    nonisolated static var permitted: Bool {
+        SFSpeechRecognizer.authorizationStatus() == .authorized && AVAudioApplication.shared.recordPermission == .granted
+    }
+
+    nonisolated static func allowed() async -> Bool {
         let speech = await withCheckedContinuation { done in
             SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0 == .authorized) }
         }

@@ -67,6 +67,10 @@ struct MessageData: Codable, Equatable {
     var lead: String?
     var points: [Point]?
     var night: String?
+    /// Sagt i ett samtal. Alla rader i samma samtal har samma märke.
+    var samtal: String?
+    /// Rutinen ringer upp i stället för att skriva.
+    var ring: Bool?
 }
 
 /// En fil i samtalet. Adressen saknas tills servern har fått den.
@@ -193,6 +197,7 @@ struct Routine: Codable, Identifiable, Equatable {
     var threadId: String
     /// En bevakning som bara hör av sig när något har hänt.
     var quiet: Bool?
+    var ring: Bool?
 
     static let short = ["mån", "tis", "ons", "tors", "fre", "lör", "sön"]
     private static let long = ["Måndagar", "Tisdagar", "Onsdagar", "Torsdagar", "Fredagar", "Lördagar", "Söndagar"]
@@ -314,4 +319,5 @@ struct ServerEvent: Decodable {
     var rutiner: [Routine]?
     var claude: ClaudeMemory?
     var fickan: [String]?
+    var samtal: CallInfo?
 }

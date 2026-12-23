@@ -61,6 +61,7 @@ struct Composer: View {
         .onChange(of: store.at) { stopInput() }
         .onChange(of: store.talking) { if store.talking { stopInput(); focused = false } }
         .onChange(of: store.interpreting) { if store.interpreting { stopInput(); focused = false } }
+        .onChange(of: Phone.shared.live) { if Phone.shared.live { stopInput() } }
         .onDisappear { stopInput() }
         .onChange(of: store.draft.reply?.id) { if store.draft.reply != nil { focused = true } }
         .onChange(of: store.menuOpen) { if store.menuOpen { focused = false } }
@@ -89,6 +90,7 @@ struct Composer: View {
         Menu {
             let canShoot = UIImagePickerController.isSourceTypeAvailable(.camera)
             Section {
+                Button("Ring Duet", systemImage: "phone") { Phone.shared.dial(store.at, demo: store.isDemo) }
                 Button("Tolken", systemImage: "translate") { store.interpret() }
                 if canShoot { Button("Översätt en skylt eller meny", systemImage: "text.viewfinder") { shoot(reading: true) }.disabled(full) }
             }
