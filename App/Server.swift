@@ -170,6 +170,12 @@ struct Server: Codable, Equatable {
     }
     func file(_ path: String) async throws -> Data { try await load("GET", path) }
 
+    func home() async throws -> HomeState { try await get("/api/hem") }
+    func home(do command: String) async throws -> HomeState {
+        try JSONDecoder().decode(HomeState.self, from: await load("POST", "/api/hem", ["gor": command]))
+    }
+    func homePicture() async throws -> Data { try await load("GET", "/api/hem/bild") }
+
     /// Kortet på åtgärdsknappen. Hellre ett snabbt besked om att nätet är borta än en lång väntan.
     func rightNow() async throws -> RightNow {
         var asking = request("GET", "/api/nu")

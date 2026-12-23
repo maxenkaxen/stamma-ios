@@ -24,6 +24,8 @@ targets:
         NSCameraUsageDescription: Du kan ta en bild och skicka den till Duet.
         NSCalendarsFullAccessUsageDescription: Duet läser titel, tid och plats, så att det kan planera din dag.
         NSCalendarsWriteOnlyAccessUsageDescription: Duet lägger bara in det du själv trycker på.
+        NSLocalNetworkUsageDescription: Duet väcker datorn och tv:n hemma när du trycker på dem.
+        NSMotionUsageDescription: Duet känner när du knycker till telefonen för att kasta bilden till tv:n.
         NSMicrophoneUsageDescription: Duet lyssnar bara när du själv startar rösten.
         NSSpeechRecognitionUsageDescription: Det du säger görs om till text som skickas till Duet.
         NSSupportsLiveActivities: true

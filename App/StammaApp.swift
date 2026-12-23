@@ -42,6 +42,7 @@ struct StammaApp: App {
     private func takeLink() {
         if let url = LocalAlerts.takeLink() { open(url) }
         if LocalAlerts.takeTalk(), store.paired { store.talking = true }
+        if LocalAlerts.takeIsland() { store.showIsland() }
     }
 
     /// `stamma://trad/<id>` öppnar en tråd, `stamma://koppla?…` frågar innan den kopplar.
@@ -70,6 +71,7 @@ struct StammaApp: App {
             case "meny", "sok": store.menuOpen = true
             case "rutiner": store.sheet = .routines
             case "prata": store.talking = true
+            case "hemma": store.showIsland()
             case "on": LockScreen.shared.demo()
             case "justnu": UserDefaults.standard.set(true, forKey: Glance.demoKey)
             case "svar": LockScreen.shared.demoAnswer()
