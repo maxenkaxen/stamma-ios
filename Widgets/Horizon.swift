@@ -100,7 +100,7 @@ struct HorizonText: View {
                 .foregroundStyle(.white.opacity(0.74))
                 .lineLimit(1)
             Text(headline)
-                .font(Look.serif(size == .large ? 25 : size == .medium ? 19 : 16, .semibold))
+                .font(Look.serif(size == .large ? 25 : size == .medium ? 18 : 16, .semibold))
                 .lineLimit(size == .large ? 3 : 2)
                 .minimumScaleFactor(0.85)
                 .padding(.top, 3)
@@ -116,7 +116,8 @@ struct HorizonText: View {
         }
         .foregroundStyle(.white)
         .shadow(color: .black.opacity(0.5), radius: 5)
-        .frame(maxWidth: size == .medium ? 200 : .infinity, alignment: .leading)
+        // Bredvid solen, inte framför den.
+        .frame(maxWidth: size == .medium ? 172 : .infinity, alignment: .leading)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .accessibilityElement(children: .combine)
