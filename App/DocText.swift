@@ -318,6 +318,34 @@ enum DocText {
         return String(out)
     }
 
+    // MARK: - Avbockningar som läggs ovanpå en annan version
+
+    private static func lines(_ text: String) -> [String] {
+        text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
+    }
+
+    /// Avbockningen på en rad, som den blir när man trycker på den.
+    static func tick(_ text: String, line target: Int, doc: String) -> Tick? {
+        let all = lines(text)
+        guard all.indices.contains(target), let check = matchCheck(all[target]) else { return nil }
+        let nth = all[..<target].filter { matchCheck($0)?.text == check.text }.count
+        return Tick(doc: doc, label: check.text, nth: nth, on: !check.checked)
+    }
+
+    /// Rader som inte finns kvar hoppas över.
+    static func apply(_ ticks: [Tick], to text: String) -> String {
+        var text = text
+        for tick in ticks {
+            let found = lines(text).enumerated().compactMap { index, line -> (index: Int, checked: Bool)? in
+                guard let check = matchCheck(line), check.text == tick.label else { return nil }
+                return (index, check.checked)
+            }
+            guard found.indices.contains(tick.nth), found[tick.nth].checked != tick.on else { continue }
+            text = toggle(text, line: found[tick.nth].index) ?? text
+        }
+        return text
+    }
+
     // MARK: - Ren text utan markdown
 
     static func plain(_ text: String, limit: Int = Int.max) -> String {

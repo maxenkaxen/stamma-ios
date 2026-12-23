@@ -9,6 +9,10 @@ import UIKit
 @MainActor @Observable
 final class KeepAwake {
     static let shared = KeepAwake()
+    /// Servern går att nå, så det som väntar i utkorgen kan skickas.
+    @ObservationIgnored var onContact: (() -> Void)?
+    /// Nätet kom tillbaka eller bytte väg.
+    @ObservationIgnored var onNetwork: (() -> Void)?
     private static let key = "vaken"
 
     /// Med Bark behövs det bara för klockan, så då är det av tills man själv slår på det.
@@ -27,6 +31,7 @@ final class KeepAwake {
     @ObservationIgnored private var silenced = false
     @ObservationIgnored private let paths = NWPathMonitor()
     @ObservationIgnored private var way: String?
+    @ObservationIgnored private var everConnected = false
 
     /// Linjen till servern lever. Då behöver klockan inte väcka telefonen.
     var alive: Bool {
@@ -57,9 +62,12 @@ final class KeepAwake {
 
     /// Telefonen bytte mellan wifi och mobilnät. Den gamla linjen är död, även om ingen har sagt det än.
     private func moved(to way: String?) {
-        guard let way, way != self.way else { return }
-        let first = self.way == nil
+        guard let way else { return self.way = nil }
+        guard way != self.way else { return }
+        let first = !everConnected
+        everConnected = true
         self.way = way
+        if !first { onNetwork?() }
         guard !first, listening != nil else { return }
         listening?.cancel()
         listen()
@@ -180,7 +188,10 @@ final class KeepAwake {
             var pause = 2.0
             while !Task.isCancelled, on, let server = Keychain.load() {
                 do {
-                    let news = try await server.awaitNotices(seen: WatchLink.shared.seenNews) { self.contact = Date() }
+                    let news = try await server.awaitNotices(seen: WatchLink.shared.seenNews) {
+                        self.contact = Date()
+                        self.onContact?()
+                    }
                     try Task.checkCancellation()
                     pause = 2
                     // Ett avbrott som aldrig fick något slut ska inte hålla ljudet tyst för alltid.

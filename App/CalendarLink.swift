@@ -76,7 +76,6 @@ final class CalendarLink {
         guard let day = data.date else { return nil }
         let form = DateFormatter()
         form.locale = Locale(identifier: "en_US_POSIX")
-        form.timeZone = TimeZone(identifier: "Europe/Stockholm")
         form.dateFormat = "yyyy-MM-dd HH:mm"
         guard let start = form.date(from: day + " " + (data.time ?? "00:00")) else { return nil }
         guard data.time != nil else { return (start, start, true) }
@@ -89,7 +88,6 @@ final class CalendarLink {
         guard let span = span(data) else { return data.date ?? "" }
         var style = Date.FormatStyle.dateTime.weekday(.wide).day().month(.wide)
         style.locale = Locale(identifier: "sv_SE")
-        style.timeZone = TimeZone(identifier: "Europe/Stockholm") ?? .current
         style.calendar = Calendar(identifier: .gregorian)
         let day = span.start.formatted(style)
         let hours = data.time.map { time in data.slut.map { "\(time) till \($0)" } ?? "kl. " + time } ?? "hela dagen"
@@ -115,5 +113,20 @@ enum Signing {
         var style = Date.FormatStyle.dateTime.weekday(.wide).day().month(.wide).hour().minute()
         style.locale = Locale(identifier: "sv_SE")
         return expires.formatted(style)
+    }
+}
+
+/// Säger till servern vilken tidszon telefonen är i, även när appen väcks i bakgrunden på resa.
+enum ZoneLink {
+    private static let key = "zon"
+
+    static func told(_ zone: String) { UserDefaults.standard.set(zone, forKey: key) }
+
+    @MainActor
+    static func sync(_ server: Backend) async {
+        NSTimeZone.resetSystemTimeZone()
+        let zone = TimeZone.current.identifier
+        guard UserDefaults.standard.string(forKey: key) != zone else { return }
+        if (try? await server.change(["zon": zone])) != nil { told(zone) }
     }
 }

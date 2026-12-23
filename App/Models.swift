@@ -34,6 +34,7 @@ struct MessageData: Codable, Equatable {
     }
 
     var images: [String]?
+    var files: [SentFile]?
     var replyTo: String?
     var why: String?
     var prompt: String?
@@ -66,6 +67,39 @@ struct MessageData: Codable, Equatable {
     var lead: String?
     var points: [Point]?
     var night: String?
+}
+
+/// En fil i samtalet. Adressen saknas tills servern har fått den.
+struct SentFile: Codable, Equatable {
+    let name: String
+    var url: String?
+    let size: Int
+    let sort: String
+    var sidor: Int?
+
+    static func sort(of name: String) -> String {
+        switch (name as NSString).pathExtension.lowercased() {
+        case "pdf": "pdf"
+        case "docx": "dokument"
+        case "xlsx": "tabell"
+        case "pptx": "bilder"
+        default: "text"
+        }
+    }
+    var symbol: String {
+        switch sort {
+        case "pdf": "doc.richtext"
+        case "tabell": "tablecells"
+        case "bilder": "rectangle.on.rectangle"
+        case "dokument": "doc.text"
+        default: "doc.plaintext"
+        }
+    }
+    var about: String {
+        let weight = ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+        guard let sidor else { return weight }
+        return "\(sidor) \(sidor == 1 ? "sida" : "sidor"), \(weight)"
+    }
 }
 
 struct Message: Codable, Identifiable, Equatable {
@@ -139,6 +173,10 @@ struct Settings: Codable, Equatable {
     var effort = "low"
     struct Night: Codable, Equatable { var on = true }
     var night: Night?
+    /// Hur ofta Duet hör av sig själv: av, lugn eller vanlig.
+    var initiativ: String?
+    /// Tidszonen som serverns klocka går efter. Telefonen bestämmer.
+    var zon: String?
 }
 
 /// Något som händer på ett visst klockslag: en påminnelse, eller ett uppdrag som servern kör.
@@ -238,6 +276,10 @@ struct Snapshot: Decodable {
     var claude: ClaudeMemory?
     /// Servern skickar notiserna till telefonen via appen Bark.
     var bark: Bool?
+    /// Dokumenten som ligger överst i menyn.
+    var fickan: [String]?
+    /// Själva dokumenten, så att de finns även när nätet försvinner.
+    var fickdokument: [Doc]?
 }
 
 struct ThreadPage: Decodable {
@@ -245,6 +287,8 @@ struct ThreadPage: Decodable {
     let messages: [Message]
     let docs: [Doc]
     let more: Bool
+    /// Det finns nyare meddelanden än de här, efter en sökning långt bak.
+    var newer: Bool?
 }
 
 struct Notice: Decodable, Equatable {
@@ -269,4 +313,5 @@ struct ServerEvent: Decodable {
     var dator: Machine?
     var rutiner: [Routine]?
     var claude: ClaudeMemory?
+    var fickan: [String]?
 }

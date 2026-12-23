@@ -134,23 +134,19 @@ enum LocalAlerts {
         content.sound = .default
         content.userInfo = ["link": "stamma://trad/\(ChatThread.mainID)"]
         plan(mornings: mornings(hour: clock[0], minute: clock[1], from: Date()).map { time in
-            var parts = stockholm.dateComponents([.year, .month, .day, .hour, .minute], from: time)
-            parts.timeZone = stockholm.timeZone
+            let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: time)
             return UNNotificationRequest(identifier: name(time), content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false))
         })
     }
 
-    private static let stockholm: Calendar = {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "Europe/Stockholm") ?? .current
-        return calendar
-    }()
+    /// Klockslagen är lokala där telefonen är. Utan egen tidszon följer notiserna med när man reser.
+    static var calendar: Calendar { Calendar(identifier: .gregorian) }
 
     /// Två veckor framåt, en i taget, så att dagens kan tas bort när rapporten redan har hörts.
-    static func mornings(hour: Int, minute: Int, from now: Date) -> [Date] {
+    static func mornings(hour: Int, minute: Int, from now: Date, calendar: Calendar = LocalAlerts.calendar) -> [Date] {
         (0..<14).compactMap { day in
-            guard let date = stockholm.date(byAdding: .day, value: day, to: now),
-                  let time = stockholm.date(bySettingHour: hour, minute: minute, second: 0, of: date) else { return nil }
+            guard let date = calendar.date(byAdding: .day, value: day, to: now),
+                  let time = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: date) else { return nil }
             let late = time.addingTimeInterval(600)
             return late > now ? late : nil
         }
@@ -205,7 +201,6 @@ enum LocalAlerts {
                                   trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: repeats))
         }
         var parts = DateComponents()
-        parts.timeZone = TimeZone(identifier: "Europe/Stockholm")
         parts.hour = routine.hour
         parts.minute = routine.minute
         if let date = routine.date {

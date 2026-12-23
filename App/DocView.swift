@@ -56,6 +56,18 @@ struct DocBody: View {
     }
 }
 
+extension DocBody {
+    /// Dokumentet i bitar för utskrift: färdigritat, utan rörelser.
+    static func pieces(_ text: String) -> [AnyView] {
+        let blocks = DocText.parse(text)
+        let still = DocToggleBox()
+        return blocks.enumerated().map { index, block in
+            let gap = DocSpacing.between(previous: index > 0 ? blocks[index - 1].kind : nil, current: block.kind)
+            return AnyView(DocBlockRow(block: block, isActive: false, isLast: false, topSpacing: gap, canToggle: false, toggleBox: still))
+        }
+    }
+}
+
 private struct IndexedDocBlock: Identifiable {
     let block: DocBlock
     let topSpacing: CGFloat

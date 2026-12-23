@@ -110,6 +110,11 @@ struct Server: Codable, Equatable {
 
     func state() async throws -> Snapshot { try await get("/api/state") }
 
+    /// Samtalet runt ett meddelande långt bak, från en sökning.
+    func open(_ thread: String, around message: String) async throws -> ThreadPage {
+        try await get("/api/threads/\(thread)?kring=\(message)")
+    }
+
     func open(_ thread: String, before: Double? = nil) async throws -> ThreadPage {
         let tail = before.map { "?before=\(Int64($0))" } ?? ""
         return try await get("/api/threads/\(thread)" + tail)
@@ -138,9 +143,12 @@ struct Server: Codable, Equatable {
         return (reply.message, reply.thread)
     }
 
-    func save(doc: String, text: String, version: Int) async throws {
-        try await load("POST", "/api/docs/\(doc)", ["text": text, "version": version])
+    func save(doc: String, text: String, version: Int) async throws -> Doc? {
+        struct Reply: Decodable { var doc: Doc? }
+        let data = try await load("POST", "/api/docs/\(doc)", ["text": text, "version": version])
+        return try? JSONDecoder().decode(Reply.self, from: data).doc
     }
+    func pocket(_ docs: [String]) async throws { try await load("POST", "/api/fickan", ["docs": docs]) }
     func forget(_ memory: String) async throws { try await load("DELETE", "/api/memory/\(memory)") }
     func change(_ settings: [String: Any]) async throws { try await load("PATCH", "/api/settings", settings) }
     func change(routine id: String, _ body: [String: Any]) async throws { try await load("PATCH", "/api/rutiner/\(id)", body) }

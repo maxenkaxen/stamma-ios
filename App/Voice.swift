@@ -473,7 +473,7 @@ final class Talk {
     private func answer(to said: String) async {
         mode = .thinking
         caption = said
-        let posted = await store.post(said, to: thread)
+        let posted = await store.post(said, to: thread, now: true)
         guard !Task.isCancelled else { return }
         guard let mine = posted else { return pause("Det gick inte fram.") }
         var spoken: [String: Int] = [:]

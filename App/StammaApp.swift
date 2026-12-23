@@ -21,6 +21,7 @@ struct StammaApp: App {
             .background { WindowStyle(style: style) }
             .onOpenURL { open($0) }
             .onReceive(NotificationCenter.default.publisher(for: .stammaLink)) { _ in takeLink() }
+            .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in store.followZone() }
             .onAppear {
                 takeLink()
                 showScreen()

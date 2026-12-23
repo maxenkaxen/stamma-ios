@@ -359,7 +359,9 @@ final class MorningTests: XCTestCase {
     func testTwoWeeksTenMinutesAfterTheReport() throws {
         // 2026-12-22 kl. 12:00 i Stockholm.
         let noon = Date(timeIntervalSince1970: 1_797_937_200)
-        let times = LocalAlerts.mornings(hour: 7, minute: 30, from: noon)
+        var stockholm = Calendar(identifier: .gregorian)
+        stockholm.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/Stockholm"))
+        let times = LocalAlerts.mornings(hour: 7, minute: 30, from: noon, calendar: stockholm)
         XCTAssertEqual(times.count, 13)
         // I morgon kl. 07:40.
         XCTAssertEqual(try XCTUnwrap(times.first).timeIntervalSince(noon), 19 * 3600 + 40 * 60, accuracy: 1)
