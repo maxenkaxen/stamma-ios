@@ -84,6 +84,37 @@ final class CallTests: XCTestCase {
         audio.stop()
     }
 
+    func testSoundFromTheServer() {
+        XCTAssertEqual(MuLaw.table[0xff], 0)
+        XCTAssertEqual(MuLaw.table[0x7f], 0)
+        XCTAssertEqual(MuLaw.table[0x80], 32_124 / 32_768, accuracy: 0.0001)
+        XCTAssertEqual(MuLaw.table[0x00], -32_124 / 32_768, accuracy: 0.0001)
+    }
+
+    /// Når rösten på servern inte fram tar telefonens egen röst över, och varje mening räknas en gång.
+    @MainActor
+    func testPhoneVoiceTakesOver() async throws {
+        let audio = CallAudio()
+        let mouth = CallMouth(audio)
+        try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        audio.activation(true)
+        mouth.cloud = Server(address: "https://127.0.0.1:1", code: "123456")
+        XCTAssertNotNil(mouth.cloud)
+        guard await audio.start(rate: mouth.rate) else { return }
+        let start = Date()
+        mouth.say("Hej!")
+        mouth.say("Det går bra ändå.")
+        var heard: [String] = []
+        while mouth.busy, Date().timeIntervalSince(start) < 60 {
+            heard += mouth.started()
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        print("FELSÖK reservrösten:", heard, "reserv:", mouth.spared, "bitar:", audio.progress)
+        XCTAssertEqual(heard, ["Hej!", "Det går bra ändå."])
+        audio.stop()
+    }
+
     func testAnswerInPieces() throws {
         let line = CallLine()
         let rows = [#"{"status":"Söker på webben"}"#, #"{}"#, #"{"d":"Hej. "}"#, #"{"d":"Klart!"}"#, #"{"d":"\n"}"#, #"{"lagg_pa":true}"#]

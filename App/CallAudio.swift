@@ -361,6 +361,23 @@ final class CallEar {
 
 // MARK: Rösten
 
+/// Ljudet från servern: åtta bitar per värde, som i telefonnätet.
+enum MuLaw {
+    static let table: [Float] = (0..<256).map { byte in
+        let bits = ~byte & 0xff
+        let size = (((bits & 15) << 3) + 132) << ((bits >> 4) & 7)
+        return Float(bits & 0x80 != 0 ? 132 - size : size - 132) / 32_768
+    }
+
+    static func buffer(_ bytes: [UInt8], _ format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        guard !bytes.isEmpty, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(bytes.count)),
+              let out = buffer.floatChannelData?[0] else { return nil }
+        for (index, byte) in bytes.enumerated() { out[index] = table[Int(byte)] }
+        buffer.frameLength = AVAudioFrameCount(bytes.count)
+        return buffer
+    }
+}
+
 /// Läser upp mening för mening genom samma motor som mikrofonen.
 @MainActor
 final class CallMouth {
@@ -406,6 +423,10 @@ final class CallMouth {
     }
 
     private let audio: CallAudio
+    /// Servern när rösten kommer därifrån. Utan den, eller när den inte svarar, talar telefonens egen röst.
+    var cloud: Server?
+    private var loading: Task<Void, Never>?
+    private var misses = 0
     private lazy var synthesizer = AVSpeechSynthesizer()
     /// Tar över om rösten inte går att spela genom motorn.
     private lazy var spare = Mouth()
@@ -421,7 +442,9 @@ final class CallMouth {
 
     init(_ audio: CallAudio) { self.audio = audio }
 
+    nonisolated static let cloudRate = 24_000.0
     static var rate: Double { Mouth.voice("sv-SE")?.audioFileSettings[AVSampleRateKey] as? Double ?? 22_050 }
+    var rate: Double { cloud == nil ? Self.rate : Self.cloudRate }
 
     var busy: Bool {
         if spared { return spare.busy }
@@ -446,6 +469,8 @@ final class CallMouth {
     func reset() {
         stop()
         spared = false
+        cloud = nil
+        misses = 0
     }
 
     func say(_ text: String) {
@@ -464,6 +489,8 @@ final class CallMouth {
         fresh = []
         current = nil
         if spared { spare.stop() }
+        loading?.cancel()
+        loading = nil
         if let writing {
             writing.cancel()
             self.writing = nil
@@ -488,8 +515,18 @@ final class CallMouth {
             marks.removeFirst()
         }
         if !busy { current = nil }
+        if let writing, loading != nil {
+            // Nätet: inget ljud alls, eller tyst mitt i meningen.
+            let progress = audio.progress
+            let dry = heard && progress.asked == progress.played && now - last.at > 2
+            let mute = !heard && now - writing.start > 2.5
+            if dry || mute {
+                fallBack(writing)
+                return fresh
+            }
+        }
         // Längre än de åtta sekunder ett alarm får låna ljudet.
-        if let writing, !heard, now - writing.start > 3 { useSpare() } else if now - last.at > 10 { useSpare() }
+        if let writing, loading == nil, !heard, now - writing.start > 3 { useSpare() } else if now - last.at > 10 { useSpare() }
         return fresh
     }
 
@@ -497,6 +534,65 @@ final class CallMouth {
         guard writing == nil, !waiting.isEmpty else { return }
         guard let format = audio.format else { return useSpare() }
         let sentence = Sentence(waiting.removeFirst(), format)
+        if let cloud, misses < 2 { fetch(sentence, cloud) } else { write(sentence) }
+    }
+
+    /// Meningen från servern. Den hämtas fortare än den spelas, så nästa hinner bli klar i god tid.
+    private func fetch(_ sentence: Sentence, _ cloud: Server) {
+        writing = sentence
+        heard = false
+        loading = Task { [audio] in
+            let whole = await Self.load(sentence, cloud, audio) { [weak self] id in
+                guard let self, self.writing === sentence else { return }
+                self.heard = true
+                self.marks.append((id, sentence.text))
+            }
+            guard writing === sentence else { return }
+            guard whole, heard else { return fallBack(sentence) }
+            loading = nil
+            writing = nil
+            misses = 0
+            next()
+        }
+    }
+
+    /// Rösten på servern svarade inte. Telefonen tar meningen i stället, och resten av samtalet om det händer igen.
+    private func fallBack(_ sentence: Sentence) {
+        misses += 1
+        sentence.cancel()
+        loading?.cancel()
+        loading = nil
+        guard let format = audio.format else { return useSpare() }
+        // Hann den börja höras sägs den om, men den räknas bara en gång.
+        write(Sentence(sentence.text, format), again: heard)
+    }
+
+    /// Sant när hela meningen kom fram.
+    nonisolated private static func load(_ sentence: Sentence, _ cloud: Server, _ audio: CallAudio, began: @escaping @MainActor (Int) -> Void) async -> Bool {
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: cloudRate, channels: 1, interleaved: false) else { return false }
+        var part: [UInt8] = []
+        var first = true
+        func pass() async -> Bool {
+            guard let sound = MuLaw.buffer(part, format), let ready = sentence.fit(sound), let id = sentence.play(ready, audio) else { return false }
+            part.removeAll(keepingCapacity: true)
+            if first {
+                first = false
+                await began(id)
+            }
+            return true
+        }
+        do {
+            for try await byte in try await cloud.stream("POST", "/api/rost/las", ["text": sentence.text]) {
+                part.append(byte)
+                // Lite extra i början, så att ett ryckigt nät inte hörs. Sedan en tjugondels sekund i taget.
+                if part.count == (first ? 3_600 : 1_200) { guard await pass() else { return false } }
+            }
+            if !part.isEmpty { return await pass() }
+            return !first
+        } catch { return false }
+    }
+
+    private func write(_ sentence: Sentence, again: Bool = false) {
         writing = sentence
         heard = false
         let utterance = AVSpeechUtterance(string: sentence.text)
@@ -505,7 +601,7 @@ final class CallMouth {
             guard let self, self.writing === sentence else { return }
             if let id {
                 self.heard = true
-                self.marks.append((id, sentence.text))
+                if !again { self.marks.append((id, sentence.text)) }
             } else {
                 // Kom det inget ljud alls är det något fel på vägen.
                 guard self.heard else { return self.useSpare() }

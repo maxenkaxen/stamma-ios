@@ -42,6 +42,16 @@ import XCTest
         XCTAssert(app.buttons["Stäng tolken"].firstMatch.waitForExistence(timeout: 20), "Länken ska öppna tolken")
     }
 
+    func testVoiceChoice() {
+        app.launchArguments = ["-demo", "-vy", "samtalssidan"]
+        app.launch()
+        let link = app.buttons["Rösten"].firstMatch
+        XCTAssert(link.waitForExistence(timeout: 20))
+        link.tap()
+        XCTAssert(app.buttons["Lyssna på Elias"].firstMatch.waitForExistence(timeout: 8))
+        shot("59-rosten")
+    }
+
     func testCall() {
         app.launchArguments = ["-demo", "-vy", "samtal"]
         app.launch()

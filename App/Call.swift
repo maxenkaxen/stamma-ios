@@ -15,6 +15,8 @@ struct CallInfo: Codable, Equatable {
     var lage: String
     /// Det Duet ringer om. Tomt när man ringer själv.
     var text: String?
+    /// Duet talar med rösten från servern.
+    var rost: Bool?
 
     var rings: Bool { lage == "ringer" }
 }
@@ -409,14 +411,16 @@ final class Phone: NSObject {
                     return
                 }
                 info = answered
+                mouth.cloud = answered.rost == true ? server : nil
                 settle(true)
                 try await waitForAudio()
                 if outgoing { provider.reportOutgoingCall(with: id, connectedAt: nil) }
                 since = Date()
                 stage = .talking
                 follow()
-                do { try await ear.open(rate: CallMouth.rate) } catch {
+                do { try await ear.open(rate: mouth.rate) } catch {
                     guard !Task.isCancelled else { return }
+                    mouth.cloud = nil
                     mouth.useSpare()
                     await utter((error as? LocalizedError)?.errorDescription ?? "Jag hör dig inte. Försök igen om en stund.")
                     guard !Task.isCancelled else { return }
@@ -461,6 +465,7 @@ final class Phone: NSObject {
             case .bye:
                 return over(.remoteEnded)
             case .lost:
+                mouth.cloud = nil
                 await utter("Linjen bröts. Ring igen om en liten stund.")
                 guard !Task.isCancelled else { return }
                 note = "Linjen bröts."
@@ -1013,6 +1018,9 @@ struct CallPage: View {
                     Button("Ring Duet", systemImage: "phone") { Phone.shared.dial(demo: store.isDemo) }
                 } footer: {
                     Text("Håll telefonen vid örat eller slå på högtalaren. Du kan prata i mun på Duet, då tystnar han och lyssnar. Det ni säger står i Allt efteråt.")
+                }
+                Section {
+                    NavigationLink { VoicePage(store: store) } label: { Label("Rösten", systemImage: "waveform") }
                 }
                 Section {
                     Button("Låt Duet ringa mig", systemImage: "phone.arrow.down.left") { Task { await tryIt() } }.disabled(waiting)
