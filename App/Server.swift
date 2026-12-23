@@ -248,6 +248,27 @@ extension Server {
     }
 }
 
+extension Server {
+    func interpreter(_ talk: String, on: Bool) async {
+        _ = try? await load("POST", "/api/tolka", on ? ["samtal": talk] : ["samtal": talk, "slut": true])
+    }
+
+    func translate(_ talk: String, to language: String, _ text: String) async throws -> String {
+        struct Reply: Decodable { let text: String }
+        var asking = request("POST", "/api/tolka", ["samtal": talk, "till": language, "text": text])
+        // Den andra står och väntar, så hellre ett besked än en lång tystnad.
+        asking.timeoutInterval = 20
+        let data: Data
+        let response: URLResponse
+        do { (data, response) = try await URLSession.shared.data(for: asking) } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw ServerError.unreachable
+        }
+        try Self.check(response, data)
+        return try JSONDecoder().decode(Reply.self, from: data).text
+    }
+}
+
 /// Delar upp strömmen i bilder. Nätet delar datan var som helst.
 struct FrameSplitter {
     private var buffer = Data()

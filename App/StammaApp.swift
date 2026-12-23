@@ -50,6 +50,7 @@ struct StammaApp: App {
         if LocalAlerts.takeTalk(), store.paired { store.talking = true }
         if LocalAlerts.takeIsland() { store.showIsland() }
         if LocalAlerts.takeWriting() { store.write() }
+        if LocalAlerts.takeInterpreting() { store.interpret() }
     }
 
     /// `stamma://trad/<id>` öppnar en tråd, `stamma://dokument/<id>` ett dokument och `stamma://koppla?…` frågar innan den kopplar.
@@ -62,6 +63,8 @@ struct StammaApp: App {
         } else if url.host() == "dokument" {
             let id = url.lastPathComponent
             if id.range(of: "^[A-Za-z0-9_.-]{1,160}$", options: .regularExpression) != nil { store.open(doc: id) }
+        } else if url.host() == "tolken" {
+            store.interpret()
         } else if url.host() == "koppla" {
             guard !store.paired || store.isDemo else { return store.say("Koppla från i inställningarna först.") }
             if store.isDemo { store.unpair() }
@@ -83,6 +86,7 @@ struct StammaApp: App {
             case "rutiner": store.sheet = .routines
             case "prata": store.talking = true
             case "hemma": store.showIsland()
+            case "tolken": store.interpret()
             case "on": LockScreen.shared.demo()
             case "justnu": UserDefaults.standard.set(true, forKey: Glance.demoKey)
             case "svar": LockScreen.shared.demoAnswer()

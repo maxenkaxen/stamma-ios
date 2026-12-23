@@ -79,6 +79,17 @@ enum LocalAlerts {
         return island
     }
 
+    private static var interpreting = false
+    static func startInterpreting() {
+        interpreting = true
+        NotificationCenter.default.post(name: .stammaLink, object: nil)
+    }
+
+    static func takeInterpreting() -> Bool {
+        defer { interpreting = false }
+        return interpreting
+    }
+
     private static var writing = false
     static func startWriting() {
         writing = true

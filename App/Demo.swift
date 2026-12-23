@@ -483,6 +483,13 @@ final class Demo: Backend {
         return house
     }
     func homePicture() async throws -> Data { DemoPage.desktop() }
+    func translate(_ talk: String, to language: String, _ text: String) async throws -> String {
+        try await Task.sleep(for: .milliseconds(1100))
+        if language == "sv" { return "Två iskaffe med mjölk blir 50 000 dong." }
+        if text.hasPrefix("Vad kostar det") { return "Cái này bao nhiêu tiền ạ?" }
+        if text.hasPrefix("Hej, vad kostar") { return "Chào bạn, 2 ly cà phê sữa đá bao nhiêu tiền ạ?" }
+        return "Chào bạn! Bạn nhấn nút bên phía bạn rồi nói nhé, điện thoại sẽ dịch giúp chúng ta."
+    }
 
     func frames(_ thread: String) async -> AsyncThrowingStream<Data, Error> {
         let id = UUID()

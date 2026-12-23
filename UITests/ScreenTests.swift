@@ -23,6 +23,33 @@ import XCTest
         XCTAssert(ready)
     }
 
+    func testInterpreter() {
+        open()
+        app.buttons["Lägg till bild eller fil"].firstMatch.tap()
+        let entry = app.buttons["Tolken"].firstMatch
+        XCTAssert(entry.waitForExistence(timeout: 5))
+        shot("40-plus")
+        entry.tap()
+        let ask = app.buttons["Vad kostar det?"].firstMatch
+        XCTAssert(ask.waitForExistence(timeout: 5))
+        shot("41-tolken")
+        ask.tap()
+        XCTAssert(app.staticTexts["Cái này bao nhiêu tiền ạ?"].firstMatch.waitForExistence(timeout: 6) || app.buttons["Cái này bao nhiêu tiền ạ?"].firstMatch.exists)
+        shot("42-tolken")
+        Thread.sleep(forTimeInterval: 2)
+        app.descendants(matching: .any)["tolk-andra"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1.6)
+        shot("43-tolken")
+        let answer = "Två iskaffe med mjölk blir 50 000 dong."
+        XCTAssert(app.buttons[answer].firstMatch.waitForExistence(timeout: 9))
+        shot("44-tolken")
+        app.buttons["Vänd texten mot mig"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1.5)
+        shot("45-tolken")
+        app.buttons["Stäng tolken"].firstMatch.tap()
+        XCTAssert(app.descendants(matching: .any)["skriv"].firstMatch.waitForExistence(timeout: 5))
+    }
+
     func testWritingAndSending() {
         open()
         let field = app.descendants(matching: .any).matching(identifier: "skriv").firstMatch

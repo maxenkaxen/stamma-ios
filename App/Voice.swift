@@ -91,11 +91,12 @@ struct TurnSilence {
 @MainActor @Observable
 final class Ear {
     enum Problem: LocalizedError {
-        case notAllowed, unavailable
+        case notAllowed, unavailable, deaf
         var errorDescription: String? {
             switch self {
             case .notAllowed: "Tillåt mikrofon och taligenkänning för Duet i Inställningar."
             case .unavailable: "Mikrofonen gick inte att starta. Försök igen."
+            case .deaf: "Taligenkänningen svarar inte just nu. Kontrollera nätet och försök igen."
             }
         }
     }
@@ -112,12 +113,19 @@ final class Ear {
     @ObservationIgnored private var session = 0
     /// Ljudet startas och stängs här, utanför huvudtråden, så att animationerna aldrig fastnar.
     nonisolated static let audioQueue = DispatchQueue(label: "stamma.ljud", qos: .userInitiated)
-    private static let swedish = SFSpeechRecognizer(locale: Locale(identifier: "sv-SE"))
+    private static var recognizers: [String: SFSpeechRecognizer] = [:]
+
+    private static func recognizer(_ language: String) -> SFSpeechRecognizer? {
+        if let ready = recognizers[language] { return ready }
+        let new = SFSpeechRecognizer(locale: Locale(identifier: language))
+        recognizers[language] = new
+        return new
+    }
 
     var text: String { words.joined(separator: " ") }
 
     /// `talkback`: svaret läses upp i samma samtal, så ljudet ställs in för båda hållen.
-    func start(talkback: Bool = false) async throws {
+    func start(talkback: Bool = false, language: String = "sv-SE") async throws {
         try Task.checkCancellation()
         stop(keepSession: true)
         KeepAwake.shared.borrow(self)
@@ -126,7 +134,7 @@ final class Ear {
         let allowed = await Self.allowed()
         guard current == session, !Task.isCancelled else { throw CancellationError() }
         guard allowed else { throw Problem.notAllowed }
-        guard let recognizer = Self.swedish, recognizer.isAvailable else { throw Problem.unavailable }
+        guard let recognizer = Self.recognizer(language), recognizer.isAvailable else { throw Problem.deaf }
         transcript = Transcript()
         words = []
         ended = false
@@ -135,7 +143,7 @@ final class Ear {
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
         request.taskHint = .dictation
-        // Finns svenska i telefonen så lämnar ljudet den aldrig.
+        // Finns språket i telefonen så lämnar ljudet den aldrig.
         request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
         self.request = request
         let started: AVAudioEngine
@@ -198,6 +206,19 @@ final class Ear {
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
             request?.endAudio()
+        }
+    }
+
+    /// Så att en röst hörs även när telefonen står på ljudlöst och mikrofonen inte har varit igång.
+    func readyToSpeak() async {
+        KeepAwake.shared.borrow(self)
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            Self.audioQueue.async {
+                let audio = AVAudioSession.sharedInstance()
+                try? audio.setCategory(.playAndRecord, mode: .default, options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP])
+                try? audio.setActive(true)
+                done.resume()
+            }
         }
     }
 
@@ -319,22 +340,27 @@ final class Mouth: NSObject, AVSpeechSynthesizerDelegate {
     /// Rösten ger ingen ljudstyrka, så varje nytt ord blir en puls som klingar av.
     var level: Double { busy ? 0.18 + 0.72 * exp(-Date().timeIntervalSince(beat) * 4.5) : 0.1 }
 
-    /// Den bästa svenska rösten som finns nedladdad i telefonen.
-    static let voice: AVSpeechSynthesisVoice? = {
-        let swedish = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == "sv-SE" }
-        return swedish.max { $0.quality.rawValue < $1.quality.rawValue } ?? AVSpeechSynthesisVoice(language: "sv-SE")
-    }()
+    private static var voices: [String: AVSpeechSynthesisVoice] = [:]
+
+    /// Den bästa rösten som finns nedladdad i telefonen.
+    static func voice(_ language: String) -> AVSpeechSynthesisVoice? {
+        if let ready = voices[language] { return ready }
+        let all = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == language }
+        let best = all.max { $0.quality.rawValue < $1.quality.rawValue } ?? AVSpeechSynthesisVoice(language: language)
+        voices[language] = best
+        return best
+    }
 
     override init() {
         super.init()
         synthesizer.delegate = self
     }
 
-    func say(_ text: String) {
+    func say(_ text: String, language: String = "sv-SE") {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         let utterance = AVSpeechUtterance(string: clean)
-        utterance.voice = Self.voice
+        utterance.voice = Self.voice(language)
         queued = Date()
         waiting.insert(ObjectIdentifier(utterance))
         synthesizer.speak(utterance)

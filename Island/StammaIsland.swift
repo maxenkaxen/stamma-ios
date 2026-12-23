@@ -9,6 +9,7 @@ struct StammaWidgets: WidgetBundle {
         NowWidget()
         ListWidget()
         TalkControl()
+        InterpretControl()
         WriteControl()
         IslandControl()
     }
