@@ -25,6 +25,12 @@ final class Demo: Backend {
     private var page = DemoPage()
     private var house = HomeState(dator: .init(ip: "192.0.2.10", mac: "02:00:00:00:00:01", vaken: true), tv: .init(ip: "192.0.2.11", mac: "02:00:00:00:00:02"), visar: .dator, finns: true)
 
+    private var notes = [
+        Watched(id: "w1", text: "Fråga hur intervjun på biblioteket gick", at: Clock.now + 26 * 3_600_000, trad: "Allt"),
+        Watched(id: "w2", text: "Kolla om Vera har svarat om cykeln", at: Clock.now + 50 * 3_600_000, trad: "Cykeln"),
+        Watched(id: "w3", text: "Titta på vädret i Rom inför packningen", at: Clock.now + 200 * 3_600_000, trad: "Rom i februari"),
+    ]
+
     init() {
         let now = Clock.now
         let minute = 60_000.0
@@ -483,6 +489,8 @@ final class Demo: Backend {
         return house
     }
     func homePicture() async throws -> Data { DemoPage.desktop() }
+    func watched() async throws -> [Watched] { notes }
+    func forget(watched id: String) async throws { notes.removeAll { $0.id == id } }
     func translate(_ talk: String, to language: String, _ text: String) async throws -> String {
         try await Task.sleep(for: .milliseconds(1100))
         if language == "sv" { return "Två iskaffe med mjölk blir 50 000 dong." }

@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import Translation
 import UIKit
 
 /// Ett språk som tolken kan, med de få ord som den andra behöver se.
@@ -31,6 +32,20 @@ struct Tongue: Identifiable, Equatable {
     static var chosen: Tongue {
         let id = UserDefaults.standard.string(forKey: key)
         return all.first { $0.id == id } ?? all[0]
+    }
+}
+
+/// Apples egen översättning i telefonen, för när nätet är borta. Den är sämre än Duet men bättre än ingenting.
+@MainActor
+enum PocketTranslator {
+    static func status(_ tongue: Tongue) async -> LanguageAvailability.Status {
+        await LanguageAvailability().status(from: Locale.Language(identifier: Tongue.swedish.id), to: Locale.Language(identifier: tongue.id))
+    }
+
+    static func translate(_ text: String, from: String, to: String) async -> String? {
+        let source = Locale.Language(identifier: from), target = Locale.Language(identifier: to)
+        guard await LanguageAvailability().status(from: source, to: target) == .installed else { return nil }
+        return try? await TranslationSession(installedSource: source, target: target).translate(text).targetText
     }
 }
 
@@ -74,6 +89,8 @@ final class Interpreter {
     @ObservationIgnored private var round: Task<Void, Never>?
     @ObservationIgnored private var closing = false
     @ObservationIgnored private var holding = false
+    /// Språket kan laddas ner för att tolka utan nät.
+    private(set) var offersDownload = false
 
     init(_ backend: Backend, quiet: Bool = false) {
         self.backend = backend
@@ -146,7 +163,9 @@ final class Interpreter {
         ear.stop()
         note = nil
         unsent = nil
-        round = Task { await carry(String(clean.prefix(2000)), from: side) }
+        carried = String(clean.prefix(2000))
+        mode = .translating(side)
+        round = Task { await carry(carried, from: side) }
     }
 
     func again() {
@@ -160,6 +179,38 @@ final class Interpreter {
         round?.cancel()
         mouth.stop()
         round = Task { await tell(line, to: side) }
+    }
+
+    func checkDownload() async {
+        let tongue = tongue
+        let offers = quiet ? !offersDownload : await PocketTranslator.status(tongue) == .supported
+        if tongue == self.tongue { offersDownload = offers }
+    }
+
+    /// Duet i första hand. Dröjer svaret, eller är nätet borta, får telefonen göra det.
+    private func translate(_ said: String, from: String, to: String) async throws -> (text: String, own: Bool) {
+        let backend = backend, talk = talk, quiet = quiet
+        return try await withThrowingTaskGroup(of: (Result<String, Error>?, Bool).self) { group in
+            group.addTask { @MainActor in
+                do { return (.success(try await backend.translate(talk, to: to, said)), false) } catch { return (.failure(error), false) }
+            }
+            group.addTask { @MainActor in
+                do { try await Task.sleep(for: .seconds(6)) } catch { return (nil, true) }
+                guard !quiet, let text = await PocketTranslator.translate(said, from: from, to: to) else { return (nil, true) }
+                return (.success(text), true)
+            }
+            defer { group.cancelAll() }
+            while let (result, own) = try await group.next() {
+                switch result {
+                case .success(let text)?: return (text, own)
+                case .failure(let error)?:
+                    if !quiet, !Task.isCancelled, let text = await PocketTranslator.translate(said, from: from, to: to) { return (text, true) }
+                    throw error
+                case nil: continue
+                }
+            }
+            throw ServerError.unreachable
+        }
     }
 
     private func rest(_ text: String? = nil) {
@@ -197,12 +248,14 @@ final class Interpreter {
         mode = .translating(side)
         let tongue = tongue
         do {
-            let told = try await backend.translate(talk, to: side == .me ? tongue.id : Tongue.swedish.id, said)
+            let (from, to) = side == .me ? (Tongue.swedish.id, tongue.id) : (tongue.id, Tongue.swedish.id)
+            let told = try await translate(said, from: from, to: to)
             guard !Task.isCancelled else { return }
             carried = ""
-            let line = Line(from: side, said: said, told: told, tongue: tongue)
+            let line = Line(from: side, said: said, told: told.text, tongue: tongue)
             lines.append(line)
             await tell(line, to: side.other)
+            if told.own, !Task.isCancelled { note = "Dåligt nät, så telefonen översatte själv." }
         } catch {
             guard !Task.isCancelled else { return }
             unsent = Unsent(text: said, from: side)
@@ -246,6 +299,7 @@ struct InterpreterView: View {
     @State private var tolk: Interpreter
     @State private var writing = false
     @AppStorage("tolken-vand") private var turned = true
+    @State private var download: TranslationSession.Configuration?
 
     init(store: Store, backend: Backend) {
         self.store = store
@@ -254,16 +308,22 @@ struct InterpreterView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HalfTalk(tolk: tolk, side: .them, figureAbove: turned, write: {})
+            HalfTalk(tolk: tolk, side: .them, figureAbove: turned, write: {}, download: {})
                 .rotationEffect(.degrees(turned ? 180 : 0))
                 .background { far }
-            HalfTalk(tolk: tolk, side: .me, figureAbove: true) { writing = true }
+            HalfTalk(tolk: tolk, side: .me, figureAbove: true, write: { writing = true }, download: { fetch() })
         }
         .overlay { middle }
         .background(Look.page.ignoresSafeArea())
         .animation(Look.glide, value: turned)
         .sheet(isPresented: $writing) {
             WriteLine(tongue: tolk.tongue) { tolk.say($0) }.presentationDetents([.height(210)])
+        }
+        .task(id: tolk.tongue.id) { await tolk.checkDownload() }
+        .translationTask(download) { session in
+            // iOS frågar själv innan något laddas ner.
+            try? await session.prepareTranslation()
+            await tolk.checkDownload()
         }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
@@ -280,9 +340,18 @@ struct InterpreterView: View {
         }
     }
 
+    private func fetch() {
+        if store.isDemo {
+            Task { await tolk.checkDownload() }
+            return
+        }
+        let wanted = TranslationSession.Configuration(source: Locale.Language(identifier: Tongue.swedish.id), target: Locale.Language(identifier: tolk.tongue.id))
+        if download == wanted { download?.invalidate() } else { download = wanted }
+    }
+
     private var far: some View {
         UnevenRoundedRectangle(bottomLeadingRadius: 36, bottomTrailingRadius: 36)
-            .fill(Look.panel)
+            .fill(Look.tint)
             .ignoresSafeArea(edges: .top)
     }
 
@@ -321,6 +390,7 @@ private struct HalfTalk: View {
     let side: Interpreter.Side
     let figureAbove: Bool
     let write: () -> Void
+    let download: () -> Void
     @Environment(\.accessibilityReduceMotion) private var calm
 
     private var tongue: Tongue { side == .me ? .swedish : tolk.tongue }
@@ -382,6 +452,15 @@ private struct HalfTalk: View {
             }
             Pill(title: "Vad kostar det?", wide: false) { tolk.say("Vad kostar det?") }
             Pill(title: "Kan jag betala med kort?", wide: false) { tolk.say("Kan jag betala med kort?") }
+            if tolk.offersDownload {
+                Button(action: download) {
+                    Label("Ladda ner \(tolk.tongue.name) för dåligt nät", systemImage: "arrow.down.circle")
+                        .font(Look.sans(15, relativeTo: .subheadline))
+                        .foregroundStyle(Look.muted)
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(Press())
+            }
         }
     }
 

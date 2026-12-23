@@ -10,6 +10,8 @@ struct Composer: View {
     @State private var choosing = false
     @State private var camera = false
     @State private var reading = false
+    @State private var places = PlaceFinder()
+    @State private var placing = false
     @State private var picking = false
     @State private var scanning = false
     @State private var destination = ChatThread.mainID
@@ -80,6 +82,7 @@ struct Composer: View {
             }
             Button("Välj bilder", systemImage: "photo.on.rectangle") { destination = store.at; choosing = true }
             if canShoot { Button("Ta en bild", systemImage: "camera") { shoot(reading: false) } }
+            Button("Min plats", systemImage: "location") { place() }.disabled(placing)
             Button("Välj filer", systemImage: "doc") { destination = store.at; picking = true }
             if ScanView.works { Button("Skanna papper", systemImage: "doc.viewfinder") { destination = store.at; scanning = true } }
         } label: {
@@ -94,6 +97,21 @@ struct Composer: View {
         destination = store.at
         self.reading = reading
         camera = true
+    }
+
+    /// Skrivs i fältet i stället för att skickas, så att man kan fråga något om platsen.
+    private func place() {
+        let thread = store.at
+        placing = true
+        Task {
+            defer { placing = false }
+            do {
+                let words = store.isDemo ? PlaceFinder.sentence("Via Garibaldi 12, Rom", .init(latitude: 41.88950, longitude: 12.46680)) : try await places.words()
+                let before = store.drafts[thread]?.text ?? ""
+                store.drafts[thread, default: Draft()].text = before.isEmpty ? words : before + " " + words
+                if store.at == thread { focused = true }
+            } catch { store.say((error as? LocalizedError)?.errorDescription ?? "Jag kan inte se var du är just nu.") }
+        }
     }
 
     private func keep(_ photo: Blob) {

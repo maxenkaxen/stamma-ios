@@ -253,6 +253,12 @@ extension Server {
         _ = try? await load("POST", "/api/tolka", on ? ["samtal": talk] : ["samtal": talk, "slut": true])
     }
 
+    func watched() async throws -> [Watched] {
+        struct Reply: Decodable { let lappar: [Watched] }
+        return try JSONDecoder().decode(Reply.self, from: await load("GET", "/api/lappar")).lappar
+    }
+    func forget(watched id: String) async throws { try await load("DELETE", "/api/lappar/\(id)") }
+
     func translate(_ talk: String, to language: String, _ text: String) async throws -> String {
         struct Reply: Decodable { let text: String }
         var asking = request("POST", "/api/tolka", ["samtal": talk, "till": language, "text": text])

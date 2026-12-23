@@ -311,6 +311,7 @@ struct SheetView: View {
         case .routines: RoutineSheet(store: store)
         case .widgets: NavigationStack { WidgetPage() }
         case .devices: NavigationStack { DevicesPage(store: store) }
+        case .watched: NavigationStack { WatchedPage(store: store) }
         }
     }
 }
@@ -690,6 +691,7 @@ private struct SettingsSheet: View {
                 Text("När det behövs").tag("vanlig")
             }
             .pickerStyle(.menu)
+            NavigationLink { WatchedPage(store: store) } label: { Text("Det här håller Duet koll på") }
         } footer: {
             Text("På natten förbereder jag morgonen och städar minnet, alltid på nivån Snabb. Från kalendern läser jag titel, tid och plats tre veckor framåt. Klockslagen följer tiden där telefonen är.")
         }

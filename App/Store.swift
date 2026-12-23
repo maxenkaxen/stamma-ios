@@ -38,11 +38,15 @@ protocol Backend {
     func home(do command: String) async throws -> HomeState
     func homePicture() async throws -> Data
     func interpreter(_ talk: String, on: Bool) async
+    func watched() async throws -> [Watched]
+    func forget(watched id: String) async throws
     func translate(_ talk: String, to language: String, _ text: String) async throws -> String
 }
 
 extension Backend {
     func interpreter(_ talk: String, on: Bool) async {}
+    func watched() async throws -> [Watched] { [] }
+    func forget(watched id: String) async throws {}
     func translate(_ talk: String, to language: String, _ text: String) async throws -> String { throw ServerError.unreachable }
 }
 
@@ -76,7 +80,7 @@ extension Server: Backend {
 @MainActor @Observable
 final class Store {
     enum Sheet: Identifiable, Equatable {
-        case doc(String), settings, thread, routines, widgets, devices
+        case doc(String), settings, thread, routines, widgets, devices, watched
         var id: String {
             switch self {
             case .doc(let id): "doc." + id
@@ -85,6 +89,7 @@ final class Store {
             case .routines: "routines"
             case .widgets: "widgets"
             case .devices: "devices"
+            case .watched: "watched"
             }
         }
     }

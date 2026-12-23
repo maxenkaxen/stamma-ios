@@ -96,7 +96,7 @@ final class Ear {
             switch self {
             case .notAllowed: "Tillåt mikrofon och taligenkänning för Duet i Inställningar."
             case .unavailable: "Mikrofonen gick inte att starta. Försök igen."
-            case .deaf: "Taligenkänningen svarar inte just nu. Kontrollera nätet och försök igen."
+            case .deaf: "Taligenkänningen svarar inte just nu. Kontrollera nätet, eller skriv i stället."
             }
         }
     }
