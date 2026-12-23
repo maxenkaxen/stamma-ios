@@ -71,8 +71,8 @@ J
     }
     if ! bara_prov; then
     N=1
-    for vy in allt meny sok rutiner rom bord cykel tal plan dator prata installningar widgetar enheter dela koll konto tolken; do ta "$(printf %02d $N)-$vy" $vy; N=$((N+1)); done
-    for vy in allt meny rutiner rom cykel tal plan dator installningar widgetar dela enheter koll konto tolken; do ta "morkt-$vy" $vy -utseende morkt; done
+    for vy in allt meny sok rutiner rom bord cykel tal plan dator prata installningar widgetar enheter dela koll konto tolken samtal samtalssidan; do ta "$(printf %02d $N)-$vy" $vy; N=$((N+1)); done
+    for vy in allt meny rutiner rom cykel tal plan dator installningar widgetar dela enheter koll konto tolken samtal samtalssidan; do ta "morkt-$vy" $vy -utseende morkt; done
     # Figurens entré, från första bilden.
     xcrun simctl terminate "$ID" se.stamma.app 2>/dev/null || true
     xcrun simctl io "$ID" recordVideo --codec h264 --force entre.mp4 & FILM=$!
