@@ -33,7 +33,10 @@ struct HomeIsland: View {
         let to: Place
         let image: UIImage?
         var sent = false
+        /// Skärmen tänds bakom bubblan innan den försvinner, så att bilden aldrig blinkar till.
+        var landed = false
     }
+    private var aloft: Bool { flight != nil && flight?.landed != true }
 
     init(store: Store, backend: Backend) {
         self.store = store
@@ -158,7 +161,7 @@ struct HomeIsland: View {
     private func device(_ place: Place, _ plan: Plan) -> some View {
         let box = plan.screen(place)
         // Medan bilden är i bubblan är båda skärmarna tomma.
-        let shows = flight == nil && home.state.visar == place
+        let shows = !aloft && home.state.visar == place
         return Button { press(place) } label: {
             VStack(spacing: 0) {
                 ScreenShape(place: place, picture: shows ? home.picture : nil, light: light(place), size: box.size)
@@ -188,7 +191,7 @@ struct HomeIsland: View {
 
     private func light(_ place: Place) -> ScreenShape.Light {
         if home.waking.contains(place) { return .waking }
-        if home.state.visar == place, flight == nil { return .on }
+        if home.state.visar == place, !aloft { return .on }
         return home.state.ready(place) ? .ready : .asleep
     }
 
@@ -197,7 +200,7 @@ struct HomeIsland: View {
         if !home.known, !home.lost, !home.waking.contains(place) { return name.prefix(1).uppercased() + name.dropFirst() }
         if home.waking.contains(place) { return "Väcker " + name }
         // Medan bubblan svävar finns det bara ett ställe att ta vägen.
-        if let flight { return flight.to == place ? "Kasta hit" : " " }
+        if aloft, let flight { return flight.to == place ? "Kasta hit" : " " }
         if home.state.visar == place { return "Visar nu" }
         return home.state.ready(place) ? "Byt till " + name : "Väck " + name
     }
@@ -298,6 +301,9 @@ struct HomeIsland: View {
             guard flight?.id == now.id else { return }
             if fine {
                 motion.pop = 1
+                flight?.landed = true
+                try? await Task.sleep(for: .milliseconds(420))
+                guard flight?.id == now.id else { return }
                 flight = nil
                 travel = 0
             } else {
