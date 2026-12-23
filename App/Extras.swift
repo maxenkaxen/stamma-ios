@@ -138,14 +138,17 @@ struct WatchedPage: View {
     let store: Store
     @State private var notes: [Watched]?
     @State private var lost = false
+    @State private var revision = 0
+    @State private var failedDelete = false
 
     var body: some View {
         List {
             Section {
+                if failedDelete { Text("Det gick inte att ta bort den just nu.").foregroundStyle(Look.muted) }
                 if let notes {
                     if notes.isEmpty { Text("Inget just nu").foregroundStyle(Look.muted) }
                     ForEach(notes) { row($0) }
-                        .onDelete { places in places.map { notes[$0].id }.forEach(drop) }
+                        .onDelete { places in places.map { notes[$0] }.forEach(drop) }
                 } else if lost {
                     Button("Jag når inte servern. Försök igen.") { Task { await load() } }
                 } else { ProgressView().frame(maxWidth: .infinity) }
@@ -181,19 +184,160 @@ struct WatchedPage: View {
     }
 
     private func load() async {
+        revision += 1
+        let current = revision
         lost = false
-        guard let backend = store.backend else { return }
-        do { notes = try await backend.watched() } catch { if notes == nil { lost = true } }
+        guard let backend = store.backend else { return lost = true }
+        do {
+            let result = try await backend.watched()
+            guard !Task.isCancelled, current == revision else { return }
+            notes = result
+        } catch {
+            if !Task.isCancelled, current == revision, notes == nil { lost = true }
+        }
     }
 
-    private func drop(_ id: String) {
+    private func drop(_ note: Watched) {
         guard let backend = store.backend else { return }
-        notes?.removeAll { $0.id == id }
+        revision += 1
+        failedDelete = false
+        notes?.removeAll { $0.id == note.id }
         Task {
-            do { try await backend.forget(watched: id) } catch {
-                store.say("Det gick inte att ta bort den just nu.")
-                await load()
+            do { try await backend.forget(watched: note.id) } catch {
+                failedDelete = true
+                if notes?.contains(where: { $0.id == note.id }) == false {
+                    notes?.append(note)
+                    notes?.sort { $0.at < $1.at }
+                }
             }
         }
+    }
+}
+
+/// Serverns inloggning i Claude, som går ut efter några veckor.
+struct ClaudeAccount: Decodable, Equatable {
+    static let link = "stamma://inloggning"
+    var inloggad: Bool?
+    var till: Double?
+    var url: String?
+
+    /// Hela koden har två delar med # emellan.
+    static func code(in text: String) -> String? {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.range(of: "^[A-Za-z0-9_-]{8,400}#[A-Za-z0-9_-]{8,400}$", options: .regularExpression) == nil ? nil : clean
+    }
+}
+
+/// Förnyar inloggningen från telefonen: en länk till claude.ai, och koden som visas där.
+struct AccountPage: View {
+    let store: Store
+    @State private var account: ClaudeAccount?
+    @State private var link: URL?
+    @State private var code = ""
+    @State private var busy = false
+    @State private var note: String?
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        List {
+            Group {
+                Section { status } footer: {
+                    Text("Duet svarar med ditt Claude-konto på servern. Inloggningen går ut efter några veckor, och då säger jag till i god tid.")
+                }
+                if link == nil { begin } else { finish }
+            }
+            .listRowBackground(Look.card)
+        }
+        .scrollContentBackground(.hidden)
+        .background(Look.page)
+        .navigationTitle("Inloggningen i Claude")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await ask(nil) }
+    }
+
+    @ViewBuilder private var status: some View {
+        if let account {
+            HStack(spacing: 12) {
+                Image(systemName: account.inloggad == true ? "checkmark.circle" : "exclamationmark.circle")
+                    .foregroundStyle(account.inloggad == true ? Look.accentText : Look.amber)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(account.inloggad == true ? "Inloggad" : account.inloggad == false ? "Utloggad" : "Jag får inget svar från Claude")
+                    if let till = account.till { Text("Till " + Self.day(till)).font(Look.sans(14.5, relativeTo: .subheadline)).foregroundStyle(Look.muted) }
+                }
+            }
+            .accessibilityElement(children: .combine)
+        } else if note == nil { ProgressView().frame(maxWidth: .infinity) }
+        if let note { Text(note).foregroundStyle(Look.amber) }
+    }
+
+    private var begin: some View {
+        Section {
+            Button("Logga in igen") { Task { await ask([:]) } }.disabled(busy)
+        } footer: {
+            Text("Claude öppnas i Safari. Logga in där och kopiera koden som visas. Den gamla inloggningen gäller tills den nya är klar.")
+        }
+    }
+
+    private var finish: some View {
+        Section {
+            HStack {
+                TextField("Koden från Claude", text: $code)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit(send)
+                PasteButton(payloadType: String.self) { words in
+                    Task { @MainActor in
+                        code = words.first ?? ""
+                        if ClaudeAccount.code(in: code) != nil { send() }
+                    }
+                }
+                .labelStyle(.titleOnly)
+                .buttonBorderShape(.capsule)
+                .tint(Look.accentText)
+            }
+            Button(busy ? "Loggar in" : "Klar", action: send).disabled(busy || code.isEmpty)
+            if let link { Button("Öppna Claude igen") { openURL(link) }.disabled(busy) }
+        } footer: {
+            Text("Kom tillbaka hit med koden inom 15 minuter.")
+        }
+    }
+
+    private func send() {
+        guard !busy, !code.isEmpty else { return }
+        guard let clean = ClaudeAccount.code(in: code) else { return note = "Kopiera hela koden, också det som står efter #." }
+        Task { await ask(["kod": clean]) }
+    }
+
+    private func ask(_ body: [String: Any]?) async {
+        guard !busy, let backend = store.backend else { return }
+        busy = true
+        note = nil
+        defer { busy = false }
+        do {
+            let reply = try await backend.account(body)
+            if let url = reply.url.flatMap(URL.init(string:)) {
+                link = url
+                code = ""
+                if !store.isDemo { openURL(url) }
+                return
+            }
+            account = reply
+            if body != nil {
+                link = nil
+                Haptics.landed()
+            }
+        } catch is CancellationError {} catch {
+            note = (error as? LocalizedError)?.errorDescription ?? "Jag når inte servern just nu."
+            // En kod gäller bara en gång.
+            if body?["kod"] != nil { link = nil }
+        }
+    }
+
+    static func day(_ ms: Double) -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "sv_SE")
+        format.dateFormat = "EEEE d MMMM"
+        return format.string(from: Clock.date(ms))
     }
 }

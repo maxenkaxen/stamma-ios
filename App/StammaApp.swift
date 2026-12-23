@@ -65,6 +65,8 @@ struct StammaApp: App {
             if id.range(of: "^[A-Za-z0-9_.-]{1,160}$", options: .regularExpression) != nil { store.open(doc: id) }
         } else if url.host() == "tolken" {
             store.interpret()
+        } else if url.host() == "inloggning" {
+            if store.paired { store.sheet = .account }
         } else if url.host() == "koppla" {
             guard !store.paired || store.isDemo else { return store.say("Koppla från i inställningarna först.") }
             if store.isDemo { store.unpair() }
@@ -95,6 +97,7 @@ struct StammaApp: App {
             case "widgetar": store.sheet = .widgets
             case "enheter": store.sheet = .devices
             case "koll": store.sheet = .watched
+            case "konto": store.sheet = .account
             case "dator":
                 store.go("bord")
                 try? await Task.sleep(for: .milliseconds(500))

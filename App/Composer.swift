@@ -9,9 +9,10 @@ struct Composer: View {
     @State private var picked: [PhotosPickerItem] = []
     @State private var choosing = false
     @State private var camera = false
+    @State private var cameraSession = 0
     @State private var reading = false
     @State private var places = PlaceFinder()
-    @State private var placing = false
+    @State private var placing: Task<Void, Never>?
     @State private var picking = false
     @State private var scanning = false
     @State private var destination = ChatThread.mainID
@@ -48,15 +49,19 @@ struct Composer: View {
         .modifier(FilePickers(store: store, thread: destination, picking: $picking, scanning: $scanning))
         .fullScreenCover(isPresented: $camera) {
             CameraView { image in
+                guard camera else { return }
                 camera = false
-                if let image, let data = Self.shrink(image) { keep(Blob(data)) }
+                defer { reading = false }
+                guard cameraSession == store.session, let image else { return }
+                guard let data = Self.shrink(image) else { return store.say("Den bilden går inte att läsa.") }
+                keep(Blob(data))
             }
             .ignoresSafeArea()
         }
-        .onChange(of: store.at) { dictation.stop() }
-        .onChange(of: store.talking) { if store.talking { dictation.stop(); focused = false } }
-        .onChange(of: store.interpreting) { if store.interpreting { dictation.stop(); focused = false } }
-        .onDisappear { dictation.stop() }
+        .onChange(of: store.at) { stopInput() }
+        .onChange(of: store.talking) { if store.talking { stopInput(); focused = false } }
+        .onChange(of: store.interpreting) { if store.interpreting { stopInput(); focused = false } }
+        .onDisappear { stopInput() }
         .onChange(of: store.draft.reply?.id) { if store.draft.reply != nil { focused = true } }
         .onChange(of: store.menuOpen) { if store.menuOpen { focused = false } }
         .onChange(of: store.tappedAway) { focused = false }
@@ -66,63 +71,77 @@ struct Composer: View {
             Task {
                 // Tangentbordet kommer inte fram medan ett ark stängs eller appen öppnas.
                 try? await Task.sleep(for: .milliseconds(400))
-                focused = true
+                if !store.interpreting, !store.talking { focused = true }
             }
         }
     }
 
     private var resting: Bool { !focused && store.draft.empty && store.draft.reply == nil && !dictation.on }
+    private var full: Bool { store.draft.attached >= FilePick.most }
+
+    private func stopInput() {
+        dictation.stop()
+        placing?.cancel()
+        placing = nil
+    }
 
     private var plus: some View {
         Menu {
             let canShoot = UIImagePickerController.isSourceTypeAvailable(.camera)
             Section {
                 Button("Tolken", systemImage: "translate") { store.interpret() }
-                if canShoot { Button("Översätt en skylt eller meny", systemImage: "text.viewfinder") { shoot(reading: true) } }
+                if canShoot { Button("Översätt en skylt eller meny", systemImage: "text.viewfinder") { shoot(reading: true) }.disabled(full) }
             }
-            Button("Välj bilder", systemImage: "photo.on.rectangle") { destination = store.at; choosing = true }
-            if canShoot { Button("Ta en bild", systemImage: "camera") { shoot(reading: false) } }
-            Button("Min plats", systemImage: "location") { place() }.disabled(placing)
-            Button("Välj filer", systemImage: "doc") { destination = store.at; picking = true }
-            if ScanView.works { Button("Skanna papper", systemImage: "doc.viewfinder") { destination = store.at; scanning = true } }
+            Button("Välj bilder", systemImage: "photo.on.rectangle") { destination = store.at; choosing = true }.disabled(full)
+            if canShoot { Button("Ta en bild", systemImage: "camera") { shoot(reading: false) }.disabled(full) }
+            Button("Min plats", systemImage: "location") { place() }.disabled(placing != nil)
+            Button("Välj filer", systemImage: "doc") { destination = store.at; picking = true }.disabled(full)
+            if ScanView.works { Button("Skanna papper", systemImage: "doc.viewfinder") { destination = store.at; scanning = true }.disabled(full) }
         } label: {
             Image(systemName: "plus").font(.system(size: 20, weight: .medium)).frame(width: 44, height: 44).contentShape(.rect)
         }
         .foregroundStyle(Look.ink)
-        .disabled(store.draft.attached >= FilePick.most)
         .accessibilityLabel("Lägg till bild eller fil")
+        .accessibilityHint("Öppnar också Tolken och Min plats")
     }
 
     private func shoot(reading: Bool) {
+        stopInput()
         destination = store.at
+        cameraSession = store.session
         self.reading = reading
         camera = true
     }
 
     /// Skrivs i fältet i stället för att skickas, så att man kan fråga något om platsen.
     private func place() {
+        guard placing == nil else { return }
+        dictation.stop()
         let thread = store.at
-        placing = true
-        Task {
-            defer { placing = false }
+        let current = store.session
+        placing = Task {
+            defer { if !Task.isCancelled { placing = nil } }
             do {
                 let words = store.isDemo ? PlaceFinder.sentence("Via Garibaldi 12, Rom", .init(latitude: 41.88950, longitude: 12.46680)) : try await places.words()
-                let before = store.drafts[thread]?.text ?? ""
-                store.drafts[thread, default: Draft()].text = before.isEmpty ? words : before + " " + words
-                if store.at == thread { focused = true }
-            } catch { store.say((error as? LocalizedError)?.errorDescription ?? "Jag kan inte se var du är just nu.") }
+                guard !Task.isCancelled, store.session == current, store.at == thread, store.paired else { return }
+                let before = store.draft.text
+                store.draft.text = before.isEmpty ? words : before + " " + words
+                focused = true
+            } catch {
+                guard !Task.isCancelled, store.session == current, store.at == thread else { return }
+                store.say((error as? LocalizedError)?.errorDescription ?? "Jag kan inte se var du är just nu.")
+            }
         }
     }
 
     private func keep(_ photo: Blob) {
-        let alone = store.draft.empty
+        let before = store.drafts[destination] ?? Draft()
         store.attach(photo, name: nil, to: destination)
-        guard reading, destination == store.at else { return }
-        reading = false
+        guard reading, destination == store.at, store.draft.photos.count > before.photos.count else { return }
         let ask = "Översätt det som står på bilden till svenska."
-        store.draft.text = store.draft.text.isEmpty ? ask : store.draft.text
+        if before.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { store.draft.text = ask }
         // Hade man redan börjat skriva något får man skicka det själv.
-        if alone, store.draft.attached > 0 { store.send() }
+        if before.empty, before.reply == nil { store.send() }
     }
 
     private var field: some View {
@@ -185,6 +204,7 @@ struct Composer: View {
 
     private func dictate() {
         if dictation.on { return dictation.stop() }
+        stopInput()
         let thread = store.at
         let start = store.draft.text
         dictation.start { words in

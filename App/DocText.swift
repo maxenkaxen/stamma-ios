@@ -510,6 +510,8 @@ enum DocText {
     static func safeURL(_ raw: String) -> URL? {
         let trimmed: String = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        // Den enda sidan i appen som ett meddelande får länka till.
+        if trimmed == ClaudeAccount.link { return URL(string: trimmed) }
         let lower: String = trimmed.lowercased()
         let allowedPrefix: Bool =
             lower.hasPrefix("https://")

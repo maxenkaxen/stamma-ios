@@ -170,6 +170,8 @@ final class KeepAwake {
     private func interruption(began: Bool) {
         silenced = began
         if began {
+            // Stoppa även ett väntande omförsök på ljudkön.
+            sound.pause()
             interrupted?.end()
             interrupted = Errand("avbrott")
             WatchLink.shared.hush()

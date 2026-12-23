@@ -312,6 +312,7 @@ struct SheetView: View {
         case .widgets: NavigationStack { WidgetPage() }
         case .devices: NavigationStack { DevicesPage(store: store) }
         case .watched: NavigationStack { WatchedPage(store: store) }
+        case .account: NavigationStack { AccountPage(store: store) }
         }
     }
 }
@@ -757,12 +758,11 @@ private struct SettingsSheet: View {
         } header: { Text("Det här minns jag") }
     }
 
-    @ViewBuilder private var quota: some View {
-        if let usage = store.usage, usage.fiveHour != nil || usage.week != nil {
-            Section("Din Claude-kvot") {
-                if let part = usage.fiveHour { bar("Fem timmar", part) }
-                if let part = usage.week { bar("Veckan", part) }
-            }
+    private var quota: some View {
+        Section("Ditt Claude-konto") {
+            if let part = store.usage?.fiveHour { bar("Kvoten för fem timmar", part) }
+            if let part = store.usage?.week { bar("Kvoten för veckan", part) }
+            NavigationLink { AccountPage(store: store) } label: { Text("Inloggningen i Claude") }
         }
     }
 
