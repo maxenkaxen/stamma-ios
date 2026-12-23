@@ -138,14 +138,17 @@ struct WatchedPage: View {
     let store: Store
     @State private var notes: [Watched]?
     @State private var lost = false
+    @State private var revision = 0
+    @State private var failedDelete = false
 
     var body: some View {
         List {
             Section {
+                if failedDelete { Text("Det gick inte att ta bort den just nu.").foregroundStyle(Look.muted) }
                 if let notes {
                     if notes.isEmpty { Text("Inget just nu").foregroundStyle(Look.muted) }
                     ForEach(notes) { row($0) }
-                        .onDelete { places in places.map { notes[$0].id }.forEach(drop) }
+                        .onDelete { places in places.map { notes[$0] }.forEach(drop) }
                 } else if lost {
                     Button("Jag når inte servern. Försök igen.") { Task { await load() } }
                 } else { ProgressView().frame(maxWidth: .infinity) }
@@ -181,18 +184,31 @@ struct WatchedPage: View {
     }
 
     private func load() async {
+        revision += 1
+        let current = revision
         lost = false
-        guard let backend = store.backend else { return }
-        do { notes = try await backend.watched() } catch { if notes == nil { lost = true } }
+        guard let backend = store.backend else { return lost = true }
+        do {
+            let result = try await backend.watched()
+            guard !Task.isCancelled, current == revision else { return }
+            notes = result
+        } catch {
+            if !Task.isCancelled, current == revision, notes == nil { lost = true }
+        }
     }
 
-    private func drop(_ id: String) {
+    private func drop(_ note: Watched) {
         guard let backend = store.backend else { return }
-        notes?.removeAll { $0.id == id }
+        revision += 1
+        failedDelete = false
+        notes?.removeAll { $0.id == note.id }
         Task {
-            do { try await backend.forget(watched: id) } catch {
-                store.say("Det gick inte att ta bort den just nu.")
-                await load()
+            do { try await backend.forget(watched: note.id) } catch {
+                failedDelete = true
+                if notes?.contains(where: { $0.id == note.id }) == false {
+                    notes?.append(note)
+                    notes?.sort { $0.at < $1.at }
+                }
             }
         }
     }

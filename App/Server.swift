@@ -250,16 +250,23 @@ extension Server {
 
 extension Server {
     func interpreter(_ talk: String, on: Bool) async {
-        _ = try? await load("POST", "/api/tolka", on ? ["samtal": talk] : ["samtal": talk, "slut": true])
+        guard !Task.isCancelled else { return }
+        var asking = request("POST", "/api/tolka", on ? ["samtal": talk] : ["samtal": talk, "slut": true])
+        asking.timeoutInterval = 6
+        _ = try? await URLSession.shared.data(for: asking)
     }
 
     func watched() async throws -> [Watched] {
         struct Reply: Decodable { let lappar: [Watched] }
         return try JSONDecoder().decode(Reply.self, from: await load("GET", "/api/lappar")).lappar
     }
-    func forget(watched id: String) async throws { try await load("DELETE", "/api/lappar/\(id)") }
+    func forget(watched id: String) async throws {
+        do { try await load("DELETE", "/api/lappar/\(id)") }
+        catch ServerError.refused(404, _) { return }
+    }
 
     func translate(_ talk: String, to language: String, _ text: String) async throws -> String {
+        try Task.checkCancellation()
         struct Reply: Decodable { let text: String }
         var asking = request("POST", "/api/tolka", ["samtal": talk, "till": language, "text": text])
         // Den andra står och väntar, så hellre ett besked än en lång tystnad.
@@ -270,6 +277,7 @@ extension Server {
             if Task.isCancelled { throw CancellationError() }
             throw ServerError.unreachable
         }
+        try Task.checkCancellation()
         try Self.check(response, data)
         return try JSONDecoder().decode(Reply.self, from: data).text
     }

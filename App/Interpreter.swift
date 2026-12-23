@@ -44,8 +44,72 @@ enum PocketTranslator {
 
     static func translate(_ text: String, from: String, to: String) async -> String? {
         let source = Locale.Language(identifier: from), target = Locale.Language(identifier: to)
-        guard await LanguageAvailability().status(from: source, to: target) == .installed else { return nil }
+        guard !Task.isCancelled, await LanguageAvailability().status(from: source, to: target) == .installed,
+              !Task.isCancelled else { return nil }
         return try? await TranslationSession(installedSource: source, target: target).translate(text).targetText
+    }
+
+    private enum Event {
+        case answer(String, own: Bool), failed(Error), delayed, unavailable, timeout
+    }
+
+    /// Ett sent nätfel ska inte starta en andra översättning i telefonen.
+    static func first(delay: Duration = .seconds(6), limit: Duration = .seconds(22),
+                      server: @escaping @MainActor () async throws -> String,
+                      phone: @escaping @MainActor () async -> String?) async throws -> (text: String, own: Bool) {
+        try Task.checkCancellation()
+        let (events, replies) = AsyncStream<Event>.makeStream()
+        let remote = Task {
+            do {
+                try Task.checkCancellation()
+                let text = try await server().trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { throw ServerError.unreachable }
+                replies.yield(.answer(text, own: false))
+            } catch { replies.yield(.failed(error)) }
+        }
+        let timer = Task {
+            do {
+                try await Task.sleep(for: delay)
+                replies.yield(.delayed)
+            } catch {}
+        }
+        let timeout = Task {
+            do {
+                try await Task.sleep(for: limit)
+                replies.yield(.timeout)
+            } catch {}
+        }
+        var local: Task<Void, Never>?
+        var failure: Error?
+        var unavailable = false
+        // En avbruten systemöversättning kan ta tid på sig att återvända.
+        defer {
+            replies.finish()
+            remote.cancel()
+            timer.cancel()
+            timeout.cancel()
+            local?.cancel()
+        }
+        for await event in events {
+            try Task.checkCancellation()
+            switch event {
+            case .answer(let text, let own): return (text, own)
+            case .failed(let error): failure = error
+            case .unavailable: unavailable = true
+            case .timeout: throw failure ?? ServerError.unreachable
+            case .delayed: break
+            }
+            if unavailable, let failure { throw failure }
+            if local == nil {
+                local = Task {
+                    guard !Task.isCancelled else { return }
+                    if let text = await phone()?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                        replies.yield(.answer(text, own: true))
+                    } else { replies.yield(.unavailable) }
+                }
+            }
+        }
+        throw CancellationError()
     }
 }
 
@@ -78,17 +142,27 @@ final class Interpreter {
     /// Orden som är på väg genom figuren.
     private(set) var carried = ""
     var tongue = Tongue.chosen {
-        didSet { UserDefaults.standard.set(tongue.id, forKey: Tongue.key) }
+        didSet {
+            guard oldValue != tongue else { return }
+            halt()
+            if unsent?.from != .me {
+                unsent = nil
+                note = nil
+            }
+            offersDownload = false
+            UserDefaults.standard.set(tongue.id, forKey: Tongue.key)
+        }
     }
     @ObservationIgnored let ear = Ear()
     @ObservationIgnored let mouth = Mouth()
     @ObservationIgnored private let backend: Backend
     /// Utan mikrofon och röst, för provläget och testerna.
     @ObservationIgnored private let quiet: Bool
-    @ObservationIgnored private let talk = "tolk-" + UUID().uuidString
+    @ObservationIgnored private var talk = "tolk-" + UUID().uuidString
+    @ObservationIgnored private var warming: Task<Void, Never>?
     @ObservationIgnored private var round: Task<Void, Never>?
     @ObservationIgnored private var closing = false
-    @ObservationIgnored private var holding = false
+    @ObservationIgnored private var holding: UUID?
     /// Språket kan laddas ner för att tolka utan nät.
     private(set) var offersDownload = false
 
@@ -108,17 +182,30 @@ final class Interpreter {
 
     /// Claude startas i förväg, så att den första repliken också går fort.
     func open() {
-        Task { [backend, talk] in await backend.interpreter(talk, on: true) }
+        guard warming == nil else { return }
+        warming = Task { [backend, talk] in
+            guard !Task.isCancelled else { return }
+            await backend.interpreter(talk, on: true)
+        }
     }
 
     func close() {
         halt()
-        Task { [backend, talk] in await backend.interpreter(talk, on: false) }
+        warming?.cancel()
+        Task { [backend, talk, warming] in
+            await warming?.value
+            await backend.interpreter(talk, on: false)
+        }
+        warming = nil
+        talk = "tolk-" + UUID().uuidString
     }
 
     /// Lägger man ifrån sig telefonen ska den inte lyssna.
     func halt() {
         round?.cancel()
+        round = nil
+        closing = false
+        holding = nil
         mouth.stop()
         ear.stop()
         carried = ""
@@ -126,7 +213,7 @@ final class Interpreter {
     }
 
     /// Fingret på knappen. Svarar om det här trycket började lyssna.
-    func press(_ side: Side) -> Bool {
+    func press(_ side: Side, id: UUID = UUID()) -> Bool {
         switch mode {
         case .translating: return false
         case .listening(side):
@@ -137,12 +224,10 @@ final class Interpreter {
             return false
         default: break
         }
-        round?.cancel()
-        mouth.stop()
+        halt()
         note = nil
         unsent = nil
-        closing = false
-        holding = true
+        holding = id
         mode = .starting(side)
         Haptics.tap()
         round = Task { await listen(to: side) }
@@ -150,22 +235,27 @@ final class Interpreter {
     }
 
     /// Höll man inne knappen är man klar när man släpper. Ett kort tryck lyssnar tills det blir tyst.
-    func release(afterHolding: Bool) {
-        holding = false
-        if afterHolding { closing = true }
+    func release(_ id: UUID, afterHolding: Bool) {
+        guard holding == id else { return }
+        holding = nil
+        guard afterHolding else { return }
+        if case .starting = mode { halt() }
+        else { closing = true }
+    }
+
+    func cancelPress(_ id: UUID) {
+        if holding == id { halt() }
     }
 
     func say(_ text: String, from side: Side = .me) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, !working else { return }
-        round?.cancel()
-        mouth.stop()
-        ear.stop()
+        halt()
         note = nil
         unsent = nil
-        carried = String(clean.prefix(2000))
+        carried = clean
         mode = .translating(side)
-        round = Task { await carry(carried, from: side) }
+        round = Task { await carry(clean, from: side) }
     }
 
     func again() {
@@ -175,45 +265,36 @@ final class Interpreter {
 
     /// Läser upp det senaste som den sidan fick höra.
     func hearAgain(_ side: Side) {
-        guard mode == .idle || mode == .speaking(side), let line = lines.last(where: { $0.from != side }) else { return }
+        guard mode == .idle || mode == .speaking(side), let line = received(by: side) else { return }
         round?.cancel()
         mouth.stop()
         round = Task { await tell(line, to: side) }
     }
 
+    func received(by side: Side) -> Line? {
+        lines.last { $0.tongue == tongue && $0.from != side }
+    }
+
     func checkDownload() async {
         let tongue = tongue
         let offers = quiet ? !offersDownload : await PocketTranslator.status(tongue) == .supported
-        if tongue == self.tongue { offersDownload = offers }
+        if !Task.isCancelled, tongue == self.tongue { offersDownload = offers }
     }
 
-    /// Duet i första hand. Dröjer svaret, eller är nätet borta, får telefonen göra det.
     private func translate(_ said: String, from: String, to: String) async throws -> (text: String, own: Bool) {
         let backend = backend, talk = talk, quiet = quiet
-        return try await withThrowingTaskGroup(of: (Result<String, Error>?, Bool).self) { group in
-            group.addTask { @MainActor in
-                do { return (.success(try await backend.translate(talk, to: to, said)), false) } catch { return (.failure(error), false) }
-            }
-            group.addTask { @MainActor in
-                do { try await Task.sleep(for: .seconds(6)) } catch { return (nil, true) }
-                guard !quiet, let text = await PocketTranslator.translate(said, from: from, to: to) else { return (nil, true) }
-                return (.success(text), true)
-            }
-            defer { group.cancelAll() }
-            while let (result, own) = try await group.next() {
-                switch result {
-                case .success(let text)?: return (text, own)
-                case .failure(let error)?:
-                    if !quiet, !Task.isCancelled, let text = await PocketTranslator.translate(said, from: from, to: to) { return (text, true) }
-                    throw error
-                case nil: continue
-                }
-            }
-            throw ServerError.unreachable
+        return try await PocketTranslator.first {
+            try await backend.translate(talk, to: to, said)
+        } phone: {
+            guard !quiet else { return nil }
+            return await PocketTranslator.translate(said, from: from, to: to)
         }
     }
 
     private func rest(_ text: String? = nil) {
+        round = nil
+        closing = false
+        holding = nil
         ear.stop()
         carried = ""
         note = text
@@ -221,10 +302,11 @@ final class Interpreter {
     }
 
     private func listen(to side: Side) async {
+        guard !Task.isCancelled else { return }
         if quiet { return await pretend(side) }
-        do { try await ear.start(talkback: true, language: side == .me ? Tongue.swedish.locale : tongue.locale) } catch is CancellationError { return } catch {
+        do { try await ear.start(.interpreter, language: side == .me ? Tongue.swedish.locale : tongue.locale) } catch {
             guard !Task.isCancelled else { return }
-            return rest((error as? LocalizedError)?.errorDescription)
+            return rest((error as? LocalizedError)?.errorDescription ?? Ear.Problem.unavailable.errorDescription)
         }
         guard !Task.isCancelled else { return }
         mode = .listening(side)
@@ -232,9 +314,10 @@ final class Interpreter {
         var silence = TurnSilence()
         while !Task.isCancelled {
             do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+            guard !Task.isCancelled else { return }
             let elapsed = ProcessInfo.processInfo.systemUptime - start
             let text = ear.text
-            let done = silence.ready(text, level: ear.level.value, at: elapsed) && !holding
+            let done = silence.ready(text, level: ear.level.value, at: elapsed) && holding == nil
             guard done || closing || ear.ended || elapsed > (text.isEmpty ? 15 : 55) else { continue }
             let said = await ear.finish()
             guard !Task.isCancelled else { return }
@@ -244,6 +327,10 @@ final class Interpreter {
     }
 
     private func carry(_ said: String, from side: Side) async {
+        guard !Task.isCancelled else { return }
+        guard said.utf16.count <= 2000 else { return rest("Skriv eller säg något kortare.") }
+        holding = nil
+        closing = false
         carried = said
         mode = .translating(side)
         let tongue = tongue
@@ -254,8 +341,7 @@ final class Interpreter {
             carried = ""
             let line = Line(from: side, said: said, told: told.text, tongue: tongue)
             lines.append(line)
-            await tell(line, to: side.other)
-            if told.own, !Task.isCancelled { note = "Dåligt nät, så telefonen översatte själv." }
+            await tell(line, to: side.other, local: told.own)
         } catch {
             guard !Task.isCancelled else { return }
             unsent = Unsent(text: said, from: side)
@@ -263,19 +349,32 @@ final class Interpreter {
         }
     }
 
-    private func tell(_ line: Line, to side: Side) async {
+    private func tell(_ line: Line, to side: Side, local: Bool = false) async {
+        guard !Task.isCancelled else { return }
         mode = .speaking(side)
         Haptics.landed()
         if quiet {
             try? await Task.sleep(for: .seconds(1.4))
         } else {
-            await ear.readyToSpeak()
+            let ready = await ear.readyToSpeak()
             guard !Task.isCancelled else { return }
-            mouth.say(line.text(for: side), language: side == .me ? Tongue.swedish.locale : line.tongue.locale)
-            repeat { try? await Task.sleep(for: .milliseconds(90)) } while mouth.busy && !Task.isCancelled
+            let language = side == .me ? Tongue.swedish.locale : line.tongue.locale
+            guard ready, Mouth.voice(language) != nil else { return rest("Det gick inte att läsa upp just nu.") }
+            let text = line.text(for: side)
+            mouth.say(text, language: language)
+            while mouth.busy {
+                do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+                guard !Task.isCancelled else { return }
+                if mouth.stalled {
+                    mouth.stop()
+                    return rest("Det gick inte att läsa upp just nu.")
+                }
+            }
+            mouth.stop()
         }
         guard !Task.isCancelled else { return }
-        rest()
+        if local { return rest("Dåligt nät, så telefonen översatte själv.") }
+        rest(unsent == nil ? nil : note)
     }
 
     private func pretend(_ side: Side) async {
@@ -284,10 +383,17 @@ final class Interpreter {
         let words = side == .me ? "Hej, vad kostar två kaffe med is?" : "Hai ly cà phê sữa đá là năm mươi nghìn"
         for word in words.split(separator: " ") {
             do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
+            guard !Task.isCancelled else { return }
+            if closing { break }
             ear.pretend(String(word))
         }
-        do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-        await carry(words, from: side)
+        if !closing {
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+        }
+        guard !Task.isCancelled else { return }
+        guard !ear.text.isEmpty else { return rest("Jag hörde inget. Prova igen lite närmare telefonen.") }
+        ear.stop()
+        await carry(ear.text, from: side)
     }
 }
 
@@ -311,18 +417,22 @@ struct InterpreterView: View {
             HalfTalk(tolk: tolk, side: .them, figureAbove: turned, write: {}, download: {})
                 .rotationEffect(.degrees(turned ? 180 : 0))
                 .background { far }
-            HalfTalk(tolk: tolk, side: .me, figureAbove: true, write: { writing = true }, download: { fetch() })
+            HalfTalk(tolk: tolk, side: .me, figureAbove: true, write: write, download: fetch)
         }
         .overlay { middle }
         .background(Look.page.ignoresSafeArea())
         .animation(Look.glide, value: turned)
         .sheet(isPresented: $writing) {
-            WriteLine(tongue: tolk.tongue) { tolk.say($0) }.presentationDetents([.height(210)])
+            WriteLine(tongue: tolk.tongue) { tolk.say($0) }.presentationDetents([.height(210), .large])
         }
+        .accessibilityAction(.escape) { close() }
+        .onChange(of: tolk.tongue.id) { download = nil }
         .task(id: tolk.tongue.id) { await tolk.checkDownload() }
         .translationTask(download) { session in
             // iOS frågar själv innan något laddas ner.
+            guard !Task.isCancelled else { return }
             try? await session.prepareTranslation()
+            guard !Task.isCancelled else { return }
             await tolk.checkDownload()
         }
         .onAppear {
@@ -334,10 +444,22 @@ struct InterpreterView: View {
             tolk.close()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in tolk.halt() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)) { _ in tolk.halt() }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
             let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             if raw == AVAudioSession.InterruptionType.began.rawValue { tolk.halt() }
         }
+    }
+
+    private func close() {
+        tolk.halt()
+        store.interpreting = false
+    }
+
+    private func write() {
+        guard !tolk.working else { return }
+        tolk.halt()
+        writing = true
     }
 
     private func fetch() {
@@ -357,7 +479,7 @@ struct InterpreterView: View {
 
     private var middle: some View {
         HStack {
-            RoundButton(symbol: "xmark", label: "Stäng tolken") { store.interpreting = false }
+            RoundButton(symbol: "xmark", label: "Stäng tolken", action: close)
             Spacer()
             Figure(mode: figure, size: 112, level: { tolk.level })
                 .rotationEffect(.degrees(facingThem ? 180 : 0))
@@ -392,20 +514,16 @@ private struct HalfTalk: View {
     let write: () -> Void
     let download: () -> Void
     @Environment(\.accessibilityReduceMotion) private var calm
+    @State private var position = ScrollPosition(edge: .top)
 
     private var tongue: Tongue { side == .me ? .swedish : tolk.tongue }
-    private var latest: Interpreter.Line? { tolk.lines.last }
+    private var latest: Interpreter.Line? { tolk.lines.last { $0.tongue == tolk.tongue } }
     private var mine: Bool { tolk.mode == .listening(side) || tolk.mode == .starting(side) }
     private var theirs: Bool { tolk.mode == .listening(side.other) || tolk.mode == .starting(side.other) }
 
     var body: some View {
         VStack(spacing: 12) {
-            words
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .opacity(theirs ? 0.35 : 1)
-                .animation(Look.spring, value: tolk.lines)
-                .animation(.easeOut(duration: 0.2), value: tolk.mode)
-            if side == .me, let note = tolk.note { problem(note) }
+            reading
             keys
         }
         .padding(.top, figureAbove ? 66 : 12)
@@ -414,22 +532,50 @@ private struct HalfTalk: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private var reading: some View {
+        GeometryReader { area in
+            ScrollView {
+                VStack(spacing: 12) {
+                    words
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .opacity(theirs ? 0.35 : 1)
+                        .animation(Look.spring, value: latest?.id)
+                        .animation(.easeOut(duration: 0.2), value: tolk.mode)
+                    if side == .me, let note = tolk.note { problem(note) }
+                }
+                .frame(minHeight: area.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollPosition($position)
+            .onChange(of: latest?.id) { position.scrollTo(edge: .top) }
+            .onChange(of: tolk.ear.text) { if mine { position.scrollTo(edge: .bottom) } }
+            .onChange(of: tolk.note) {
+                if side == .me, tolk.note != nil, latest == nil || tolk.unsent != nil { position.scrollTo(edge: .bottom) }
+            }
+        }
+    }
+
     @ViewBuilder private var words: some View {
         if mine {
-            big(tolk.ear.text.isEmpty ? tongue.listening : tolk.ear.text, tolk.ear.text.isEmpty ? Look.faint : Look.ink)
+            let empty = tolk.mode == .starting(side) || tolk.ear.text.isEmpty
+            big(empty ? tongue.listening : tolk.ear.text, empty ? Look.faint : Look.ink)
         } else if tolk.mode == .translating(side) {
             big(tolk.carried, Look.muted).modifier(Shine())
         } else if let latest {
-            Button { tolk.hearAgain(side) } label: {
-                big(latest.text(for: side), latest.from == side ? Look.muted : Look.ink)
+            Group {
+                if latest.from == side {
+                    big(latest.said, Look.muted)
+                } else {
+                    Button { tolk.hearAgain(side) } label: { big(latest.told, Look.ink) }
+                        .buttonStyle(Press(scale: 0.98))
+                        .disabled(!canReplay)
+                        .accessibilityHint("Läser upp igen")
+                }
             }
-            .buttonStyle(Press(scale: 0.98))
-            .disabled(latest.from == side)
-            .accessibilityHint(latest.from == side ? "" : "Läser upp igen")
             .id(latest.id)
             .transition(calm ? .opacity : .asymmetric(insertion: .modifier(active: FromFigure(on: true, above: figureAbove), identity: FromFigure(on: false, above: figureAbove)), removal: .opacity))
         } else if side == .me {
-            starters
+            starters.disabled(theirs || tolk.working)
         } else {
             big(tongue.speak, Look.faint)
         }
@@ -440,8 +586,7 @@ private struct HalfTalk: View {
             .font(Look.serif(29, relativeTo: .title))
             .foregroundStyle(color)
             .multilineTextAlignment(.center)
-            .lineLimit(7)
-            .minimumScaleFactor(0.5)
+            .fixedSize(horizontal: false, vertical: true)
             .environment(\.locale, Locale(identifier: tongue.locale))
     }
 
@@ -474,21 +619,25 @@ private struct HalfTalk: View {
         }
     }
 
+    private var canReplay: Bool { tolk.mode == .idle || tolk.mode == .speaking(side) }
+
     private var keys: some View {
-        HStack {
-            if side == .me { languages } else { Color.clear.frame(width: 104, height: 48) }
-            Spacer(minLength: 4)
+        HStack(spacing: 4) {
+            HStack {
+                if side == .me { languages.disabled(tolk.mode != .idle) }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity)
             MicKey(tolk: tolk, side: side, label: side == .me ? "Prata svenska" : "Prata " + tolk.tongue.name)
-            Spacer(minLength: 4)
             HStack {
                 Spacer(minLength: 0)
                 if side == .me {
-                    small("keyboard", "Skriv i stället", write)
-                } else if tolk.lines.contains(where: { $0.from == .me }) {
-                    small("speaker.wave.2", "Läs upp igen") { tolk.hearAgain(.them) }
+                    small("keyboard", "Skriv i stället", write).disabled(tolk.working)
+                } else if tolk.received(by: .them) != nil {
+                    small("speaker.wave.2", "Läs upp igen") { tolk.hearAgain(.them) }.disabled(!canReplay)
                 }
             }
-            .frame(width: 104, height: 48)
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -512,12 +661,13 @@ private struct HalfTalk: View {
             }
         } label: {
             HStack(spacing: 5) {
-                Text(tolk.tongue.own).lineLimit(1).minimumScaleFactor(0.7)
+                Text(tolk.tongue.own).lineLimit(2).minimumScaleFactor(0.7)
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold))
             }
             .font(Look.sans(15.5, .medium, relativeTo: .subheadline))
             .foregroundStyle(Look.ink)
-            .frame(width: 104, height: 48, alignment: .leading)
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
+            .frame(minHeight: 48, alignment: .leading)
             .contentShape(.rect)
         }
         .accessibilityLabel("Den andras språk, " + tolk.tongue.name)
@@ -543,8 +693,8 @@ private struct MicKey: View {
     let tolk: Interpreter
     let side: Interpreter.Side
     let label: String
-    @State private var down: Date?
-    @State private var began = false
+    @GestureState private var touching = false
+    @State private var down: (id: UUID, at: TimeInterval)?
 
     private var on: Bool { tolk.mode == .listening(side) || tolk.mode == .starting(side) }
 
@@ -564,11 +714,17 @@ private struct MicKey: View {
         .animation(Look.spring, value: down == nil)
         .contentShape(.circle)
         .gesture(touch)
+        // Systemet kan avbryta gesten utan att skicka onEnded.
+        .onChange(of: down != nil && !touching) { if !touching { cancel() } }
+        .onDisappear { cancel() }
+        .disabled(tolk.working)
         .accessibilityElement()
         .accessibilityLabel(on ? "Klar" : label)
+        .accessibilityValue(on ? (side == .me ? "Svenska" : tolk.tongue.name) : "")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
-            if tolk.press(side) { tolk.release(afterHolding: false) }
+            let id = UUID()
+            if tolk.press(side, id: id) { tolk.release(id, afterHolding: false) }
         }
         .accessibilityIdentifier(side == .me ? "tolk-jag" : "tolk-andra")
     }
@@ -581,16 +737,24 @@ private struct MicKey: View {
 
     private var touch: some Gesture {
         DragGesture(minimumDistance: 0)
+            .updating($touching) { _, touching, _ in touching = true }
             .onChanged { _ in
                 guard down == nil else { return }
-                down = Date()
-                began = tolk.press(side)
+                let id = UUID()
+                down = (id, ProcessInfo.processInfo.systemUptime)
+                _ = tolk.press(side, id: id)
             }
             .onEnded { _ in
-                let held = Date().timeIntervalSince(down ?? Date()) > 0.45
-                down = nil
-                if began { tolk.release(afterHolding: held) }
+                guard let down else { return }
+                self.down = nil
+                tolk.release(down.id, afterHolding: ProcessInfo.processInfo.systemUptime - down.at > 0.45)
             }
+    }
+
+    private func cancel() {
+        guard let down else { return }
+        self.down = nil
+        tolk.cancelPress(down.id)
     }
 }
 
@@ -601,23 +765,36 @@ private struct WriteLine: View {
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
 
+    private var clean: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var tooLong: Bool { clean.utf16.count > 2000 }
+
     var body: some View {
+        GeometryReader { area in
+            ScrollView {
+                form.frame(minHeight: area.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .background(Look.page)
+        .onAppear { focused = true }
+    }
+
+    private var form: some View {
         VStack(alignment: .leading, spacing: 14) {
             TextField("Skriv på svenska", text: $text, axis: .vertical)
                 .font(Look.serif(22, relativeTo: .title3))
                 .lineLimit(1...3)
                 .focused($focused)
                 .submitLabel(.send)
+            if tooLong { Text("Skriv eller säg något kortare.").foregroundStyle(Look.muted) }
             Spacer(minLength: 0)
             Pill(title: "Säg det på " + tongue.name, kind: .go) {
                 send(text)
                 dismiss()
             }
-            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(clean.isEmpty || tooLong)
         }
         .padding(22)
-        .background(Look.page)
-        .onAppear { focused = true }
     }
 }
 
