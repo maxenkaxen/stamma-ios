@@ -41,6 +41,8 @@ struct NewsIntent: AppIntent {
         guard let server = Keychain.load() else { return .result() }
         let time = Errand("signal")
         defer { time.end() }
+        // Kalendern hålls aktuell även när appen är stängd.
+        CalendarLink.shared.sync(server)
         let news = try await server.notices(seen: WatchLink.shared.seenNews, signal: true)
         await WatchLink.shared.deliver(news)
         // Det som redan syns i appen ska inte heller komma via Bark.
@@ -52,6 +54,7 @@ struct NewsIntent: AppIntent {
 
 struct DuetShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: RightNowIntent(), phrases: ["Vad är nytt i \(.applicationName)", "Just nu i \(.applicationName)"], shortTitle: "Just nu", systemImageName: "rectangle.topthird.inset.filled")
         AppShortcut(intent: TalkIntent(), phrases: ["Prata med \(.applicationName)", "Starta \(.applicationName)"], shortTitle: "Prata", systemImageName: "waveform")
         AppShortcut(intent: AskIntent(), phrases: ["Skicka till \(.applicationName)"], shortTitle: "Skicka text", systemImageName: "text.bubble")
     }

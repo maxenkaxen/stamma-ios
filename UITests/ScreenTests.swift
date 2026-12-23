@@ -65,6 +65,35 @@ import XCTest
         shot("34-last")
     }
 
+    /// Kortet på åtgärdsknappen, kört på riktigt genom Genvägar. Simulatorn har ingen åtgärdsknapp.
+    func testXRightNow() {
+        app.launchArguments = ["-demo", "-vy", "justnu"]
+        app.launch()
+        XCTAssert(app.descendants(matching: .any)["skriv"].firstMatch.waitForExistence(timeout: 60))
+        sleep(2)
+        let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
+        shortcuts.launch()
+        let start = shortcuts.buttons["Continue"].firstMatch
+        if start.waitForExistence(timeout: 12) { start.tap() }
+        sleep(3)
+        shot("60-genvagar")
+        let tile = shortcuts.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Just nu'")).firstMatch
+        for name in ["App Shortcuts", "Shortcuts", "Duet"] where !tile.exists {
+            let way = shortcuts.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
+            if way.waitForExistence(timeout: 4) { way.tap() }
+            sleep(2)
+        }
+        shot("61-genvagar")
+        guard tile.waitForExistence(timeout: 6) else { return print("FELSÖK Genvägar", shortcuts.debugDescription.prefix(9000)) }
+        tile.tap()
+        sleep(3)
+        shot("62-justnu")
+        let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let yes = [shortcuts, home].map { $0.buttons["Ja, gör det"].firstMatch }.first { $0.exists }
+        print("FELSÖK kortet syns:", yes != nil)
+        if yes == nil { print("FELSÖK hemskärmen", home.debugDescription.prefix(6000)) }
+    }
+
     /// Svaret ska komma som en vanlig notis även när ön redan visar tråden.
     func testYAnswerIsNotice() {
         app.launchArguments = ["-demo", "-vy", "svar"]

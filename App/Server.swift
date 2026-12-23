@@ -170,6 +170,17 @@ struct Server: Codable, Equatable {
     }
     func file(_ path: String) async throws -> Data { try await load("GET", path) }
 
+    /// Kortet på åtgärdsknappen. Hellre ett snabbt besked om att nätet är borta än en lång väntan.
+    func rightNow() async throws -> RightNow {
+        var asking = request("GET", "/api/nu")
+        asking.timeoutInterval = 7
+        let data: Data
+        let response: URLResponse
+        do { (data, response) = try await URLSession.shared.data(for: asking) } catch { throw ServerError.unreachable }
+        try Self.check(response, data)
+        return try JSONDecoder().decode(RightNow.self, from: data)
+    }
+
     private struct NewsReply: Decodable { let notiser: [Notice] }
 
     /// `signal`: Genvägar väckte appen efter en signal från servern.
