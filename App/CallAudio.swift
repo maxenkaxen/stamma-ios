@@ -434,6 +434,7 @@ final class CallMouth {
             fresh.append(text)
             return spare.say(text)
         }
+        if !busy { last = (audio.progress.played, ProcessInfo.processInfo.systemUptime) }
         waiting.append(text)
         next()
     }
