@@ -54,11 +54,17 @@ final class CallTests: XCTestCase {
         mouth.say("Nu går rösten genom motorn.")
         XCTAssertTrue(mouth.busy)
         var heard: [String] = []
+        var steps = ""
         while mouth.busy, Date().timeIntervalSince(start) < 20 {
-            heard += mouth.started()
+            let new = mouth.started()
+            heard += new
+            let now = String(format: "%.1f", Date().timeIntervalSince(start))
+            if !new.isEmpty { steps += " [\(now): mening]" }
+            if steps.count < 900 { steps += " \(now):\(audio.progress.played)/\(audio.progress.asked)" }
             try await Task.sleep(for: .milliseconds(80))
         }
         print("FELSÖK samtalets röst:", heard, "bitar:", audio.progress, "reserv:", mouth.spared, "sekunder:", Date().timeIntervalSince(start))
+        print("FELSÖK samtalets takt:", steps)
         XCTAssertEqual(heard, ["Hej, det är Duet.", "Nu går rösten genom motorn."])
         XCTAssertFalse(mouth.busy)
         // Tystnar direkt när man pratar emellan.
@@ -73,6 +79,41 @@ final class CallTests: XCTestCase {
         }
         print("FELSÖK samtalets röst igen, reserv:", mouth.spared, "bitar:", audio.progress)
         audio.stop()
+    }
+
+    /// Hur fort en sekund ljud spelas i många små bitar, med och utan iOS bortfiltrering av eko. Skrivs bara ut.
+    func testEnginePace() async throws {
+        try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        for clearing in [true, false] {
+            for size in [256, 5_512] {
+                let engine = AVAudioEngine()
+                if clearing { try? engine.inputNode.setVoiceProcessingEnabled(true) }
+                let player = AVAudioPlayerNode()
+                let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 22_050, channels: 1, interleaved: false)!
+                engine.attach(player)
+                engine.connect(player, to: engine.mainMixerNode, format: format)
+                engine.prepare()
+                do { try engine.start() } catch {
+                    print("FELSÖK takten: motorn startar inte", clearing, error.localizedDescription)
+                    continue
+                }
+                player.play()
+                let start = Date()
+                let all = 22_050 / size
+                let left = expectation(description: "spelat")
+                left.expectedFulfillmentCount = all
+                for _ in 0..<all {
+                    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(size))!
+                    buffer.frameLength = AVAudioFrameCount(size)
+                    player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in left.fulfill() }
+                }
+                await fulfillment(of: [left], timeout: 15)
+                print("FELSÖK takten: ekofilter", clearing, "bit", size, "sekunder", Date().timeIntervalSince(start), "ut", engine.outputNode.outputFormat(forBus: 0).sampleRate, "in", engine.inputNode.outputFormat(forBus: 0))
+                player.stop()
+                engine.stop()
+            }
+        }
     }
 
     func testAnswerInPieces() throws {

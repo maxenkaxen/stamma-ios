@@ -1004,13 +1004,14 @@ struct CallPage: View {
                     if waiting { Text("Duet ringer om åtta sekunder. Lås telefonen om du vill se hur det blir.").foregroundStyle(Look.muted) }
                     if let problem { Text(problem).foregroundStyle(Look.amber) }
                 } footer: {
-                    Text("Duet ringer bara när du har bett om det, till exempel ”ring och väck mig kl. 7” eller ”ring när du är klar”. Svarar du inte skriver han i stället.")
+                    Text("Duet ringer bara när du har bett om det, till exempel ”\u{2060}ring och väck mig kl. 7” eller ”\u{2060}ring när du är klar”. Svarar du inte skriver han i stället.")
                 }
             }
             .listRowBackground(Look.card)
         }
         .scrollContentBackground(.hidden)
         .background(Look.page)
+        .tint(Look.accentText)
         .navigationTitle("Samtal")
         .navigationBarTitleDisplayMode(.inline)
     }
