@@ -476,7 +476,6 @@ private struct ThreadSheet: View {
     let store: Store
     @State private var name = ""
     @State private var original: ChatThread?
-    @State private var sure = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -516,16 +515,12 @@ private struct ThreadSheet: View {
                     }
                     if let thread, !thread.main {
                         Section {
-                            Button(sure ? "Tryck igen för att ta bort" : "Ta bort tråden", role: .destructive) {
-                                guard sure else {
-                                    Haptics.warning()
-                                    sure = true
-                                    return
-                                }
-                                Task { await store.removeThread(thread.id) }
+                            Button("Ta bort tråden", role: .destructive) {
+                                Haptics.warning()
+                                store.removeThread(thread.id)
                             }
                         } footer: {
-                            Text("Chatten och det som skapats här försvinner för alltid.")
+                            Text("Chatten och det som skapats här försvinner. Du kan ångra dig i några sekunder.")
                         }
                     }
                 }
@@ -539,11 +534,6 @@ private struct ThreadSheet: View {
         .presentationCornerRadius(34)
         .onAppear { original = thread; name = thread?.title ?? "" }
         .onDisappear { save() }
-        .task(id: sure) {
-            guard sure else { return }
-            do { try await Task.sleep(for: .seconds(4)) } catch { return }
-            sure = false
-        }
     }
 
     private func save() {

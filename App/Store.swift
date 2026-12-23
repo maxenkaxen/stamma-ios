@@ -164,6 +164,12 @@ final class Store {
     @ObservationIgnored private var delivering: Task<Void, Never>?
     @ObservationIgnored private var retries: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var sending: String?
+    /// Så länge kan man ångra en borttagen tråd.
+    private static let regret = 6.0
+    private(set) var undo: (() -> Void)?
+    private var hidden: Set<String> = []
+    @ObservationIgnored private var leaving: String?
+    @ObservationIgnored private var leavingTimer: Task<Void, Never>?
     /// Trådar man själv tar bort. Ur dem ska inget räddas.
     @ObservationIgnored private var removing: Set<String> = []
     /// Samtalet med rösten väntar på besked direkt i stället för att lägga sig i kö.
@@ -191,12 +197,12 @@ final class Store {
     var here: ChatThread? { threads[at] }
     var list: [Message]? { messages[at] }
     var ordered: [ChatThread] {
-        threads.values.sorted { a, b in
+        threads.values.filter { !hidden.contains($0.id) }.sorted { a, b in
             if a.main != b.main { return a.main }
             return a.updatedAt > b.updatedAt
         }
     }
-    var elsewhere: Int { threads.values.filter { $0.id != at && ($0.unread > 0 || $0.needs) }.count }
+    var elsewhere: Int { threads.values.filter { $0.id != at && !hidden.contains($0.id) && ($0.unread > 0 || $0.needs) }.count }
     var draft: Draft {
         get { drafts[at] ?? Draft() }
         set { drafts[at] = newValue }
@@ -510,6 +516,7 @@ final class Store {
         keepKnown(now: true)
         keepMine()
         resetRetries()
+        finishRemoving()
         if !restoring {
             tellOutside()
             sendWhileLeaving()
@@ -593,12 +600,14 @@ final class Store {
         }
     }
 
-    func say(_ text: String) {
+    func say(_ text: String, undo: (() -> Void)? = nil) {
         toast = text
+        self.undo = undo
         toastTimer?.cancel()
         toastTimer = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(3.2)) } catch { return }
+            do { try await Task.sleep(for: .seconds(undo == nil ? 3.2 : Self.regret)) } catch { return }
             self?.toast = nil
+            self?.undo = nil
         }
     }
 
@@ -1010,17 +1019,49 @@ final class Store {
         }
     }
 
-    func removeThread(_ id: String) async {
-        guard let backend else { return }
-        removing.insert(id)
-        guard await attempt({ try await backend.remove(id) }) != nil else {
-            removing.remove(id)
-            return
-        }
+    /// Tråden göms direkt men tas bort på servern först när det inte går att ångra längre.
+    func removeThread(_ id: String) {
+        guard id != ChatThread.mainID, threads[id] != nil else { return }
+        finishRemoving()
         sheet = nil
-        gone(id)
-        removing.remove(id)
-        say("Tråden är borttagen")
+        if at == id { go(ChatThread.mainID) }
+        hidden.insert(id)
+        leaving = id
+        say("Tråden är borttagen") { [weak self] in self?.keepThread() }
+        leavingTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(Self.regret)) } catch { return }
+            self?.finishRemoving()
+        }
+    }
+
+    private func keepThread() {
+        guard let id = leaving else { return }
+        leavingTimer?.cancel()
+        leaving = nil
+        hidden.remove(id)
+        toast = nil
+        undo = nil
+        go(id)
+    }
+
+    /// När tiden är ute, eller när man lämnar appen innan dess.
+    private func finishRemoving() {
+        guard let id = leaving, let backend else { return }
+        leavingTimer?.cancel()
+        leaving = nil
+        if undo != nil {
+            undo = nil
+            toast = nil
+        }
+        let errand = isDemo ? nil : Errand("ta bort")
+        removing.insert(id)
+        Task {
+            // Gick det inte fram kommer tråden tillbaka.
+            if await attempt({ try await backend.remove(id) }) != nil { gone(id) }
+            removing.remove(id)
+            hidden.remove(id)
+            errand?.end()
+        }
     }
 
     // MARK: Skriva

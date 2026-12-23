@@ -23,6 +23,43 @@ import XCTest
         XCTAssert(ready)
     }
 
+    func testLinksAndIconMenu() {
+        open()
+        XCUIDevice.shared.press(.home)
+        let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let icon = home.icons["Duet"].firstMatch
+        if icon.waitForExistence(timeout: 5) {
+            if !icon.isHittable { home.swipeLeft() }
+            icon.press(forDuration: 1.4)
+            let quick = home.buttons["Tolken"].firstMatch
+            if quick.waitForExistence(timeout: 4) {
+                shot("46-snabbval")
+                quick.tap()
+                print("FELSÖK snabbvalet öppnade tolken:", app.buttons["Stäng tolken"].firstMatch.waitForExistence(timeout: 8))
+            } else { print("FELSÖK snabbvalen syns inte") }
+        } else { print("FELSÖK ikonen syns inte") }
+        app.open(URL(string: "stamma://tolken")!)
+        XCTAssert(app.buttons["Stäng tolken"].firstMatch.waitForExistence(timeout: 20), "Länken ska öppna tolken")
+    }
+
+    func testUndoRemovedThread() {
+        app.launchArguments = ["-demo", "-vy", "cykel"]
+        app.launch()
+        let title = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Cykeln' OR label CONTAINS 'Sälja cykeln'")).firstMatch
+        XCTAssert(title.waitForExistence(timeout: 20))
+        title.tap()
+        let remove = app.buttons["Ta bort tråden"].firstMatch
+        for _ in 0..<4 where !remove.isHittable { app.swipeUp() }
+        guard remove.exists else { return print("FELSÖK borttagning", app.debugDescription.prefix(4000)) }
+        remove.tap()
+        let undo = app.buttons["Ångra"].firstMatch
+        XCTAssert(undo.waitForExistence(timeout: 4))
+        shot("47-angra")
+        undo.tap()
+        XCTAssertFalse(undo.waitForExistence(timeout: 1))
+        shot("47-tillbaka")
+    }
+
     func testInterpreter() {
         open()
         app.buttons["Lägg till bild eller fil"].firstMatch.tap()

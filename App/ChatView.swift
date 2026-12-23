@@ -194,13 +194,21 @@ struct ChatPage: View {
 
     @ViewBuilder private var toast: some View {
         if let text = store.toast {
-            Text(text)
+            HStack(spacing: 14) {
+                Text(text).multilineTextAlignment(.center).padding(.vertical, 11)
+                if let undo = store.undo {
+                    Button("Ångra") {
+                        Haptics.tap()
+                        undo()
+                    }
+                    .fontWeight(.semibold)
+                    .frame(minHeight: 44)
+                }
+            }
                 .font(Look.sans(14.5, relativeTo: .subheadline))
                 .foregroundStyle(Look.onInk)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 11)
-                .background(Look.ink, in: .rect(cornerRadius: 20))
+                .padding(.horizontal, 18)
+                .background(Look.ink, in: .rect(cornerRadius: 22))
                 .padding(.horizontal, 30)
                 .padding(.bottom, 84)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
