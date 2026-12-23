@@ -29,9 +29,14 @@ final class KeepAwake {
     @ObservationIgnored private var interrupted: Errand?
     /// Ett samtal, ett alarm eller Siri har ljudet just nu.
     @ObservationIgnored private var silenced = false
+    @ObservationIgnored private var lostLogin = false
     @ObservationIgnored private let paths = NWPathMonitor()
     @ObservationIgnored private var way: String?
     @ObservationIgnored private var everConnected = false
+    var canFetchAhead: Bool {
+        let path = paths.currentPath
+        return path.status == .satisfied && !path.isExpensive && !path.isConstrained
+    }
 
     /// Linjen till servern lever. Då behöver klockan inte väcka telefonen.
     var alive: Bool {
@@ -53,7 +58,7 @@ final class KeepAwake {
             }
         }
         paths.pathUpdateHandler = { path in
-            let way = path.availableInterfaces.first { $0.type == .wifi || $0.type == .cellular }?.name
+            let way = path.availableInterfaces.first { path.usesInterfaceType($0.type) && ($0.type == .wifi || $0.type == .cellular) }?.name
             let works = path.status == .satisfied
             Task { @MainActor in KeepAwake.shared.moved(to: works ? way : nil) }
         }
@@ -94,6 +99,7 @@ final class KeepAwake {
         listening?.cancel()
         listening = nil
         silenced = false
+        lostLogin = false
         if on, Keychain.load() != nil { LocalAlerts.prepare() }
         settle()
     }
@@ -157,7 +163,7 @@ final class KeepAwake {
             }
         }
         let demo = ProcessInfo.processInfo.arguments.contains("-demo")
-        if !holders.allObjects.isEmpty || (on && !demo && Keychain.load() != nil) { sound.play() } else { sound.stop() }
+        if !holders.allObjects.isEmpty || (on && !demo && !lostLogin && Keychain.load() != nil) { sound.play() } else { sound.stop() }
     }
 
     /// Samtal, alarm och Siri stoppar ljudet. Korta avbrott klarar appen på vanlig bakgrundstid.
@@ -182,13 +188,14 @@ final class KeepAwake {
     // MARK: Linjen till servern
 
     private func listen() {
-        guard Keychain.load() != nil else { return }
+        guard !lostLogin, !ProcessInfo.processInfo.arguments.contains("-demo"), Keychain.load() != nil else { return }
         contact = nil
         listening = Task {
             var pause = 2.0
             while !Task.isCancelled, on, let server = Keychain.load() {
                 do {
                     let news = try await server.awaitNotices(seen: WatchLink.shared.seenNews) {
+                        guard !Task.isCancelled else { return }
                         self.contact = Date()
                         self.onContact?()
                     }
@@ -198,12 +205,13 @@ final class KeepAwake {
                     silenced = false
                     await WatchLink.shared.deliver(news)
                     // Skulle samma nyhet komma igen får det inte bli en snurra.
-                    if !news.isEmpty { try await Task.sleep(for: .seconds(2)) }
+                    try await Task.sleep(for: .seconds(2))
                 } catch is CancellationError {
                     return
                 } catch ServerError.login {
                     // Kopplingen gäller inte längre. Appen säger till när den öppnas.
                     guard !Task.isCancelled else { return }
+                    lostLogin = true
                     return rest()
                 } catch {
                     guard !Task.isCancelled else { return }
@@ -263,7 +271,7 @@ final class NewsLog {
     /// Det som syns i appen när man lämnar den. I en tråd som arbetar gäller det bara fram till ens egen fråga.
     func saw(_ threads: [ChatThread], _ messages: [String: [Message]]) {
         for thread in threads {
-            let at = !thread.busy || thread.needs ? thread.updatedAt : messages[thread.id]?.last { $0.mine }?.at ?? 0
+            let at = !thread.busy || thread.needs ? thread.updatedAt : messages[thread.id]?.last { $0.mine && $0.id != $0.clientId }?.at ?? 0
             until[thread.id] = max(until[thread.id] ?? 0, at)
         }
         box.set(until, forKey: "visat.till")

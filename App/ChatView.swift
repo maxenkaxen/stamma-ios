@@ -90,7 +90,7 @@ private struct Showing: ViewModifier {
     func body(content: Content) -> some View {
         content
             .quickLookPreview($store.peeking, in: store.peeks)
-            .onChange(of: store.peeking) { if store.peeking == nil { Peek.clear() } }
+            .onChange(of: store.peeking) { if store.peeking == nil { store.closePeek() } }
             .fullScreenCover(isPresented: Binding(get: { store.big != nil }, set: { if !$0 { store.big = nil } })) {
                 BigText(lines: store.big ?? []) { store.big = nil }
             }

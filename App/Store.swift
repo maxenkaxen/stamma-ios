@@ -58,7 +58,10 @@ extension Server: Backend {
                     continuation.finish(throwing: error)
                 }
             }
-            continuation.onTermination = { _ in reading.cancel() }
+            continuation.onTermination = { _ in
+                reading.cancel()
+                bytes.task.cancel()
+            }
         }
     }
 }
@@ -80,6 +83,7 @@ final class Store {
     }
 
     private(set) var backend: Backend?
+    private(set) var loading = false
     private(set) var isDemo = false
     private(set) var threads: [String: ChatThread] = [:]
     private(set) var messages: [String: [Message]] = [:]
@@ -133,6 +137,9 @@ final class Store {
     @ObservationIgnored private(set) var fresh: Set<String> = []
 
     @ObservationIgnored private var following: Task<Void, Never>?
+    @ObservationIgnored private var syncing: Task<Void, Never>?
+    @ObservationIgnored private var changingZone: Task<Void, Never>?
+    @ObservationIgnored private var nextZone: TimeZone?
     @ObservationIgnored private var offlineTimer: Task<Void, Never>?
     @ObservationIgnored private var toastTimer: Task<Void, Never>?
     @ObservationIgnored private var bannerTimer: Task<Void, Never>?
@@ -141,13 +148,18 @@ final class Store {
     @ObservationIgnored private var pending: [String: Message] = [:]
     @ObservationIgnored private let shelf: Shelf?
     @ObservationIgnored private var delivering: Task<Void, Never>?
-    @ObservationIgnored private var retry: Task<Void, Never>?
+    @ObservationIgnored private var retries: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var sending: String?
+    /// Trådar man själv tar bort. Ur dem ska inget räddas.
+    @ObservationIgnored private var removing: Set<String> = []
     /// Samtalet med rösten väntar på besked direkt i stället för att lägga sig i kö.
     @ObservationIgnored private var impatient: [String: CheckedContinuation<Message?, Never>] = [:]
     @ObservationIgnored private var ticks: [Tick] = []
     /// Dokumenten som servern har dem, medan mina avbockningar är på väg.
     @ObservationIgnored private var solid: [String: Doc] = [:]
     @ObservationIgnored private var ticking: Task<Void, Never>?
+    @ObservationIgnored private var tickRetry: Task<Void, Never>?
+    @ObservationIgnored private var tickPause = 2.0
     @ObservationIgnored private var keepingKnown: Task<Void, Never>?
     @ObservationIgnored private var keepingMine: Task<Void, Never>?
     @ObservationIgnored private var restoring = false
@@ -155,9 +167,10 @@ final class Store {
     @ObservationIgnored private var fetched: [String: Double] = [:]
     /// Trådar där en sökning visar något långt bak. Nya meddelanden får inte hamna direkt under det gamla.
     private(set) var parted: Set<String> = []
-    @ObservationIgnored private var session = 0
+    @ObservationIgnored private(set) var session = 0
     @ObservationIgnored private var refreshing = 0
     @ObservationIgnored private var reading = 0
+    @ObservationIgnored private var incoming: [Message]?
     @ObservationIgnored private(set) var active = true
 
     var paired: Bool { backend != nil }
@@ -180,12 +193,7 @@ final class Store {
         if demo {
             useDemo()
             if ProcessInfo.processInfo.arguments.contains("entre") { greet() }
-        } else if let server = Keychain.load() {
-            backend = server
-            home = server.base.absoluteString
-            restore()
-            greet()
-        }
+        } else { unlock() }
         KeepAwake.shared.onContact = { [weak self] in self?.deliver() }
         KeepAwake.shared.onNetwork = { [weak self] in
             guard let self, self.active else { return }
@@ -198,19 +206,38 @@ final class Store {
         self.shelf = shelf
         self.backend = backend
         isDemo = true
-        restore()
+        restore(shelf?.known(), shelf?.mine())
         follow()
     }
+
+    deinit { following?.cancel() }
 
     @ObservationIgnored private var home = ""
 
     // MARK: Hyllan
 
-    /// Det som sparades senast visas direkt, innan servern har svarat.
-    private func restore() {
+    /// Klockan kan ha startat appen innan nyckelringen gick att läsa.
+    func unlock() {
+        guard !loading, !paired, session == 0, let server = Keychain.load(), let shelf else { return }
+        loading = true
+        Task {
+            let (known, mine) = await Task.detached(priority: .userInitiated) { (shelf.known(), shelf.mine()) }.value
+            backend = server
+            home = server.base.absoluteString
+            restore(known, mine)
+            loading = false
+            if active {
+                greet()
+                wake()
+            }
+        }
+    }
+
+    /// Det som sparades senast visas innan servern har svarat.
+    private func restore(_ known: Shelf.Known?, _ mine: Shelf.Mine?) {
         restoring = true
         defer { restoring = false }
-        if let known = shelf?.known() {
+        if let known {
             threads = Dictionary(known.threads.map { thread in
                 var still = thread
                 // Om den fortfarande arbetar säger servern det.
@@ -228,21 +255,26 @@ final class Store {
             pocket = known.pocket
             fetched = known.fetched
         }
-        restoreMine()
+        restoreMine(mine)
     }
 
-    private func restoreMine() {
-        guard let mine = shelf?.mine(), mine.home == home else { return }
+    private func restoreMine(_ mine: Shelf.Mine?) {
+        guard let mine, mine.home == home else { return }
         drafts = mine.drafts.mapValues(\.whole)
-        outbox = mine.outbox.map { item in
+        if drafts != mine.drafts { say("En bilaga saknas i ett utkast.") }
+        var ids: Set<String> = []
+        outbox = mine.outbox.compactMap { item in
+            guard !item.draft.empty, ids.insert(item.id).inserted,
+                  messages[item.thread]?.contains(where: { $0.mine && $0.clientId == item.id }) != true else { return nil }
             var item = item
-            item.draft = item.draft.whole
+            if item.draft != item.draft.whole { item.problem = "En bilaga saknas. Ändra meddelandet." }
             return item
-        }.filter { !$0.draft.empty }
+        }
         ticks = mine.ticks
         for item in outbox {
-            pending[item.id] = item.message
-            if messages[item.thread]?.contains(where: { $0.row == item.id }) != true { messages[item.thread, default: []].append(item.message) }
+            let message = item.message
+            pending[item.id] = message
+            messages[item.shownIn, default: []].append(message)
         }
         for id in Set(ticks.map(\.doc)) {
             guard let doc = docs[id] else { continue }
@@ -272,7 +304,8 @@ final class Store {
     }
 
     private var knownNow: Shelf.Known {
-        let recent = Array(ordered.prefix(40))
+        let mine = Set(outbox.map(\.shownIn)).union(drafts.keys)
+        let recent = ordered.enumerated().compactMap { $0.offset < 40 || mine.contains($0.element.id) ? $0.element : nil }
         var kept: [String: [Message]] = [:]
         var older: Set<String> = []
         for thread in recent where !parted.contains(thread.id) {
@@ -280,8 +313,10 @@ final class Store {
             kept[thread.id] = Array(list.suffix(80))
             if list.count > 80 || hasOlder.contains(thread.id) { older.insert(thread.id) }
         }
-        let papers = docs.values.map { solid[$0.id] ?? $0 }.filter { !$0.editing && $0.text.utf8.count < 400_000 }
-        return Shelf.Known(threads: recent, messages: kept, older: older, docs: papers.sorted { $0.updatedAt > $1.updatedAt }.prefix(150).map { $0 },
+        let important = Set(pocket).union(ticks.map(\.doc))
+        let papers = docs.values.map { solid[$0.id] ?? $0 }.filter { !$0.editing && ($0.text.utf8.count < 400_000 || important.contains($0.id)) }
+            .sorted { $0.updatedAt > $1.updatedAt }.enumerated().compactMap { $0.offset < 150 || important.contains($0.element.id) ? $0.element : nil }
+        return Shelf.Known(threads: recent, messages: kept, older: older, docs: papers,
                            memory: memory, settings: settings, routines: routines, claude: claude, pocket: pocket,
                            fetched: fetched.filter { kept[$0.key] != nil })
     }
@@ -291,7 +326,10 @@ final class Store {
         guard keeps, let shelf else { return }
         keepingMine?.cancel()
         let save = { [self] in
-            shelf.save(Shelf.Mine(home: home, drafts: drafts.filter { !$0.value.empty || $0.value.reply != nil }, outbox: outbox, ticks: ticks))
+            let queue = outbox.filter { impatient[$0.id] == nil }
+            shelf.save(Shelf.Mine(home: home, drafts: drafts.filter { !$0.value.empty || $0.value.reply != nil }, outbox: queue, ticks: ticks)) { [weak self] in
+                Task { @MainActor in self?.say("Det gick inte att spara i telefonen.") }
+            }
         }
         guard soon else { return save() }
         keepingMine = Task {
@@ -303,9 +341,9 @@ final class Store {
     // MARK: Koppla
 
     func useDemo() {
-        guard !paired else { return }
-        forgetAll()
+        guard !paired, !loading else { return }
         isDemo = true
+        forgetAll()
         backend = Demo()
         follow()
     }
@@ -313,7 +351,8 @@ final class Store {
     func pair(_ link: PairLink) async throws {
         let current = session
         let server = try await Server.pair(link)
-        guard current == session else { throw CancellationError() }
+        let mine = await Task.detached { [shelf] in shelf?.mine() }.value
+        guard current == session, !loading else { throw CancellationError() }
         guard Keychain.save(server) else { throw ServerError.refused(0, "Telefonen kunde inte spara kopplingen.") }
         forgetAll()
         isDemo = false
@@ -321,7 +360,7 @@ final class Store {
         home = server.base.absoluteString
         // Gick kopplingen ut ligger det jag hade skrivit kvar.
         restoring = true
-        restoreMine()
+        restoreMine(mine)
         restoring = false
         follow()
         KeepAwake.shared.front()
@@ -355,14 +394,16 @@ final class Store {
 
     private func forgetAll() {
         session += 1
+        changingZone?.cancel()
+        changingZone = nil
+        nextZone = nil
         sleep()
         active = true
         toastTimer?.cancel()
         bannerTimer?.cancel()
         delivering?.cancel()
         delivering = nil
-        retry?.cancel()
-        retry = nil
+        sending = nil
         ticking?.cancel()
         ticking = nil
         keepingKnown?.cancel()
@@ -397,6 +438,9 @@ final class Store {
         at = ChatThread.mainID
         drafts = [:]
         sheet = nil
+        big = nil
+        peeking = nil
+        closePeek()
         watching = nil
         talking = false
         island = false
@@ -429,12 +473,15 @@ final class Store {
 
     func wake() {
         active = true
+        unlock()
+        guard paired else { return }
         NSTimeZone.resetSystemTimeZone()
         if let left, Date().timeIntervalSince(left) > 20 * 60 { greet() }
         left = nil
         follow()
         seen()
         if !isDemo { LockScreen.shared.clearAnswered() }
+        resetRetries()
         collect()
         deliver()
     }
@@ -446,24 +493,32 @@ final class Store {
         left = Date()
         keepKnown(now: true)
         keepMine()
-        tellOutside()
-        sendWhileLeaving()
+        resetRetries()
+        if !restoring {
+            tellOutside()
+            sendWhileLeaving()
+        }
+        incoming = nil
         reading += 1
         refreshing += 1
         seenTimer?.cancel()
         following?.cancel()
         following = nil
+        syncing?.cancel()
+        syncing = nil
         offlineTimer?.cancel()
         offlineTimer = nil
-        if !isDemo { WatchLink.shared.beat() }
+        if !isDemo, paired, !restoring { WatchLink.shared.beat() }
     }
 
     private func follow() {
         following?.cancel()
+        syncing?.cancel()
+        refreshing += 1
         guard let backend else { return }
         following = Task { [weak self] in
             var pause = 1.0
-            while !Task.isCancelled {
+            while self != nil, !Task.isCancelled {
                 do {
                     let events = try await backend.events()
                     for try await event in events {
@@ -490,7 +545,6 @@ final class Store {
             offlineTimer?.cancel()
             offlineTimer = nil
             if offline { offline = false }
-            if !outbox.isEmpty || !ticks.isEmpty { deliver() }
         } else if offlineTimer == nil {
             offlineTimer = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
@@ -513,7 +567,7 @@ final class Store {
             let result = try await work()
             return current == session ? result : nil
         } catch is CancellationError { return nil } catch ServerError.login {
-            if current == session { lostLogin() }
+            if current == session, !Task.isCancelled { lostLogin() }
             return nil
         } catch {
             guard current == session else { return nil }
@@ -533,22 +587,24 @@ final class Store {
     }
 
     private func refresh() async {
-        guard active, let backend else { return }
+        guard active, !Task.isCancelled, let backend else { return }
         refreshing += 1
         let number = refreshing
+        let request = reading
         let oldThreads = threads, oldMachines = machines, oldMemory = memory, oldSettings = settings
-        guard let state = await attempt(quiet: true, { try await backend.state() }), number == refreshing else { return }
+        let oldPocket = pocket, oldRoutines = routines, oldClaude = claude
+        guard let state = await attempt(quiet: true, { try await backend.state() }), number == refreshing, !Task.isCancelled else { return }
         threads = merged(state.threads, by: \.id, before: oldThreads, now: threads)
         machines = merged(state.datorer ?? [], by: \.threadId, before: oldMachines, now: machines)
         if oldMemory == memory { memory = state.memory }
         if oldSettings == settings { settings = state.settings }
         usage = state.usage
-        claude = state.claude
-        if let fickan = state.fickan { pocket = fickan }
+        if oldClaude == claude { claude = state.claude }
+        if oldPocket == pocket, let fickan = state.fickan { pocket = fickan }
         state.fickdokument?.forEach { take($0) }
         barkOn = state.bark == true
         if !isDemo { LocalAlerts.bark(barkOn) }
-        put(state.rutiner ?? [], again: true)
+        if oldRoutines == routines { put(state.rutiner ?? [], again: true) }
         if !isDemo {
             LockScreen.shared.sync(threads)
             LocalAlerts.signing()
@@ -556,12 +612,15 @@ final class Store {
             CalendarLink.shared.sync(backend)
         }
         followZone()
-        if threads[at] == nil { at = ChatThread.mainID }
         // Trådar som togs bort någon annanstans medan appen var stängd.
+        let local = Set(oldThreads.keys).union(drafts.keys).union(outbox.filter { $0.removed != true }.map(\.thread))
+        for id in local where id != ChatThread.mainID && threads[id] == nil { gone(id) }
+        if threads[at] == nil { at = ChatThread.mainID }
         messages = messages.filter { threads[$0.key] != nil }
         docs = docs.filter { threads[$0.value.threadId] != nil }
         hasOlder = hasOlder.filter { threads[$0] != nil }
-        await read()
+        if request == reading { await read() }
+        guard active, number == refreshing else { return }
         keepKnown()
         await fetchAhead()
     }
@@ -571,11 +630,21 @@ final class Store {
         guard keeps, let backend else { return }
         let number = refreshing
         for thread in ordered.prefix(12) where thread.id != at && !thread.last.isEmpty {
-            guard active, number == refreshing, !Task.isCancelled else { return }
+            guard active, number == refreshing, !Task.isCancelled, isDemo || KeepAwake.shared.canFetchAhead else { return }
+            guard !parted.contains(thread.id), threads[thread.id] != nil else { continue }
             if messages[thread.id] != nil, fetched[thread.id] == thread.updatedAt { continue }
             let old = docs
             let before = Dictionary((messages[thread.id] ?? []).map { ($0.row, $0) }, uniquingKeysWith: { $1 })
-            guard let page = try? await backend.open(thread.id, before: nil), threads[thread.id] != nil else { continue }
+            let request = reading
+            let page: ThreadPage
+            do { page = try await backend.open(thread.id, before: nil) }
+            catch ServerError.login {
+                if number == refreshing, !Task.isCancelled { lostLogin() }
+                return
+            } catch ServerError.unreachable { return } catch { continue }
+            guard active, number == refreshing, !Task.isCancelled else { return }
+            guard request == reading, thread.id != at, !parted.contains(thread.id), threads[thread.id] != nil,
+                  page.thread.id == thread.id else { continue }
             for doc in page.docs where old[doc.id] == docs[doc.id] { take(doc) }
             load(page, before: before)
             fetched[thread.id] = page.thread.updatedAt
@@ -587,6 +656,7 @@ final class Store {
     func followZone(_ here: TimeZone = .current) {
         let zone = here.identifier
         guard let backend, let old = settings.zon else { return }
+        if changingZone != nil { return nextZone = here }
         guard old != zone else {
             if !isDemo { ZoneLink.told(zone) }
             return
@@ -597,11 +667,27 @@ final class Store {
             LocalAlerts.schedule(routines)
             LocalAlerts.brief(settings.brief)
         }
-        Task {
+        let current = session
+        changingZone = Task {
+            defer {
+                if current == session {
+                    changingZone = nil
+                    if let nextZone {
+                        self.nextZone = nil
+                        followZone(nextZone)
+                    }
+                }
+            }
             // Gick det inte fram görs det om vid nästa hämtning.
-            do { try await backend.change(["zon": zone]) } catch { return settings.zon = old }
+            guard !Task.isCancelled else { return }
+            do { try await backend.change(["zon": zone]) } catch {
+                if current == session, settings.zon == zone { settings.zon = old }
+                return
+            }
+            guard current == session else { return }
+            settings.zon = zone
             if !isDemo { ZoneLink.told(zone) }
-            if moved { say("Ny tidszon. Nu går jag på lokal tid.") }
+            if moved, nextZone == nil { say("Ny tidszon. Nu går jag på lokal tid.") }
         }
     }
 
@@ -619,29 +705,30 @@ final class Store {
         reading += 1
         let number = reading
         let id = at
+        // Medan en gammal sökträff syns hör nya rader till sidan som är på väg.
+        incoming = parted.contains(id) ? [] : nil
+        defer { if number == reading { incoming = nil } }
         let oldThread = threads[id], oldDocs = docs
         let before = Dictionary((messages[id] ?? []).map { ($0.row, $0) }, uniquingKeysWith: { $1 })
         guard let page = await attempt(quiet: messages[id] != nil, { try await backend.open(id, before: nil) }),
-              number == reading, id == at, page.thread.id == id else { return }
+              !Task.isCancelled, number == reading, id == at, page.thread.id == id else { return }
         fetched[id] = page.thread.updatedAt
         if oldThread == threads[id] { put(page.thread) }
         for doc in page.docs where oldDocs[doc.id] == docs[doc.id] { take(doc) }
         parted.remove(id)
+        incoming?.forEach { put($0) }
         load(page, before: before)
         seen()
         keepKnown()
     }
 
-    private func load(_ page: ThreadPage, before: [String: Message]) {
+    private func load(_ page: ThreadPage, before: [String: Message], around: Bool = false) {
         let id = page.thread.id
         let current = messages[id] ?? []
         var rows: [Message] = []
         var indices: [String: Int] = [:]
-        for message in page.messages {
-            if let client = message.clientId {
-                pending[client] = nil
-                arrived(client)
-            }
+        for message in page.messages where message.threadId == id {
+            arrived(message)
             if let index = indices[message.row] ?? indices[message.id] {
                 rows[index] = message
                 continue
@@ -653,7 +740,7 @@ final class Store {
         let last = rows.last?.at ?? 0
         // Behåll inläst historik om sidorna överlappar.
         let start = rows.first.flatMap { first in current.firstIndex { $0.row == first.row } } ?? 0
-        let overlap = page.more ? start : 0
+        let overlap = page.more && !around ? start : 0
         let history = current.prefix(overlap).filter { indices[$0.row] == nil }
         for message in current.dropFirst(overlap) {
             let changed = before[message.row] != message
@@ -662,7 +749,7 @@ final class Store {
                 guard message.id == fetched.id else { continue }
                 let longer = message.text.count > fetched.text.count
                 if fetched.streaming && (longer || !message.streaming) || changed && !message.streaming { rows[index] = message }
-            } else if changed || message.at >= last || pending[message.id] != nil {
+            } else if pending[message.id] != nil || (!around && (changed || message.at >= last)) {
                 rows.append(message)
             }
         }
@@ -683,8 +770,12 @@ final class Store {
             hasOlder.insert(id)
             return nil
         }
+        guard page.thread.id == id else { hasOlder.insert(id); return nil }
+        for message in page.messages where message.threadId == id && message.mine {
+            if let client = message.clientId, pending[client]?.threadId == id { adopt(client, message) }
+        }
         var known = Set((messages[id] ?? []).map(\.row))
-        messages[id] = page.messages.filter { known.insert($0.row).inserted } + (messages[id] ?? [])
+        messages[id] = page.messages.filter { $0.threadId == id && known.insert($0.row).inserted } + (messages[id] ?? [])
         for doc in page.docs where docs[doc.id] == nil { take(doc) }
         if page.more { hasOlder.insert(id) }
         return first.row
@@ -694,7 +785,10 @@ final class Store {
 
     private func take(_ event: ServerEvent) {
         switch event.type {
-        case "hello": Task { await refresh() }
+        case "hello":
+            deliver()
+            syncing?.cancel()
+            syncing = Task { [weak self] in await self?.refresh() }
         case "thread": if let thread = event.thread { put(thread) }
         case "thread-gone": if let id = event.id { gone(id) }
         case "message": if let message = event.message { put(message) }
@@ -714,9 +808,12 @@ final class Store {
     }
 
     private func grow(_ event: ServerEvent) {
-        guard let id = event.id, let thread = event.threadId, let text = event.text,
-              let index = messages[thread]?.lastIndex(where: { $0.id == id && $0.streaming }) else { return }
-        messages[thread]?[index].text += text
+        guard let id = event.id, let thread = event.threadId, let text = event.text else { return }
+        if let index = messages[thread]?.lastIndex(where: { $0.id == id && $0.streaming }) {
+            messages[thread]?[index].text += text
+        } else if let index = incoming?.lastIndex(where: { $0.threadId == thread && $0.id == id && $0.streaming }) {
+            incoming?[index].text += text
+        }
     }
 
     private func put(_ machine: Machine) {
@@ -749,11 +846,35 @@ final class Store {
     }
 
     private func gone(_ id: String) {
-        guard threads.removeValue(forKey: id) != nil else { return }
+        guard id != ChatThread.mainID else { return }
+        threads[id] = nil
         messages[id] = nil
+        fetched[id] = nil
         hasOlder.remove(id)
-        pending = pending.filter { $0.value.threadId != id }
-        outbox.removeAll { $0.thread == id }
+        // Rädda det oskickade i Allt. Bara användaren får välja att skicka det där.
+        if removing.contains(id) {
+            for item in outbox where item.thread == id { discard(item.id) }
+        } else if let draft = drafts[id], !draft.empty {
+            outbox.append(Outgoing(id: "c" + UUID().uuidString.lowercased(), thread: id, at: Clock.now, draft: draft))
+        }
+        for index in outbox.indices.reversed() where outbox[index].thread == id && outbox[index].removed != true {
+            let row = outbox[index].id
+            stopSending(row)
+            retries.removeValue(forKey: row)?.cancel()
+            if let waiting = impatient.removeValue(forKey: row) {
+                waiting.resume(returning: nil)
+                pending[row] = nil
+                outbox.remove(at: index)
+                continue
+            }
+            outbox[index].removed = true
+            outbox[index].problem = "Tråden är borttagen. Välj Ändra för att skriva i Allt."
+            pending[row] = outbox[index].message
+        }
+        let rescued = outbox.filter { $0.thread == id && $0.removed == true }.compactMap { pending[$0.id] }
+        for message in rescued where messages[ChatThread.mainID]?.contains(where: { $0.row == message.row }) != true {
+            messages[ChatThread.mainID, default: []].append(message)
+        }
         parted.remove(id)
         if watching == id { watching = nil }
         if !isDemo { LockScreen.shared.remove(id) }
@@ -761,8 +882,10 @@ final class Store {
         for doc in docs.values where doc.threadId == id { drop(doc: doc.id) }
         machines[id] = nil
         keepMine()
+        deliver()
         if banner?.id == id { banner = nil }
         if at == id {
+            reading += 1
             sheet = nil
             talking = false
             go(ChatThread.mainID)
@@ -770,9 +893,16 @@ final class Store {
     }
 
     private func put(_ message: Message) {
-        if let client = message.clientId, pending[client] != nil { return adopt(client, message) }
+        if message.mine, let client = message.clientId, pending[client]?.threadId == message.threadId { return adopt(client, message) }
         guard let index = messages[message.threadId]?.firstIndex(where: { $0.id == message.id || $0.row == message.row }) else {
-            guard message.threadId == at || messages[message.threadId] != nil, !parted.contains(message.threadId) else { return }
+            if parted.contains(message.threadId) {
+                if message.threadId == at {
+                    if let index = incoming?.firstIndex(where: { $0.row == message.row }) { incoming?[index] = message }
+                    else { incoming?.append(message) }
+                }
+                return
+            }
+            guard message.threadId == at || messages[message.threadId] != nil else { return }
             if message.threadId == at { fresh.insert(message.row) }
             messages[message.threadId, default: []].append(message)
             return
@@ -782,8 +912,7 @@ final class Store {
 
     /// Servern ger meddelandet ett eget id. Det kan komma både som svar och som händelse, i valfri ordning.
     private func adopt(_ client: String, _ real: Message) {
-        pending[client] = nil
-        arrived(client)
+        arrived(real)
         guard var list = messages[real.threadId], let index = list.firstIndex(where: { $0.id == client }) else { return put(real) }
         if real.id != client, list.contains(where: { $0.id == real.id }) { list.remove(at: index) } else { list[index] = real }
         messages[real.threadId] = list
@@ -810,7 +939,9 @@ final class Store {
         guard threads[id] != nil || id == ChatThread.mainID else { return }
         greeting = false
         at = id
-        Task { await read() }
+        reading += 1
+        let number = reading
+        Task { if number == reading, id == at { await read() } }
     }
 
     /// Från en notis, klockan eller låsskärmen. Tråden kan vara ny för appen.
@@ -849,9 +980,9 @@ final class Store {
         go(thread.id)
     }
 
-    func rename(_ title: String) {
+    func rename(_ title: String, in id: String) {
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let backend, let old = here, !old.main, !clean.isEmpty, clean != old.title else { return }
+        guard let backend, let old = threads[id], !old.main, !clean.isEmpty, clean != old.title else { return }
         threads[old.id]?.title = clean
         Task {
             if await attempt({ try await backend.patch(old.id, ["title": clean]) }) == nil,
@@ -860,9 +991,15 @@ final class Store {
     }
 
     func removeThread(_ id: String) async {
-        guard let backend, await attempt({ try await backend.remove(id) }) != nil else { return }
+        guard let backend else { return }
+        removing.insert(id)
+        guard await attempt({ try await backend.remove(id) }) != nil else {
+            removing.remove(id)
+            return
+        }
         sheet = nil
         gone(id)
+        removing.remove(id)
         say("Tråden är borttagen")
     }
 
@@ -871,41 +1008,48 @@ final class Store {
     func send() {
         let thread = at
         var draft = self.draft
-        guard !draft.empty else { return }
+        guard paired, !draft.empty else { return }
         draft.text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         drafts[thread] = nil
         put(draft, doc: nil, in: thread)
-        if parted.contains(thread) { Task { await catchUp() } }
+        if parted.contains(thread) { Task { if thread == at { await catchUp() } } }
         deliver()
     }
 
-    /// Lägger det i utkorgen. Där ligger det kvar tills servern har svarat, även om appen stängs.
+    /// Lägger det i utkorgen. Rösten väntar bara medan samtalet pågår.
     @discardableResult
-    private func put(_ draft: Draft, doc: String?, in thread: String, id: String? = nil, at: Double? = nil) -> Outgoing {
+    private func put(_ draft: Draft, doc: String?, in thread: String, now: Bool = false, id: String? = nil, at: Double? = nil) -> Outgoing {
         let item = Outgoing(id: id ?? "c" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
                             thread: thread, at: at ?? Clock.now, draft: draft, doc: doc)
         outbox.append(item)
-        keepMine()
-        pending[item.id] = item.message
+        if !now { keepMine() }
+        let message = item.message
+        pending[item.id] = message
         fresh.insert(item.id)
-        messages[thread, default: []].append(item.message)
+        messages[thread, default: []].append(message)
         sent += 1
         if !isDemo { LocalAlerts.prepare() }
         return item
     }
 
-    /// Utan nät väntar meddelandet i utkorgen. Med `now` svarar den nil i stället, och då har inget lagts i kö.
     @discardableResult
     func post(_ text: String, doc: String? = nil, to thread: String, now: Bool = false) async -> Message? {
-        guard paired else { return nil }
-        let item = put(Draft(text: text), doc: doc, in: thread)
+        guard paired, !Task.isCancelled else { return nil }
+        if now, offline || sending != nil || next != nil || outbox.contains(where: { $0.thread == thread }) { return nil }
+        let item = put(Draft(text: text), doc: doc, in: thread, now: now)
         guard now else {
             deliver()
             return item.message
         }
-        return await withCheckedContinuation { waiting in
-            impatient[item.id] = waiting
-            deliver()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { waiting in
+                impatient[item.id] = waiting
+                deliver()
+            }
+        } onCancel: {
+            Task { @MainActor in
+                if self.impatient[item.id] != nil { self.discard(item.id) }
+            }
         }
     }
 
@@ -915,11 +1059,15 @@ final class Store {
     func journey(_ row: String) -> Journey? {
         guard let item = outbox.first(where: { $0.id == row }) else { return nil }
         if let problem = item.problem { return .refused(problem) }
+        if outbox.first(where: { $0.thread == item.thread })?.id != row { return .waiting }
         return offline || item.tries > 0 ? .waiting : nil
     }
 
     func tryAgain(_ row: String) {
-        guard let index = outbox.firstIndex(where: { $0.id == row }) else { return }
+        guard let index = outbox.firstIndex(where: { $0.id == row }), row != sending else { return }
+        let item = outbox[index]
+        guard item.removed != true, item.draft == item.draft.whole else { return say("Välj Ändra först.") }
+        retries.removeValue(forKey: row)?.cancel()
         outbox[index].problem = nil
         outbox[index].tries = 0
         keepMine()
@@ -929,89 +1077,124 @@ final class Store {
     /// Tillbaka till skrivfältet, om det är ledigt.
     func takeBack(_ row: String) {
         guard let item = outbox.first(where: { $0.id == row }) else { return }
-        guard (drafts[item.thread] ?? Draft()).empty else { return say("Skicka eller ta bort det du har börjat skriva först.") }
+        guard row != sending else { return say("Vänta på svaret från servern.") }
+        let draft = drafts[item.shownIn] ?? Draft()
+        guard draft.empty, draft.reply == nil else { return say("Skicka eller ta bort det du har börjat skriva först.") }
+        var back = item.draft.whole
+        if item.removed == true { back.reply = nil }
+        drafts[item.shownIn] = back
         discard(row)
-        drafts[item.thread] = item.draft
     }
 
     func discard(_ row: String) {
         guard let item = outbox.first(where: { $0.id == row }) else { return }
+        guard row != sending || impatient[row] != nil else { return say("Vänta på svaret från servern.") }
+        stopSending(row)
         outbox.removeAll { $0.id == row }
+        retries.removeValue(forKey: row)?.cancel()
         pending[row] = nil
-        messages[item.thread]?.removeAll { $0.id == row }
+        messages[item.shownIn]?.removeAll { $0.id == row }
         impatient.removeValue(forKey: row)?.resume(returning: nil)
         keepMine()
+        deliver()
     }
 
-    /// Skickar det som väntar, ett i taget och i ordning. Körs när nätet kommer tillbaka och när något har skrivits.
+    /// Ett nej eller en paus i en tråd får inte stoppa en annan.
+    private var next: Outgoing? {
+        var seen: Set<String> = []
+        return outbox.first { $0.removed != true && seen.insert($0.thread).inserted && $0.problem == nil && retries[$0.id] == nil }
+    }
+
     func deliver() {
         saveTicks()
-        guard delivering == nil, let backend, outbox.contains(where: { $0.problem == nil }) else { return }
-        retry?.cancel()
-        retry = nil
+        guard delivering == nil, let backend, next != nil else { return }
         let current = session
         delivering = Task { [weak self] in
-            let reached = await self?.deliverAll(backend, current) ?? true
-            guard let self, current == self.session else { return }
+            await self?.deliverAll(backend, current)
+            guard let self, current == self.session, !Task.isCancelled else { return }
             self.delivering = nil
-            // Något kan ha hunnit läggas till precis på slutet.
-            if reached { if self.outbox.contains(where: { $0.problem == nil }) { self.deliver() } } else { self.deliverLater() }
+            if self.active, self.next != nil { self.deliver() }
         }
     }
 
-    private func deliverLater() {
-        let tries = outbox.first { $0.problem == nil }?.tries ?? 1
-        retry = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(min(30, 1.5 * pow(1.8, Double(tries))))) } catch { return }
-            guard let self, self.active else { return }
-            self.retry = nil
+    private func stopSending(_ row: String) {
+        guard sending == row else { return }
+        sending = nil
+        delivering?.cancel()
+        delivering = nil
+    }
+
+    private func resetRetries() {
+        for task in retries.values { task.cancel() }
+        retries = [:]
+        tickRetry?.cancel()
+        tickRetry = nil
+        tickPause = 2
+    }
+
+    private func deliverLater(_ item: Outgoing) {
+        guard active else { return }
+        retries[item.id] = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(min(30, 1.5 * pow(1.8, Double(item.tries))))) } catch { return }
+            guard let self else { return }
+            self.retries[item.id] = nil
             self.deliver()
         }
     }
 
-    /// Falskt när servern inte gick att nå.
-    private func deliverAll(_ backend: Backend, _ current: Int) async -> Bool {
-        while let item = outbox.first(where: { $0.problem == nil }) {
+    private func deliverAll(_ backend: Backend, _ current: Int) async {
+        while current == session, !Task.isCancelled, let item = next {
+            if keeps, impatient[item.id] == nil, let shelf {
+                // Skicka aldrig innan samma id och alla bilagor finns i telefonen.
+                let saved = await shelf.written()
+                guard current == session, next?.id == item.id else { continue }
+                if !saved {
+                    if let index = outbox.firstIndex(where: { $0.id == item.id }) {
+                        outbox[index].problem = "Kunde inte spara i telefonen. Försök igen."
+                    }
+                    continue
+                }
+            }
+            sending = item.id
             do {
                 var real = try await backend.send(item.thread, item.body)
-                guard current == session else { return true }
-                if real.clientId == nil { real.clientId = item.id }
-                arrived(item.id)
-                if pending[item.id] != nil { adopt(item.id, real) }
-                impatient.removeValue(forKey: item.id)?.resume(returning: real)
+                guard current == session, !Task.isCancelled else { return }
+                sending = nil
+                guard real.mine, real.threadId == item.thread, real.clientId == nil || real.clientId == item.id else { throw ServerError.unreachable }
+                real.clientId = item.id
+                if pending[item.id]?.threadId == item.thread { adopt(item.id, real) }
             } catch {
-                guard current == session else { return true }
-                if case ServerError.login = error {
-                    lostLogin()
-                    return true
-                }
-                // Händelsen kan ha hunnit före det tappade svaret. Då gick det fram.
-                guard outbox.contains(where: { $0.id == item.id }) else { continue }
+                guard current == session, !Task.isCancelled else { return }
+                sending = nil
+                if case ServerError.login = error { return lostLogin() }
+                guard let index = outbox.firstIndex(where: { $0.id == item.id }), outbox[index].removed != true else { continue }
                 if impatient[item.id] != nil {
                     say((error as? LocalizedError)?.errorDescription ?? "Det gick inte fram.")
                     discard(item.id)
                     continue
                 }
-                guard let index = outbox.firstIndex(where: { $0.id == item.id }) else { continue }
                 if case ServerError.refused(let status, let why) = error, (400..<500).contains(status), status != 408, status != 429 {
                     outbox[index].problem = why
                     keepMine()
                     continue
                 }
-                outbox[index].tries += 1
-                // Rösten kan inte stå och vänta bakom något som inte går fram.
-                for row in Array(impatient.keys) { discard(row) }
-                return false
+                outbox[index].tries = min(30, item.tries + 1)
+                guard active else { return }
+                deliverLater(outbox[index])
             }
         }
-        return true
     }
 
-    /// Servern har det nu.
-    private func arrived(_ client: String) {
-        guard outbox.contains(where: { $0.id == client }) else { return }
+    /// Både en hämtad sida och en händelse kan hinna före HTTP-svaret.
+    private func arrived(_ message: Message) {
+        guard message.mine, let client = message.clientId, pending[client]?.threadId == message.threadId else { return }
+        stopSending(client)
+        pending[client] = nil
+        retries.removeValue(forKey: client)?.cancel()
         outbox.removeAll { $0.id == client }
+        impatient.removeValue(forKey: client)?.resume(returning: message)
         keepMine()
+        deliver()
     }
 
     // MARK: Widgetar och delat
@@ -1057,15 +1240,23 @@ final class Store {
             saveTicks()
         }
         for parcel in Parcel.waiting() {
-            defer { parcel.remove() }
             let thread = threads.isEmpty || threads[parcel.thread] != nil ? parcel.thread : ChatThread.mainID
-            guard !outbox.contains(where: { $0.id == parcel.id }), messages[thread]?.contains(where: { $0.row == parcel.id }) != true else { continue }
+            guard !outbox.contains(where: { $0.id == parcel.id }), messages[thread]?.contains(where: { $0.row == parcel.id }) != true else {
+                parcel.remove()
+                continue
+            }
             var draft = Draft(text: parcel.text)
             for piece in parcel.pieces {
                 guard let data = parcel.content(piece) else { continue }
                 if piece.picture { draft.photos.append(Blob(data)) } else { draft.files.append(PickedFile(name: piece.name, blob: Blob(data))) }
             }
-            if !draft.empty { put(draft, doc: nil, in: thread, id: parcel.id, at: parcel.at) }
+            guard !draft.empty else {
+                parcel.remove()
+                continue
+            }
+            put(draft, doc: nil, in: thread, id: parcel.id, at: parcel.at)
+            // Först när det ligger i appens egen utkorg får paketet försvinna.
+            Task { [shelf] in if await shelf?.written() == true { parcel.remove() } }
         }
     }
 
@@ -1078,11 +1269,12 @@ final class Store {
 
     /// iOS ger en halv minut när man lämnar appen. Det räcker oftast för att få iväg det sista.
     private func sendWhileLeaving() {
-        guard !isDemo, !outbox.isEmpty || !ticks.isEmpty else { return }
+        guard !isDemo, paired, let shelf else { return }
         let errand = Errand("utkorg")
         deliver()
         Task { [weak self] in
             for _ in 0..<100 where self?.delivering != nil || self?.ticking != nil { try? await Task.sleep(for: .milliseconds(250)) }
+            _ = await shelf.written()
             WidgetCenter.shared.reloadAllTimelines()
             errand.end()
         }
@@ -1159,25 +1351,31 @@ final class Store {
         saveTicks()
     }
 
+    private var nextTick: String? { ticks.first { solid[$0.doc]?.editing == false }?.doc }
+
     private func saveTicks() {
-        guard ticking == nil, let backend, !ticks.isEmpty else { return }
+        guard ticking == nil, tickRetry == nil, let backend, nextTick != nil else { return }
         let current = session
         ticking = Task { [weak self] in
             await self?.sendTicks(backend, current)
             guard let self, current == self.session else { return }
             self.ticking = nil
-            self.keepMine()
+            guard self.nextTick != nil else { self.tickPause = 2; return }
+            guard self.active else { return }
+            let delay = self.tickPause
+            self.tickPause = min(30, delay * 2)
+            self.tickRetry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                self?.tickRetry = nil
+                self?.saveTicks()
+            }
         }
     }
 
     private func sendTicks(_ backend: Backend, _ current: Int) async {
         var tries = 0
-        while let id = ticks.first(where: { solid[$0.doc]?.editing != true })?.doc, tries < 12 {
+        while current == session, !Task.isCancelled, let id = nextTick, let base = solid[id], tries < 12 {
             tries += 1
-            guard let base = solid[id] ?? docs[id] else {
-                ticks.removeAll { $0.doc == id }
-                continue
-            }
             let batch = ticks.filter { $0.doc == id }
             let text = DocText.apply(batch, to: base.text)
             do {
@@ -1185,35 +1383,38 @@ final class Store {
                 if text != base.text {
                     let reply = try await backend.save(doc: id, text: text, version: base.version)
                     saved.text = text
-                    saved.version += 1
+                    if saved.version < Int.max { saved.version += 1 }
                     if let reply { saved = reply }
                 }
-                guard current == session else { return }
+                guard current == session, let latest = solid[id] else { return }
+                if latest.version > saved.version || latest.editing { continue }
                 ticks.removeAll { batch.contains($0) }
-                if (solid[id]?.version ?? 0) > saved.version { saved = solid[id] ?? saved }
+                keepMine()
                 let left = ticks.filter { $0.doc == id }
                 solid[id] = left.isEmpty ? nil : saved
                 saved.text = DocText.apply(left, to: saved.text)
                 docs[id] = saved
+                keepKnown()
             } catch ServerError.refused(let status, _) {
                 guard current == session else { return }
                 // Någon annan hann före, eller så skriver Duet i det. Ta det som gäller och lägg bockarna ovanpå.
-                guard status == 409, let page = try? await backend.open(base.threadId, before: nil) else {
+                guard status == 409 else {
                     if status == 404 || status == 400 || status == 413 {
                         ticks.removeAll { $0.doc == id }
                         docs[id] = solid.removeValue(forKey: id)
+                        keepMine()
                         say("Det gick inte att bocka av.")
                         continue
                     }
                     return
                 }
-                guard current == session else { return }
-                guard let fresh = page.docs.first(where: { $0.id == id }) else {
-                    drop(doc: id)
-                    continue
-                }
-                solid[id] = fresh
-                if fresh.editing { return }
+                guard let page = await attempt(quiet: true, { try await backend.open(base.threadId, before: nil) }),
+                      current == session, solid[id] != nil, let fresh = page.docs.first(where: { $0.id == id }),
+                      fresh.editing || fresh.version > base.version else { return }
+                take(fresh)
+            } catch ServerError.login {
+                if current == session { lostLogin() }
+                return
             } catch { return }
         }
     }
@@ -1338,8 +1539,14 @@ final class Store {
     }
 
     func show(_ urls: [URL], first: URL) {
+        closePeek()
         peeks = urls
         peeking = first
+    }
+
+    func closePeek() {
+        Peek.remove(peeks)
+        peeks = []
     }
 
     func open(_ hit: SearchHit) async {
@@ -1348,8 +1555,9 @@ final class Store {
         spot = nil
         guard threads[hit.threadId] != nil else { return }
         at = hit.threadId
+        let request = reading + 1
         await read()
-        guard at == hit.threadId else { return }
+        guard active, request == reading, at == hit.threadId else { return }
         if let doc = hit.docId {
             if docs[doc] != nil { sheet = .doc(doc) }
             return
@@ -1358,7 +1566,9 @@ final class Store {
         if messages[at]?.contains(where: { $0.id == id }) != true { await reach(id) }
         guard at == hit.threadId, let message = messages[at]?.first(where: { $0.id == id }) else { return }
         // Listan måste hinna ritas innan den kan rulla dit.
+        let number = reading
         do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
+        guard number == reading, at == hit.threadId else { return }
         spot = message.row
         do { try await Task.sleep(for: .seconds(2.4)) } catch {}
         if spot == message.row { spot = nil }
@@ -1366,11 +1576,14 @@ final class Store {
 
     /// Hämtar samtalet runt ett meddelande långt bak i ett svep.
     private func reach(_ message: String) async {
-        guard let backend else { return }
+        guard active, let backend else { return }
         let id = at
-        guard let page = await attempt({ try await backend.open(id, around: message) }), at == id else { return }
-        let waiting = (messages[id] ?? []).filter { pending[$0.row] != nil }
-        messages[id] = page.messages + waiting
+        reading += 1
+        let number = reading
+        let before = Dictionary((messages[id] ?? []).map { ($0.row, $0) }, uniquingKeysWith: { $1 })
+        guard let page = await attempt({ try await backend.open(id, around: message) }), number == reading, at == id,
+              page.thread.id == id, !Task.isCancelled else { return }
+        load(page, before: before, around: page.newer == true)
         for doc in page.docs where docs[doc.id] == nil { take(doc) }
         if page.more { hasOlder.insert(id) } else { hasOlder.remove(id) }
         if page.newer == true { parted.insert(id) } else { parted.remove(id) }
@@ -1379,22 +1592,17 @@ final class Store {
     /// Tillbaka från en sökträff långt bak till det som sägs nu.
     func catchUp() async {
         guard parted.contains(at) else { return }
-        let id = at
-        guard let backend, let page = await attempt({ try await backend.open(id, before: nil) }), at == id else { return }
-        let last = page.messages.last?.at ?? 0
-        let known = Set(page.messages.map(\.row))
-        let newer = (messages[id] ?? []).filter { !known.contains($0.row) && ($0.at > last || pending[$0.row] != nil) }
-        parted.remove(id)
-        messages[id] = page.messages + newer
-        if page.more { hasOlder.insert(id) } else { hasOlder.remove(id) }
+        await read()
     }
 
     func fetchClaude(_ url: URL) async {
         guard let backend else { return }
-        let open = url.startAccessingSecurityScopedResource()
-        defer { if open { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url) else { return say("Filen gick inte att läsa.") }
-        guard data.count < 2_500_000 else { return say("Filen är för stor.") }
+        let current = session
+        let data: Data
+        do { data = try await Task.detached { try FilePick.read(url, limit: 2_499_999).data }.value }
+        catch FilePick.Problem.big { return say("Filen är för stor.") }
+        catch { return say("Filen gick inte att läsa.") }
+        guard current == session else { return }
         guard let found = await attempt({ try await backend.claudeMemory(url.lastPathComponent, data) }) else { return }
         claude = found
         say("Nu känner jag till det Claude minns")

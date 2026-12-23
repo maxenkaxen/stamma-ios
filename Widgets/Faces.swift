@@ -67,9 +67,9 @@ struct NowFace: View {
             Mark(size: calm ? 74 : 48, working: board.now.working).padding(.top, calm ? 0 : -5).frame(maxHeight: .infinity, alignment: calm ? .center : .top)
             VStack(alignment: .leading, spacing: 0) {
                 if !calm { Text(card.namn).font(Look.sans(13, .medium)).foregroundStyle(Look.muted).lineLimit(1).padding(.bottom, 3) }
-                Text(headline).font(Look.serif(card.rubrik.isEmpty ? 16 : 18, card.rubrik.isEmpty ? .regular : .semibold)).lineLimit(buttons.isEmpty ? 4 : 2).minimumScaleFactor(0.9)
+                Text(headline).font(Look.serif(card.rubrik.isEmpty ? 16 : 18, card.rubrik.isEmpty ? .regular : .semibold)).lineLimit(buttons.isEmpty ? 4 : card.rubrik.isEmpty ? 3 : 2).minimumScaleFactor(0.9)
                 if !under.isEmpty { Text(under).font(Look.sans(14)).foregroundStyle(Look.muted).lineLimit(buttons.isEmpty ? 2 : 1).padding(.top, 3) }
-                Spacer(minLength: 6)
+                if !calm { Spacer(minLength: 6) }
                 if !buttons.isEmpty {
                     HStack(spacing: 8) { ForEach(buttons, id: \.titel) { button($0) } }
                 } else {
@@ -81,11 +81,11 @@ struct NowFace: View {
                             Text(row.under).foregroundStyle(Look.muted).lineLimit(1).layoutPriority(1)
                         }
                         .font(Look.sans(13))
-                        .padding(.top, 5)
+                        .padding(.top, calm ? 8 : 5)
                     }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: calm ? .leading : .topLeading)
         }
         .privacySensitive()
     }
@@ -153,12 +153,12 @@ struct ListFace: View {
             .padding(.bottom, 5)
             ForEach(rows.prefix(most)) { row in
                 Button(intent: TickIntent(row.tick)) {
-                    HStack(spacing: 9) {
+                    HStack(spacing: 8) {
                         Image(systemName: row.done ? "checkmark.circle.fill" : "circle")
                             .font(.system(size: 18, weight: .regular))
                             .foregroundStyle(row.done ? Look.accent : Look.faint)
                             .widgetAccentable()
-                        Text(row.label).font(Look.sans(14)).strikethrough(row.done).foregroundStyle(row.done ? Look.faint : Look.ink).lineLimit(1)
+                        Text(row.label).font(Look.sans(13.5)).strikethrough(row.done).foregroundStyle(row.done ? Look.faint : Look.ink).lineLimit(2)
                         Spacer(minLength: 0)
                     }
                     .frame(maxWidth: .infinity, minHeight: 29, alignment: .leading)

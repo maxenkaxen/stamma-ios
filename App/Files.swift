@@ -1,3 +1,4 @@
+import ImageIO
 import PDFKit
 import QuickLook
 import SwiftUI
@@ -48,12 +49,12 @@ struct SentFiles: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            ForEach(Array(files.enumerated()), id: \.offset) { _, file in
+            ForEach(Array(files.enumerated()), id: \.offset) { index, file in
                 Button {
                     guard opening == nil else { return }
                     opening = file.name
                     Task {
-                        await store.peek(file, of: message)
+                        await store.peek(file, of: message, index: index)
                         opening = nil
                     }
                 } label: {
@@ -69,57 +70,79 @@ struct SentFiles: View {
 
 extension Store {
     /// Öppnar en fil i telefonens egen visare, där man kan zooma, dela och spara.
-    func peek(_ file: SentFile, of message: Message) async {
+    func peek(_ file: SentFile, of message: Message, index: Int) async {
+        let current = session
         var data: Data?
         if let path = file.url {
             data = await fetch(path)
         } else {
-            data = outbox.first { $0.id == message.row }?.draft.files.first { $0.name == file.name }?.blob.data
+            data = outbox.first { $0.id == message.row }?.draft.files.dropFirst(index).first?.blob.data
         }
+        guard current == session else { return }
         guard let data, let url = Peek.write(data, file.name) else { return say(offline ? "Filen öppnas när nätet är tillbaka." : "Filen går inte att öppna.") }
         show([url], first: url)
     }
 
     /// Bilderna i ett meddelande, i storlek som man kan bläddra och zooma i.
     func peek(_ paths: [String], first: Int) async {
+        let current = session
         var urls: [URL] = []
         var chosen: URL?
         for (index, path) in paths.enumerated() {
+            guard current == session else { break }
             guard let data = await fetch(path), let url = Peek.write(data, "Bild \(index + 1).jpg") else { continue }
             urls.append(url)
             if index == first { chosen = url }
         }
-        guard let chosen else { return say(offline ? "Bilden öppnas när nätet är tillbaka." : "Bilden går inte att öppna.") }
+        guard current == session, let chosen else {
+            Peek.remove(urls)
+            return say(offline ? "Bilden öppnas när nätet är tillbaka." : "Bilden går inte att öppna.")
+        }
         show(urls, first: chosen)
     }
 
     /// En bild eller fil från servern. Det som har hämtats en gång finns kvar i telefonen.
     func fetch(_ path: String) async -> Data? {
+        let current = session
         if path.hasPrefix("data:"), let comma = path.firstIndex(of: ",") {
             return Data(base64Encoded: String(path[path.index(after: comma)...]))
         }
         guard path.hasPrefix("/api/files/") else { return nil }
         if !isDemo, let kept = await PictureShelf.load(path) { return kept }
-        guard let data = try? await backend?.file(path) else { return nil }
+        guard current == session, let data = try? await backend?.file(path), current == session else { return nil }
         if !isDemo { PictureShelf.save(data, path) }
         return data
     }
 }
 
 enum Peek {
+    private static let root = FileManager.default.temporaryDirectory.appendingPathComponent("visa", isDirectory: true)
+
     /// Egen mapp varje gång, så att filen behåller sitt namn utan att krocka med en annan.
     static func write(_ data: Data, _ name: String) -> URL? {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("visa/" + UUID().uuidString, isDirectory: true)
+        let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let clean = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-        let url = folder.appendingPathComponent(clean.isEmpty ? "Fil" : clean)
+        let url = folder.appendingPathComponent(["", ".", ".."].contains(clean) ? "Fil" : clean)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try data.write(to: url, options: .completeFileProtectionUntilFirstUserAuthentication)
             return url
-        } catch { return nil }
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            return nil
+        }
     }
 
-    static func clear() { try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("visa")) }
+    static func remove(_ urls: [URL]) {
+        for url in urls {
+            let folder = url.deletingLastPathComponent()
+            guard folder.deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL,
+                  UUID(uuidString: folder.lastPathComponent) != nil else { continue }
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    static func clear() { try? FileManager.default.removeItem(at: root) }
 }
 
 // MARK: Välja och skanna
@@ -133,55 +156,98 @@ enum FilePick {
         + ["docx", "xlsx", "pptx", "md"].compactMap { UTType(filenameExtension: $0) }
 
     enum Problem: LocalizedError {
-        case unreadable(String), big(String), empty(String)
+        case unreadable(String), big(String), empty(String), locked(String)
         var errorDescription: String? {
             switch self {
             case .unreadable(let name): "\(name) går inte att läsa."
             case .big(let name): "\(name) är för stor. Högst 15 MB per fil."
             case .empty(let name): "\(name) är tom."
+            case .locked(let name): "\(name) är lösenordsskyddad."
             }
         }
     }
 
     /// Läser en fil från Filer eller från Dela. Körs utanför gränssnittet.
-    nonisolated static func read(_ url: URL) throws -> (name: String, data: Data) {
+    nonisolated static func read(_ url: URL, limit: Int = biggest) throws -> (name: String, data: Data) {
         let name = url.lastPathComponent
         let open = url.startAccessingSecurityScopedResource()
         defer { if open { url.stopAccessingSecurityScopedResource() } }
-        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > biggest { throw Problem.big(name) }
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > limit { throw Problem.big(name) }
         var found: Data?
         var trouble: NSError?
         // Filer i iCloud hämtas ner först.
-        NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &trouble) { found = try? Data(contentsOf: $0) }
+        NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &trouble) { local in
+            guard let file = try? FileHandle(forReadingFrom: local) else { return }
+            defer { try? file.close() }
+            do {
+                var data = Data()
+                while data.count <= limit, let part = try file.read(upToCount: min(262_144, limit + 1 - data.count)), !part.isEmpty {
+                    data.append(part)
+                }
+                found = data
+            } catch { return }
+        }
         guard let data = found else { throw Problem.unreadable(name) }
         guard !data.isEmpty else { throw Problem.empty(name) }
-        guard data.count <= biggest else { throw Problem.big(name) }
+        guard data.count <= limit else { throw Problem.big(name) }
+        if url.pathExtension.lowercased() == "pdf" {
+            guard let provider = CGDataProvider(data: data as CFData), let doc = CGPDFDocument(provider) else { throw Problem.unreadable(name) }
+            guard doc.isUnlocked else { throw Problem.locked(name) }
+        }
         return (name, data)
+    }
+
+    static func thumbnail(_ data: Data, size: Int) -> UIImage? {
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                         kCGImageSourceCreateThumbnailWithTransform: true,
+                                         kCGImageSourceThumbnailMaxPixelSize: size,
+                                         kCGImageSourceShouldCacheImmediately: true]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
     }
 }
 
 extension Store {
     /// Lägger en fil i utkastet. Bilder blir vanliga bilder.
-    func attach(_ name: String, _ data: Data, to thread: String) {
-        guard threads[thread] != nil else { return }
-        guard drafts[thread, default: Draft()].attached < FilePick.most else { return say("Högst fyra bilder och filer åt gången.") }
+    func attach(_ name: String, _ data: Data, to thread: String, photo: Bool = false) async {
+        let current = session
         let kind = UTType(filenameExtension: (name as NSString).pathExtension)
-        if kind?.conforms(to: .image) == true, let image = UIImage(data: data), let small = Composer.shrink(image) {
-            drafts[thread, default: Draft()].photos.append(Blob(small))
+        let image = photo || kind?.conforms(to: .image) == true
+        guard !data.isEmpty, photo || data.count <= FilePick.biggest else { return say("Filen är tom eller större än 15 MB.") }
+        let found = await Task.detached(priority: .userInitiated) { () -> Blob? in
+            guard image else { return Blob(data) }
+            guard let small = FilePick.thumbnail(data, size: 1600), let jpeg = Composer.shrink(small) else { return nil }
+            return Blob(jpeg)
+        }.value
+        guard current == session else { return }
+        guard let blob = found else { return say("Den bilden går inte att läsa.") }
+        attach(blob, name: image ? nil : name, to: thread)
+    }
+
+    func attach(_ blob: Blob, name: String?, to thread: String) {
+        guard paired, thread == ChatThread.mainID || threads[thread] != nil else { return }
+        guard drafts[thread, default: Draft()].attached < FilePick.most else { return say("Högst fyra bilder och filer åt gången.") }
+        let draft = drafts[thread] ?? Draft()
+        let size = (draft.photos + draft.files.map(\.blob)).reduce(blob.data.count) { $0 + $1.data.count }
+        guard size <= FilePick.together else { return say("Filerna är för stora tillsammans. Skicka dem var för sig.") }
+        guard let name else {
+            drafts[thread, default: Draft()].photos.append(blob)
             return
         }
-        let already = drafts[thread, default: Draft()].files
-        guard already.reduce(data.count, { $0 + $1.blob.data.count }) <= FilePick.together else { return say("Filerna är för stora tillsammans. Skicka dem var för sig.") }
-        let file = PickedFile(name: name, blob: Blob(data))
-        guard !already.contains(file) else { return }
+        let file = PickedFile(name: name, blob: blob)
+        guard !draft.files.contains(file) else { return }
         drafts[thread, default: Draft()].files.append(file)
     }
 
     func attach(_ urls: [URL], to thread: String) async {
+        let current = session
+        if urls.count > FilePick.most { say("Högst fyra bilder och filer åt gången.") }
         for url in urls.prefix(FilePick.most) {
             do {
                 let file = try await Task.detached(priority: .userInitiated) { try FilePick.read(url) }.value
-                attach(file.name, file.data, to: thread)
+                guard current == session else { return }
+                await attach(file.name, file.data, to: thread)
             } catch { say((error as? LocalizedError)?.errorDescription ?? "Filen går inte att läsa.") }
         }
     }
@@ -190,10 +256,11 @@ extension Store {
 /// Telefonens egen skanner. Sidorna blir en PDF.
 struct ScanView: UIViewControllerRepresentable {
     let done: (Data?) -> Void
+    let problem: (String) -> Void
 
     static var works: Bool { VNDocumentCameraViewController.isSupported }
 
-    func makeCoordinator() -> Coordinator { Coordinator(done) }
+    func makeCoordinator() -> Coordinator { Coordinator(done, problem) }
 
     func makeUIViewController(context: Context) -> VNDocumentCameraViewController {
         let camera = VNDocumentCameraViewController()
@@ -205,20 +272,27 @@ struct ScanView: UIViewControllerRepresentable {
 
     final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
         let done: (Data?) -> Void
-        init(_ done: @escaping (Data?) -> Void) { self.done = done }
+        let problem: (String) -> Void
+        init(_ done: @escaping (Data?) -> Void, _ problem: @escaping (String) -> Void) {
+            self.done = done
+            self.problem = problem
+        }
 
         func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) {
             let paper = PDFDocument()
-            for index in 0..<min(scan.pageCount, 30) {
+            guard scan.pageCount <= 30 else { return problem("Skanna högst 30 sidor åt gången.") }
+            for index in 0..<scan.pageCount {
                 autoreleasepool {
                     guard let small = Composer.shrink(scan.imageOfPage(at: index)), let image = UIImage(data: small), let page = PDFPage(image: image) else { return }
                     paper.insert(page, at: paper.pageCount)
                 }
+                guard paper.pageCount == index + 1 else { return problem("En sida gick inte att läsa. Skanna igen.") }
             }
-            done(paper.pageCount > 0 ? paper.dataRepresentation() : nil)
+            guard let data = paper.dataRepresentation() else { return problem("Det gick inte att göra en PDF.") }
+            done(data)
         }
         func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) { done(nil) }
-        func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) { done(nil) }
+        func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) { problem("Det gick inte att skanna.") }
     }
 }
 
@@ -290,6 +364,8 @@ struct BigText: View {
     @State private var at = 0
     @State private var turned = false
     @State private var bright: CGFloat?
+    @State private var idle = false
+    @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var calm
 
     var body: some View {
@@ -328,16 +404,21 @@ struct BigText: View {
             .padding(.horizontal, 15)
             .padding(.top, 10)
         }
-        .onAppear {
-            // Läsbart även i solen.
-            let screen = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }.first
-            bright = screen?.brightness
-            screen?.brightness = 1
+        .onChange(of: phase, initial: true) { light(phase == .active) }
+        .onDisappear { light(false) }
+    }
+
+    private func light(_ on: Bool) {
+        let screen = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }.first
+        if on, bright == nil, let screen {
+            idle = UIApplication.shared.isIdleTimerDisabled
+            bright = screen.brightness
+            screen.brightness = 1
             UIApplication.shared.isIdleTimerDisabled = true
-        }
-        .onDisappear {
-            if let bright { UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }.first?.brightness = bright }
-            UIApplication.shared.isIdleTimerDisabled = false
+        } else if !on, let bright {
+            screen?.brightness = bright
+            self.bright = nil
+            UIApplication.shared.isIdleTimerDisabled = idle
         }
     }
 

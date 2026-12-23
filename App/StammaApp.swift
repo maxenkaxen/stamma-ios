@@ -13,7 +13,9 @@ struct StammaApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if store.paired { RootView(store: store) } else { PairView(store: store, incoming: $link) }
+                if store.loading { Look.page.ignoresSafeArea() }
+                else if store.paired { RootView(store: store) }
+                else { PairView(store: store, incoming: $link) }
             }
             .environment(\.backend, store.backend)
             // Appen är på svenska även om telefonen är på engelska, så klockslagen ska också vara det.
@@ -21,6 +23,8 @@ struct StammaApp: App {
             .background { WindowStyle(style: style) }
             .onOpenURL { open($0) }
             .onReceive(NotificationCenter.default.publisher(for: .stammaLink)) { _ in takeLink() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in store.unlock() }
+            .onChange(of: store.loading) { if !store.loading { takeLink() } }
             .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in store.followZone() }
             .onAppear {
                 takeLink()
@@ -30,10 +34,10 @@ struct StammaApp: App {
                 switch phase {
                 case .active:
                     store.wake()
-                    KeepAwake.shared.front()
+                    if !store.isDemo { KeepAwake.shared.front() }
                 case .background:
                     store.sleep()
-                    KeepAwake.shared.leave(store.threads, store.messages)
+                    if !store.isDemo { KeepAwake.shared.leave(store.threads, store.messages) }
                 default: break
                 }
             }
@@ -41,6 +45,7 @@ struct StammaApp: App {
     }
 
     private func takeLink() {
+        guard !store.loading else { return }
         if let url = LocalAlerts.takeLink() { open(url) }
         if LocalAlerts.takeTalk(), store.paired { store.talking = true }
         if LocalAlerts.takeIsland() { store.showIsland() }
@@ -49,6 +54,7 @@ struct StammaApp: App {
 
     /// `stamma://trad/<id>` öppnar en tråd, `stamma://dokument/<id>` ett dokument och `stamma://koppla?…` frågar innan den kopplar.
     private func open(_ url: URL) {
+        if store.loading { return LocalAlerts.open(url) }
         guard url.scheme == "stamma" else { return }
         if url.host() == "trad" {
             let id = url.lastPathComponent
@@ -102,6 +108,8 @@ struct StammaApp: App {
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        Peek.clear()
+        guard !ProcessInfo.processInfo.arguments.contains("-demo") else { return true }
         WatchLink.shared.resume(launchOptions)
         // Väckt i bakgrunden av klockan eller ett svar.
         if application.applicationState == .background { KeepAwake.shared.nudge() }

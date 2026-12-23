@@ -11,6 +11,7 @@ struct Composer: View {
     @State private var camera = false
     @State private var picking = false
     @State private var scanning = false
+    @State private var destination = ChatThread.mainID
     @State private var dictation = Dictation()
 
     // Delad i två, så att Xcode hinner typkontrollera den.
@@ -41,11 +42,11 @@ struct Composer: View {
         bar
         .photosPicker(isPresented: $choosing, selection: $picked, maxSelectionCount: max(1, FilePick.most - store.draft.attached), matching: .images)
         .onChange(of: picked) { load() }
-        .modifier(FilePickers(store: store, picking: $picking, scanning: $scanning))
+        .modifier(FilePickers(store: store, thread: destination, picking: $picking, scanning: $scanning))
         .fullScreenCover(isPresented: $camera) {
             CameraView { image in
                 camera = false
-                if let image { add(image, to: store.at) }
+                if let image, let data = Self.shrink(image) { store.attach(Blob(data), name: nil, to: destination) }
             }
             .ignoresSafeArea()
         }
@@ -70,12 +71,12 @@ struct Composer: View {
 
     private var plus: some View {
         Menu {
-            Button("Välj bilder", systemImage: "photo.on.rectangle") { choosing = true }
+            Button("Välj bilder", systemImage: "photo.on.rectangle") { destination = store.at; choosing = true }
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                Button("Ta en bild", systemImage: "camera") { camera = true }
+                Button("Ta en bild", systemImage: "camera") { destination = store.at; camera = true }
             }
-            Button("Välj filer", systemImage: "doc") { picking = true }
-            if ScanView.works { Button("Skanna papper", systemImage: "doc.viewfinder") { scanning = true } }
+            Button("Välj filer", systemImage: "doc") { destination = store.at; picking = true }
+            if ScanView.works { Button("Skanna papper", systemImage: "doc.viewfinder") { destination = store.at; scanning = true } }
         } label: {
             Image(systemName: "plus").font(.system(size: 20, weight: .medium)).frame(width: 44, height: 44).contentShape(.rect)
         }
@@ -222,22 +223,19 @@ struct Composer: View {
     private func load() {
         guard !picked.isEmpty else { return }
         let items = picked
-        let thread = store.at
+        let thread = destination
+        let current = store.session
         picked = []
         Task {
             for item in items {
-                guard let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) else {
+                guard let data = try? await item.loadTransferable(type: Data.self) else {
                     store.say("Den bilden går inte att läsa.")
                     continue
                 }
-                add(image, to: thread)
+                guard current == store.session else { return }
+                await store.attach("Bild.jpg", data, to: thread, photo: true)
             }
         }
-    }
-
-    private func add(_ image: UIImage, to thread: String) {
-        guard store.threads[thread] != nil, let data = Self.shrink(image), store.drafts[thread, default: Draft()].attached < FilePick.most else { return }
-        store.drafts[thread, default: Draft()].photos.append(Blob(data))
     }
 
     /// Högst 1600 punkter på längsta sidan. Ritas om, så att plats och annat dolt i bilden inte följer med.
@@ -259,19 +257,22 @@ struct Composer: View {
 /// Filväljaren och skannern för sig, så att Xcode hinner typkontrollera skrivfältet.
 private struct FilePickers: ViewModifier {
     let store: Store
+    let thread: String
     @Binding var picking: Bool
     @Binding var scanning: Bool
 
     func body(content: Content) -> some View {
         content
             .fileImporter(isPresented: $picking, allowedContentTypes: FilePick.types, allowsMultipleSelection: true) { result in
-                let thread = store.at
                 if case .success(let urls) = result { Task { await store.attach(urls, to: thread) } }
             }
             .fullScreenCover(isPresented: $scanning) {
                 ScanView { paper in
                     scanning = false
-                    if let paper { store.attach("Skannat " + Clock.stamp + ".pdf", paper, to: store.at) }
+                    if let paper { Task { await store.attach("Skannat " + Clock.stamp + ".pdf", paper, to: thread) } }
+                } problem: { text in
+                    scanning = false
+                    store.say(text)
                 }
                 .ignoresSafeArea()
             }
