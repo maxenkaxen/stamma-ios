@@ -52,9 +52,12 @@ struct Echo {
 
     /// Orden personen sa. De första `overlap` hördes medan Duet själv pratade, så bara där letas ekon.
     func person(_ words: [String], overlap: Int, open: Bool) -> [String] {
-        let early = clean(Array(words.prefix(overlap)))
+        // Taligenkänningen hinner ikapp efteråt. Fortsätter ekot där hör även de orden till Duet.
+        var edge = min(overlap, words.count)
+        while edge > 0, edge < words.count, pairs.contains(Self.bare(words[edge - 1]) + " " + Self.bare(words[edge])) { edge += 1 }
+        let early = clean(Array(words.prefix(edge)))
         let kept = open && foreign(early).isEmpty ? [] : early
-        return kept + words.dropFirst(overlap)
+        return kept + words.dropFirst(edge)
     }
 }
 
@@ -77,6 +80,7 @@ final class CallAudio: @unchecked Sendable {
     private var track: [(id: Int, buffer: AVAudioPCMBuffer)] = []
     private var round = 0
     private var wanted = false
+    private var allowed = false
 
     let ear = Level()
     let voice = Level()
@@ -113,8 +117,13 @@ final class CallAudio: @unchecked Sendable {
         }
     }
 
-    /// Ljudet är tillbaka efter ett avbrott.
-    func revive() { Ear.audioQueue.async { self.repair(tries: 6) } }
+    /// Telefonen har gett appen ljudet, eller tagit det för något annat. Utan det går motorn inte att starta.
+    func activation(_ on: Bool) {
+        Ear.audioQueue.async {
+            self.allowed = on
+            self.repair(tries: 6)
+        }
+    }
 
     // MARK: Mikrofonen
 
@@ -131,7 +140,7 @@ final class CallAudio: @unchecked Sendable {
         lock.withLock {
             request?.endAudio()
             request = nil
-            held = []
+            if !holding { held = [] }
             holding = true
         }
     }
@@ -235,7 +244,14 @@ final class CallAudio: @unchecked Sendable {
     }
 
     private func repair(tries: Int) {
-        guard wanted, engine?.isRunning != true else { return }
+        guard wanted, allowed, engine?.isRunning != true else { return }
+        // Igenkänningen som pågår klarar inte det nya ljudets format. Det som sägs nu sparas till nästa.
+        lock.withLock {
+            request?.endAudio()
+            request = nil
+            held = []
+            holding = true
+        }
         if build(clearing: true) || build(clearing: false) {
             changed?(true)
         } else if tries > 1 {
@@ -321,7 +337,7 @@ final class CallEar {
     func take() async -> [String] {
         let current = turn
         audio.hold()
-        for _ in 0..<14 where current == turn && !ended {
+        for _ in 0..<24 where current == turn && !ended {
             do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
         }
         guard current == turn else { return [] }
@@ -365,6 +381,9 @@ final class CallMouth {
         var cancelled: Bool { lock.withLock { stopped } }
         func cancel() { lock.withLock { stopped = true } }
 
+        /// Under samma lås som avbrottet, så att ingen bit kommer efter att Duet har tystnat.
+        func play(_ buffer: AVAudioPCMBuffer, _ audio: CallAudio) -> Int? { lock.withLock { stopped ? nil : audio.play(buffer) } }
+
         /// Rösten kommer i sitt eget format, och bufferten återanvänds kanske.
         func fit(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
             if converter == nil { converter = AVAudioConverter(from: buffer.format, to: format) }
@@ -395,6 +414,8 @@ final class CallMouth {
     private var writing: Sentence?
     private var heard = false
     private var marks: [(id: Int, text: String)] = []
+    /// Meningen som hörs just nu.
+    private var current: String?
     private var fresh: [String] = []
     private var last = (played: 0, at: 0.0)
 
@@ -415,12 +436,10 @@ final class CallMouth {
     /// Den vanliga rösten, utan motorn. För besked när mikrofonen inte går att starta.
     func useSpare() {
         guard !spared else { return }
+        // Det som inte har hörts till slut sägs om.
+        let left = [current].compactMap { $0 } + marks.map(\.text) + [heard ? nil : writing?.text].compactMap { $0 } + waiting
+        stop()
         spared = true
-        let left = [writing?.text].compactMap { $0 } + waiting
-        writing?.cancel()
-        writing = nil
-        waiting = []
-        synthesizer.stopSpeaking(at: .immediate)
         for text in left { say(text) }
     }
 
@@ -443,7 +462,8 @@ final class CallMouth {
         waiting = []
         marks = []
         fresh = []
-        if spared { return spare.stop() }
+        current = nil
+        if spared { spare.stop() }
         if let writing {
             writing.cancel()
             self.writing = nil
@@ -454,16 +474,22 @@ final class CallMouth {
 
     /// Meningarna som har börjat höras sedan sist. Körs ofta, och ser också till att inget fastnar.
     func started() -> [String] {
+        defer { fresh = [] }
+        if spared {
+            if spare.stalled { stop() }
+            return fresh
+        }
         let now = ProcessInfo.processInfo.systemUptime
-        if let writing, !heard, now - writing.start > 3 { useSpare() }
         let played = audio.progress.played
         if played != last.played || !busy { last = (played, now) }
-        else if !spared, now - last.at > 30 { stop() }
         while let mark = marks.first, played >= mark.id - 1 {
+            current = mark.text
             fresh.append(mark.text)
             marks.removeFirst()
         }
-        defer { fresh = [] }
+        if !busy { current = nil }
+        // Längre än de åtta sekunder ett alarm får låna ljudet.
+        if let writing, !heard, now - writing.start > 3 { useSpare() } else if now - last.at > 10 { useSpare() }
         return fresh
     }
 
@@ -499,7 +525,7 @@ final class CallMouth {
                 return
             }
             guard let ready = sentence.fit(sound) else { return }
-            let id = audio.play(ready)
+            guard let id = sentence.play(ready, audio) else { return }
             let begins = first.withLock { value in
                 defer { value = false }
                 return value

@@ -161,6 +161,8 @@ final class Phone: NSObject {
     /// Så många av orden hördes medan Duet själv pratade, och tills när de kan fortsätta komma.
     @ObservationIgnored private var overlap = 0
     @ObservationIgnored private var settles = 0.0
+    /// Ord från en igenkänning som tog slut innan personen hade pratat klart.
+    @ObservationIgnored private var kept: [String] = []
     /// Repliken i ordning, så att servern känner igen den efter ett linjebrott.
     @ObservationIgnored private var number = 0
     @ObservationIgnored private var uuid: UUID?
@@ -168,6 +170,8 @@ final class Phone: NSObject {
     @ObservationIgnored private var ringing: Task<Void, Never>?
     @ObservationIgnored private var pending: (@MainActor (Server) async throws -> CallInfo)?
     @ObservationIgnored private var audioOn = false
+    /// Samtalet som har lånat ljudet från det som håller Duet vaken.
+    @ObservationIgnored private var loan: UUID?
     @ObservationIgnored private var pretending = false
     /// Samtal som telefonen redan har visat. Samma samtal kan komma från flera håll.
     @ObservationIgnored private var handled: [String] = []
@@ -367,6 +371,7 @@ final class Phone: NSObject {
         number = 0
         echo = Echo()
         overlap = 0
+        kept = []
         audio.mute(false)
         mouth.reset()
     }
@@ -391,7 +396,7 @@ final class Phone: NSObject {
             }
             do {
                 guard let server = Keychain.load() else { throw ServerError.login }
-                guard await readyAudio() else { throw Ear.Problem.unavailable }
+                guard await readyAudio(id) else { throw Ear.Problem.unavailable }
                 guard !Task.isCancelled, uuid == id else { return }
                 if outgoing {
                     settle(true)
@@ -422,7 +427,11 @@ final class Phone: NSObject {
                 guard !Task.isCancelled, uuid == id else { return }
                 switch error as? ServerError {
                 case .refused(410, _)?: note = "Samtalet hann ta slut."
-                case .refused(409, _)?: note = "Samtalet är redan besvarat."
+                case .refused(409, _)?:
+                    // Det pågår på en annan enhet och ska inte avslutas härifrån.
+                    note = "Samtalet är redan besvarat."
+                    settle(false)
+                    return over(.answeredElsewhere, tell: false)
                 default: note = (error as? LocalizedError)?.errorDescription ?? "Det gick inte att ringa."
                 }
                 settle(false)
@@ -475,7 +484,7 @@ final class Phone: NSObject {
     private static var clock: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     /// Det personen har sagt, utan det som bara är Duet själv.
-    private var yours: String { echo.person(ear.words, overlap: overlap, open: loud).joined(separator: " ") }
+    private var yours: String { (kept + echo.person(ear.words, overlap: overlap, open: loud)).joined(separator: " ") }
 
     /// Läser upp svaret medan det kommer. Pratar personen emellan tystnar Duet.
     private func say(_ line: CallLine) async -> Turn {
@@ -500,17 +509,18 @@ final class Phone: NSObject {
                 hush()
                 return line.lost ? .lost : .cut
             }
+            // Taligenkänningen kan ta slut under ett långt svar. Ett kort ”ja” ska finnas kvar till nästa tur.
+            if ear.ended, Self.clock - ear.began > 1.5 {
+                kept += echo.person(ear.words, overlap: overlap, open: loud)
+                ear.listen()
+                overlap = 0
+            }
             if mouth.busy {
                 sound = Self.clock
                 quiet = 0
                 continue
             }
             if speaking { speaking = false }
-            // Taligenkänningen kan ta slut under ett långt svar.
-            if ear.ended, Self.clock - ear.began > 1.5 {
-                ear.listen()
-                overlap = 0
-            }
             if line.done, line.lost || count >= line.text.count {
                 quiet += 1
                 if quiet > 2 { return line.lost ? .lost : line.hangUp ? .bye : .listen }
@@ -585,8 +595,9 @@ final class Phone: NSObject {
             let paused = silence.ready(text, level: muted ? 0 : audio.ear.value, at: now - start)
             if paused || (!text.isEmpty && (ear.ended || long)) {
                 let heard = await ear.take()
-                let said = echo.person(heard, overlap: overlap, open: loud).joined(separator: " ")
+                let said = (kept + echo.person(heard, overlap: overlap, open: loud)).joined(separator: " ")
                 guard !Task.isCancelled else { return nil }
+                kept = []
                 echo = Echo()
                 overlap = 0
                 if !said.isEmpty {
@@ -658,9 +669,10 @@ final class Phone: NSObject {
         uuid = nil
         if let reason, !pretending { provider.reportCall(with: id, endedAt: nil, reason: reason) }
         if tell, !pretending, let call = info?.id, let server = Keychain.load() {
+            let action = stage == .ringing ? "nej" : "slut"
             Task {
                 let time = Errand("lagg pa")
-                _ = try? await server.call(call, "slut")
+                _ = try? await server.call(call, action)
                 time.end()
             }
         }
@@ -689,12 +701,13 @@ final class Phone: NSObject {
             big = false
             // Skulle CallKit inte säga till att ljudet är ledigt.
             try? await Task.sleep(for: .seconds(2))
-            if uuid == nil { release() }
+            if loan == id { release() }
         }
     }
 
     fileprivate func release() {
         audioOn = false
+        loan = nil
         KeepAwake.shared.giveBack(self)
     }
 
@@ -713,8 +726,9 @@ final class Phone: NSObject {
         UIDevice.current.isProximityMonitoringEnabled = outputs.contains(.builtInReceiver)
     }
 
-    private func readyAudio() async -> Bool {
+    private func readyAudio(_ id: UUID) async -> Bool {
         audioOn = false
+        loan = id
         KeepAwake.shared.borrow(self)
         return await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
             Ear.audioQueue.async {
@@ -823,13 +837,14 @@ extension Phone: CXProviderDelegate {
     nonisolated func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
         MainActor.assumeIsolated {
             audioOn = true
-            if stage == .talking { audio.revive() }
+            audio.activation(true)
         }
     }
 
     nonisolated func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
         MainActor.assumeIsolated {
             audioOn = false
+            audio.activation(false)
             if uuid == nil { release() } else { soundTaken() }
         }
     }
