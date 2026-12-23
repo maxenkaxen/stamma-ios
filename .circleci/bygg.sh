@@ -21,6 +21,11 @@ case "$1" in
     if xcodebuild build -project Stamma.xcodeproj -scheme Stamma -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CURRENT_PROJECT_VERSION="15.$CIRCLE_BUILD_NUM" $SNABBT > bygg.log 2>&1; then
       tail -5 bygg.log
       cp -R build/Build/Products/Release-iphoneos/Stamma.app Payload/
+      # Appen, widgetarna och dela-knappen delar en mapp. Signera inifrån och ut, så att Sideloadly ser vad de behöver.
+      for del in Payload/Stamma.app/PlugIns/*.appex Payload/Stamma.app; do
+        codesign --force --sign - --entitlements verktyg/rattigheter/delad-mapp.plist --generate-entitlement-der "$del"
+        codesign -d --entitlements - "$del" 2>/dev/null | grep -aq group.se.stamma.app || { echo "Rättigheten saknas i $del"; exit 1; }
+      done
       zip -qry ut/Stamma.ipa Payload
       git rev-parse HEAD > ut/version.txt
     else
@@ -66,8 +71,8 @@ J
     }
     if ! bara_prov; then
     N=1
-    for vy in allt meny sok rutiner rom bord cykel tal plan dator prata installningar; do ta "$(printf %02d $N)-$vy" $vy; N=$((N+1)); done
-    for vy in allt meny rutiner rom cykel tal plan dator installningar; do ta "morkt-$vy" $vy -utseende morkt; done
+    for vy in allt meny sok rutiner rom bord cykel tal plan dator prata installningar widgetar enheter dela; do ta "$(printf %02d $N)-$vy" $vy; N=$((N+1)); done
+    for vy in allt meny rutiner rom cykel tal plan dator installningar widgetar dela; do ta "morkt-$vy" $vy -utseende morkt; done
     # Figurens entré, från första bilden.
     xcrun simctl terminate "$ID" se.stamma.app 2>/dev/null || true
     xcrun simctl io "$ID" recordVideo --codec h264 --force entre.mp4 & FILM=$!
