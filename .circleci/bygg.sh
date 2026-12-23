@@ -76,6 +76,13 @@ J
     sleep 9
     kill -INT $FILM; wait $FILM || true
     fi
+    # Ön: allt spelas upp av sig självt.
+    xcrun simctl terminate "$ID" se.stamma.app 2>/dev/null || true
+    xcrun simctl io "$ID" recordVideo --codec h264 --force hemma.mp4 & FILM=$!
+    sleep 3
+    xcrun simctl launch "$ID" se.stamma.app -demo -vy hemma film
+    sleep 17
+    kill -INT $FILM; wait $FILM || true
     # Testerna börjar från noll, utan aktiviteter och behörigheter som ligger kvar.
     xcrun simctl terminate "$ID" com.apple.Preferences 2>/dev/null || true
     xcrun simctl uninstall "$ID" se.stamma.app || true
@@ -91,6 +98,6 @@ J
     fi
     cp vyer/*.png logg/ 2>/dev/null || true
     cp /tmp/nu-*.png logg/ 2>/dev/null || true
-    cp entre.mp4 logg/ 2>/dev/null || true
+    cp entre.mp4 hemma.mp4 logg/ 2>/dev/null || true
     if [ -f testfel ] || [ -f bildfel ]; then echo "Tester föll, se logg."; fi ;;
 esac
