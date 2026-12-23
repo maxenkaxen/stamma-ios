@@ -31,6 +31,7 @@ struct RootView: View {
         .overlay { if let held { HoldMenu(store: store, held: held) { self.held = nil } } }
         .onChange(of: store.at) { held = nil }
         .overlay(alignment: .top) { bannerView }
+        .overlay { if store.island, let backend = store.backend { HomeIsland(store: store, backend: backend) } }
         .animation(Look.spring, value: store.banner?.id)
         .sheet(item: $store.sheet) { sheet in SheetView(store: store, sheet: sheet) }
         .fullScreenCover(isPresented: watching) {
@@ -341,7 +342,7 @@ private struct TopBar: View {
     }
 }
 
-private extension Store {
+extension Store {
     /// Vad figuren gör i toppen just nu.
     var face: Figure.Mode {
         if here?.busy == true { return .think }
@@ -361,8 +362,8 @@ private struct MainFace: View {
                 Haptics.tap()
                 store.talking = true
             } label: {
-                // Under hälsningen är den stora figuren den enda.
-                ZStack { if !store.greeting { Figure(mode: store.face, size: Greeting.small, shared: motion) } }
+                // Under hälsningen, och när ön är framme, är den stora figuren den enda.
+                ZStack { if !store.greeting, !store.island { Figure(mode: store.face, size: Greeting.small, shared: motion) } }
                     .frame(width: 64, height: 64)
                     .contentShape(.circle)
             }

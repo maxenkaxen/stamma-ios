@@ -29,6 +29,10 @@ protocol Backend {
     func picture(_ thread: String) async throws -> Data
     func frames(_ thread: String) async -> AsyncThrowingStream<Data, Error>
     func events() async throws -> AsyncThrowingStream<ServerEvent, Error>
+    func rightNow() async throws -> RightNow
+    func home() async throws -> HomeState
+    func home(do command: String) async throws -> HomeState
+    func homePicture() async throws -> Data
 }
 
 extension Server: Backend {
@@ -101,6 +105,10 @@ final class Store {
     /// Webbläsaren som visas i helskärm.
     var watching: String?
     var talking = false
+    /// Duets egen ö med datorn och tv:n, från åtgärdsknappen.
+    var island = false
+    /// Ökar när man trycker på åtgärdsknappen medan ön redan är framme.
+    private(set) var islandPress = 0
     /// Ökar när man trycker i chatten, så att skrivfältet släpper tangentbordet.
     var tappedAway = 0
     /// Figuren hälsar stort innan den går till sin plats.
@@ -226,6 +234,7 @@ final class Store {
         sheet = nil
         watching = nil
         talking = false
+        island = false
         menuOpen = false
         pending = [:]
     }
@@ -234,9 +243,23 @@ final class Store {
 
     /// Bara när man möts av Allt, och inte när man är mitt i något.
     func greet() {
-        guard paired, at == ChatThread.mainID, !menuOpen, sheet == nil, watching == nil, !talking, draft.empty,
+        guard paired, at == ChatThread.mainID, !menuOpen, sheet == nil, watching == nil, !talking, !island, draft.empty,
               !UIAccessibility.isReduceMotionEnabled, !UIAccessibility.isVoiceOverRunning else { return }
         greeting = true
+    }
+
+    func showIsland() {
+        guard paired else { return }
+        if island { return islandPress += 1 }
+        sheet = nil
+        watching = nil
+        talking = false
+        menuOpen = false
+        banner = nil
+        greeting = false
+        left = nil
+        tappedAway += 1
+        island = true
     }
 
     func wake() {
@@ -251,6 +274,7 @@ final class Store {
     func sleep() {
         active = false
         greeting = false
+        island = false
         left = Date()
         reading += 1
         refreshing += 1
@@ -487,7 +511,7 @@ final class Store {
     }
 
     private func show(_ thread: ChatThread) {
-        guard active, sheet == nil, !talking, watching == nil else { return }
+        guard active, sheet == nil, !talking, !island, watching == nil else { return }
         banner = thread
         Haptics.landed()
         bannerTimer?.cancel()

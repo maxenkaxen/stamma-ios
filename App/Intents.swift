@@ -15,6 +15,19 @@ struct TalkIntent: AppIntent {
     }
 }
 
+/// Datorn, tv:n och Duet i en egen ö. Trycker man en gång till görs nästa steg, till exempel att kasta bubblan.
+struct IslandIntent: AppIntent {
+    static let title: LocalizedStringResource = "Öppna ön"
+    static let description = IntentDescription("Väck datorn och tv:n, eller kasta bilden mellan dem.")
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        LocalAlerts.startIsland()
+        return .result()
+    }
+}
+
 struct AskIntent: AppIntent {
     static let title: LocalizedStringResource = "Skicka till Duet"
     static let description = IntentDescription("Skickar en text till Allt utan att öppna appen.")
@@ -54,6 +67,7 @@ struct NewsIntent: AppIntent {
 
 struct DuetShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: IslandIntent(), phrases: ["Öppna ön i \(.applicationName)"], shortTitle: "Ön", systemImageName: "tv.and.mediabox")
         AppShortcut(intent: RightNowIntent(), phrases: ["Vad är nytt i \(.applicationName)", "Just nu i \(.applicationName)"], shortTitle: "Just nu", systemImageName: "rectangle.topthird.inset.filled")
         AppShortcut(intent: TalkIntent(), phrases: ["Prata med \(.applicationName)", "Starta \(.applicationName)"], shortTitle: "Prata", systemImageName: "waveform")
         AppShortcut(intent: AskIntent(), phrases: ["Skicka till \(.applicationName)"], shortTitle: "Skicka text", systemImageName: "text.bubble")

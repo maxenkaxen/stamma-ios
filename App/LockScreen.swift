@@ -68,6 +68,17 @@ enum LocalAlerts {
         return talk
     }
 
+    private static var island = false
+    static func startIsland() {
+        island = true
+        NotificationCenter.default.post(name: .stammaLink, object: nil)
+    }
+
+    static func takeIsland() -> Bool {
+        defer { island = false }
+        return island
+    }
+
     static func takeLink() -> URL? {
         defer { pending = nil }
         return pending

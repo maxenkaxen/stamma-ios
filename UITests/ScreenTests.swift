@@ -65,6 +65,35 @@ import XCTest
         shot("34-last")
     }
 
+    /// Duets egen ö: väck tv:n, lyft ut bilden, kasta den och svep ner till Duet.
+    func testIsland() {
+        app.launchArguments = ["-demo", "-vy", "hemma"]
+        app.launch()
+        let any = app.descendants(matching: .any)
+        let tv = any["skarm-tv"].firstMatch
+        XCTAssert(tv.waitForExistence(timeout: 60))
+        sleep(3)
+        shot("50-hemma")
+        tv.tap()
+        shot("51-vacker")
+        XCTAssert(any.matching(NSPredicate(format: "label == %@", "Tv:n. Byt till tv:n")).firstMatch.waitForExistence(timeout: 8))
+        shot("52-vaken")
+        tv.tap()
+        let bubble = any["bubbla"].firstMatch
+        XCTAssert(bubble.waitForExistence(timeout: 4))
+        sleep(2)
+        shot("53-bubbla")
+        bubble.swipeUp(velocity: .fast)
+        XCTAssert(any.matching(NSPredicate(format: "label == %@", "Tv:n. Visar nu")).firstMatch.waitForExistence(timeout: 6))
+        sleep(1)
+        shot("54-framme")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)))
+        XCTAssert(tv.waitForNonExistence(timeout: 5))
+        sleep(1)
+        shot("55-duet")
+        XCTAssert(any["figur"].firstMatch.exists)
+    }
+
     /// Kortet på åtgärdsknappen, kört på riktigt genom Genvägar. Simulatorn har ingen åtgärdsknapp.
     func testXRightNow() {
         app.launchArguments = ["-demo", "-vy", "justnu"]

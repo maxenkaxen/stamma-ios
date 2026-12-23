@@ -22,6 +22,7 @@ final class Demo: Backend {
     private var running: [String: Task<Void, Never>] = [:]
     private var count = 0
     private var page = DemoPage()
+    private var house = HomeState(dator: .init(ip: "192.0.2.10", mac: "02:00:00:00:00:01", vaken: true), tv: .init(ip: "192.0.2.11", mac: "02:00:00:00:00:02"), visar: .dator, finns: true)
 
     init() {
         let now = Clock.now
@@ -457,6 +458,19 @@ final class Demo: Backend {
 
     func picture(_ thread: String) async throws -> Data { page.jpeg() }
 
+    func rightNow() async throws -> RightNow { .demo }
+    func home() async throws -> HomeState { house }
+    func home(do command: String) async throws -> HomeState {
+        try await Task.sleep(for: .milliseconds(command == "tv-pa" ? 1900 : 700))
+        switch command {
+        case "tv-pa": house.tv.vaken = true
+        case "till-tv": house.visar = .tv
+        default: house.visar = .dator
+        }
+        return house
+    }
+    func homePicture() async throws -> Data { DemoPage.desktop() }
+
     func frames(_ thread: String) async -> AsyncThrowingStream<Data, Error> {
         let id = UUID()
         let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingNewest(2))
@@ -481,6 +495,27 @@ struct DemoPage {
     var focused = false
     var touch: CGPoint?
     var done = false
+
+    /// En påhittad datorskärm.
+    @MainActor static func desktop() -> Data {
+        let size = CGSize(width: 960, height: 540)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.85) { context in
+            let colors = [UIColor(red: 0.1, green: 0.2, blue: 0.45, alpha: 1).cgColor, UIColor(red: 0.9, green: 0.5, blue: 0.42, alpha: 1).cgColor]
+            if let sky = CGGradient(colorsSpace: nil, colors: colors as CFArray, locations: [0, 1]) {
+                context.cgContext.drawLinearGradient(sky, start: .zero, end: CGPoint(x: 300, y: 540), options: [])
+            }
+            let page = DemoPage()
+            page.box(CGRect(x: 90, y: 60, width: 500, height: 390), .white)
+            page.box(CGRect(x: 90, y: 60, width: 500, height: 44), UIColor(white: 0.9, alpha: 1))
+            page.write("Resan till Rom", 120, 130, 40, .bold)
+            for i in 0..<6 { page.box(CGRect(x: 120, y: 200 + CGFloat(i) * 38, width: i % 3 == 2 ? 260 : 430, height: 16), UIColor(white: 0.84, alpha: 1)) }
+            page.box(CGRect(x: 540, y: 190, width: 340, height: 270), UIColor(red: 0.13, green: 0.32, blue: 0.24, alpha: 1))
+            page.write("18:40", 600, 270, 76, .semibold, .white)
+            page.box(CGRect(x: 300, y: 488, width: 360, height: 40), UIColor(white: 1, alpha: 0.65))
+        }
+    }
 
     @MainActor func jpeg() -> Data {
         let size = CGSize(width: 390, height: 720)
