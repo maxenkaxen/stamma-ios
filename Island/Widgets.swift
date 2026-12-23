@@ -173,6 +173,16 @@ struct TalkControl: ControlWidget {
     }
 }
 
+struct LookControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "se.stamma.kamera") {
+            ControlWidgetButton(action: LookIntent()) { Label("Duets kamera", systemImage: "camera.viewfinder") }
+        }
+        .displayName("Duets kamera")
+        .description("Ta en bild, så berättar Duet vad det är.")
+    }
+}
+
 struct InterpretControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "se.stamma.tolken") {

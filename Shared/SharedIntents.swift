@@ -63,6 +63,21 @@ struct InterpretIntent: AppIntent {
     }
 }
 
+/// Rikta, tryck och få veta vad det är.
+struct LookIntent: AppIntent {
+    static let title: LocalizedStringResource = "Visa Duet något"
+    static let description = IntentDescription("Öppnar kameran. Duet berättar vad det är, översätter eller räknar.")
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        #if !EXTENSION
+        LocalAlerts.startLooking()
+        #endif
+        return .result()
+    }
+}
+
 /// Öppnar tråden Allt med tangentbordet framme.
 struct WriteIntent: AppIntent {
     static let title: LocalizedStringResource = "Skriv till Duet"

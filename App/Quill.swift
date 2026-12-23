@@ -16,8 +16,10 @@ struct Quill: View {
     }
 }
 
-/// Fjädern vid bubblans hörn medan orden kommer.
+/// Fjädern som följer orden medan de kommer.
 struct QuillTip: View {
+    /// Spetsens plats i rutan.
+    static let nib = CGPoint(x: 5, y: 41)
     @Environment(\.accessibilityReduceMotion) private var calm
 
     var body: some View {
@@ -83,7 +85,7 @@ enum QuillPainter {
 
     static func tip(in context: GraphicsContext, at t: Double) {
         var small = context
-        small.translateBy(x: 5, y: 41)
+        small.translateBy(x: QuillTip.nib.x, y: QuillTip.nib.y)
         small.scaleBy(x: 0.82, y: 0.82)
         let nib = CGPoint(x: 1.6 * sin(t * 7), y: -1.5 * abs(sin(t * 10.5)))
         let tilt: Double = 0.1 * sin(t * 8.4) + 0.05 * sin(t * 5.1)

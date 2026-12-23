@@ -22,7 +22,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CADisableMinimumFrameDurationOnPhone: true
-        NSCameraUsageDescription: Du kan ta en bild och skicka den till Duet.
+        NSCameraUsageDescription: Du kan visa Duet något, så berättar han vad det är.
         NSCalendarsFullAccessUsageDescription: Duet läser titel, tid och plats, så att det kan planera din dag.
         NSCalendarsWriteOnlyAccessUsageDescription: Duet lägger bara in det du själv trycker på.
         NSLocalNetworkUsageDescription: Duet väcker datorn och tv:n hemma när du trycker på dem.
@@ -44,7 +44,7 @@ targets:
           - { UIApplicationShortcutItemType: skriv, UIApplicationShortcutItemTitle: Skriv, UIApplicationShortcutItemIconSymbolName: square.and.pencil }
           - { UIApplicationShortcutItemType: prata, UIApplicationShortcutItemTitle: Prata, UIApplicationShortcutItemIconSymbolName: waveform }
           - { UIApplicationShortcutItemType: tolken, UIApplicationShortcutItemTitle: Tolken, UIApplicationShortcutItemIconSymbolName: translate }
-          - { UIApplicationShortcutItemType: on, UIApplicationShortcutItemTitle: Ön, UIApplicationShortcutItemIconSymbolName: tv.and.mediabox }
+          - { UIApplicationShortcutItemType: kamera, UIApplicationShortcutItemTitle: Kamera, UIApplicationShortcutItemIconSymbolName: camera.viewfinder }
         UILaunchScreen:
           UIColorName: Start
     settings:

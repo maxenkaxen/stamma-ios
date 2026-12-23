@@ -104,6 +104,17 @@ enum LocalAlerts {
         return interpreting
     }
 
+    private static var looking = false
+    static func startLooking() {
+        looking = true
+        NotificationCenter.default.post(name: .stammaLink, object: nil)
+    }
+
+    static func takeLooking() -> Bool {
+        defer { looking = false }
+        return looking
+    }
+
     private static var writing = false
     static func startWriting() {
         writing = true

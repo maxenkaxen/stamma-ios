@@ -877,6 +877,7 @@ struct Calling: ViewModifier {
                 store.watching = nil
                 store.talking = false
                 store.interpreting = false
+                store.looking = false
                 store.island = false
                 store.tappedAway += 1
             }

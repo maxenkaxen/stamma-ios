@@ -146,6 +146,30 @@ import XCTest
         shot("22-klar")
     }
 
+    /// Bilden tas, öglan sveper och svaret skrivs under.
+    func testCamera() {
+        app.launchArguments = ["-demo", "-vy", "kamera"]
+        app.launch()
+        let shutter = app.descendants(matching: .any)["avtryckare"].firstMatch
+        XCTAssert(shutter.waitForExistence(timeout: 60))
+        Thread.sleep(forTimeInterval: 0.8)
+        shot("50-kamera")
+        shutter.tap()
+        for name in ["51-svep", "52-svep", "53-svep", "54-svar"] {
+            Thread.sleep(forTimeInterval: 0.35)
+            shot(name)
+        }
+        let again = app.buttons["Ta en ny bild"].firstMatch
+        XCTAssert(again.waitForExistence(timeout: 12))
+        Thread.sleep(forTimeInterval: 5)
+        shot("55-svar")
+        again.tap()
+        XCTAssert(shutter.waitForExistence(timeout: 5))
+        app.buttons["Stäng kameran"].firstMatch.tap()
+        XCTAssert(app.descendants(matching: .any)["skriv"].firstMatch.waitForExistence(timeout: 5))
+        shot("56-chatten")
+    }
+
     /// Korta svar kommer på en gång. Hela meningen ska fram varje gång.
     func testQuickAnswersAreWhole() {
         open()

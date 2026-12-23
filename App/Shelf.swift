@@ -48,6 +48,8 @@ struct Draft: Codable, Equatable {
     var photos: [Blob] = []
     var files: [PickedFile] = []
     var reply: Message?
+    /// Från kameran. Då svarar Duet direkt med det viktigaste.
+    var camera: Bool?
     var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attached == 0 }
     var attached: Int { photos.count + files.count }
     /// Utan bilagor vars innehåll har försvunnit ur telefonen.
@@ -78,6 +80,7 @@ struct Outgoing: Codable, Equatable, Identifiable {
         if !draft.files.isEmpty { body["files"] = draft.files.map { ["name": $0.name, "data": $0.blob.data.base64EncodedString()] } }
         if let reply = draft.reply?.id { body["replyTo"] = reply }
         if let doc { body["docId"] = doc }
+        if draft.camera == true { body["kamera"] = true }
         return body
     }
 

@@ -41,6 +41,7 @@ struct RootView: View {
         .fullScreenCover(isPresented: $store.talking) { TalkView(store: store) }
         .modifier(Showing(store: store))
         .modifier(Interpreting(store: store))
+        .modifier(Looking(store: store))
         .modifier(Calling(store: store))
     }
 
@@ -148,7 +149,7 @@ struct ChatPage: View {
 
     /// Något annat ligger över eller tar plats, så då är hälsningen över.
     private var covered: Bool {
-        store.menuOpen || store.talking || store.interpreting || store.sheet != nil || store.watching != nil || !store.draft.empty
+        store.menuOpen || store.talking || store.interpreting || store.looking || store.sheet != nil || store.watching != nil || !store.draft.empty
             || store.draft.reply != nil || held != nil
     }
 
@@ -279,7 +280,7 @@ private struct ChatList: View {
     /// Prickarna och fjädern, tills första ordet kommer.
     private var waiting: Bool {
         guard store.here?.busy == true, let last = store.list?.last else { return false }
-        return last.mine || last.state == "retried" || (last.sort == .approve && last.state != nil)
+        return last.mine || (last.streaming && last.text.isEmpty) || last.state == "retried" || (last.sort == .approve && last.state != nil)
     }
 
     private var olderButton: some View {
