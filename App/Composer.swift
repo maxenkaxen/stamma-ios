@@ -8,9 +8,6 @@ struct Composer: View {
     @FocusState private var focused: Bool
     @State private var picked: [PhotosPickerItem] = []
     @State private var choosing = false
-    @State private var camera = false
-    @State private var cameraSession = 0
-    @State private var reading = false
     @State private var places = PlaceFinder()
     @State private var placing: Task<Void, Never>?
     @State private var picking = false
@@ -30,10 +27,10 @@ struct Composer: View {
                 mainButton
             }
         }
-        .padding(3)
-        .glassEffect(.regular, in: .rect(cornerRadius: 25))
+        .padding(4)
+        .glassEffect(.regular, in: .rect(cornerRadius: 26))
         // Kort i vila, hela bredden när man skriver.
-        .padding(.horizontal, resting ? 46 : 12)
+        .padding(.horizontal, resting ? 36 : 12)
         .padding(.top, 6)
         .padding(.bottom, 6)
         .animation(Look.glide, value: resting)
@@ -47,20 +44,10 @@ struct Composer: View {
         .photosPicker(isPresented: $choosing, selection: $picked, maxSelectionCount: max(1, FilePick.most - store.draft.attached), matching: .images)
         .onChange(of: picked) { load() }
         .modifier(FilePickers(store: store, thread: destination, picking: $picking, scanning: $scanning))
-        .fullScreenCover(isPresented: $camera) {
-            CameraView { image in
-                guard camera else { return }
-                camera = false
-                defer { reading = false }
-                guard cameraSession == store.session, let image else { return }
-                guard let data = Self.shrink(image) else { return store.say("Den bilden går inte att läsa.") }
-                keep(Blob(data))
-            }
-            .ignoresSafeArea()
-        }
         .onChange(of: store.at) { stopInput() }
         .onChange(of: store.talking) { if store.talking { stopInput(); focused = false } }
         .onChange(of: store.interpreting) { if store.interpreting { stopInput(); focused = false } }
+        .onChange(of: store.looking) { if store.looking { stopInput(); focused = false } }
         .onChange(of: Phone.shared.live) { if Phone.shared.live { stopInput() } }
         .onDisappear { stopInput() }
         .onChange(of: store.draft.reply?.id) { if store.draft.reply != nil { focused = true } }
@@ -72,7 +59,7 @@ struct Composer: View {
             Task {
                 // Tangentbordet kommer inte fram medan ett ark stängs eller appen öppnas.
                 try? await Task.sleep(for: .milliseconds(400))
-                if !store.interpreting, !store.talking { focused = true }
+                if !store.interpreting, !store.talking, !store.looking { focused = true }
             }
         }
     }
@@ -88,31 +75,22 @@ struct Composer: View {
 
     private var plus: some View {
         Menu {
-            let canShoot = UIImagePickerController.isSourceTypeAvailable(.camera)
             Section {
+                Button("Kamera", systemImage: "camera.viewfinder") { store.look(here: true) }
                 Button("Ring Duet", systemImage: "phone") { Phone.shared.dial(store.at, demo: store.isDemo) }
                 Button("Tolken", systemImage: "translate") { store.interpret() }
-                if canShoot { Button("Översätt en skylt eller meny", systemImage: "text.viewfinder") { shoot(reading: true) }.disabled(full) }
             }
             Button("Välj bilder", systemImage: "photo.on.rectangle") { destination = store.at; choosing = true }.disabled(full)
-            if canShoot { Button("Ta en bild", systemImage: "camera") { shoot(reading: false) }.disabled(full) }
             Button("Min plats", systemImage: "location") { place() }.disabled(placing != nil)
             Button("Välj filer", systemImage: "doc") { destination = store.at; picking = true }.disabled(full)
             if ScanView.works { Button("Skanna papper", systemImage: "doc.viewfinder") { destination = store.at; scanning = true }.disabled(full) }
         } label: {
-            Image(systemName: "plus").font(.system(size: 20, weight: .medium)).frame(width: 44, height: 44).contentShape(.rect)
+            Glyph(kind: .plus).foregroundStyle(Look.muted).frame(width: 44, height: 44).contentShape(.rect)
         }
-        .foregroundStyle(Look.ink)
+        // Plus och mikrofon sitter tätt, 37 punkter mellan mitten och mitten.
+        .padding(.trailing, -7)
         .accessibilityLabel("Lägg till bild eller fil")
-        .accessibilityHint("Öppnar också Tolken och Min plats")
-    }
-
-    private func shoot(reading: Bool) {
-        stopInput()
-        destination = store.at
-        cameraSession = store.session
-        self.reading = reading
-        camera = true
+        .accessibilityHint("Öppnar också kameran, Tolken och Min plats")
     }
 
     /// Skrivs i fältet i stället för att skickas, så att man kan fråga något om platsen.
@@ -136,25 +114,15 @@ struct Composer: View {
         }
     }
 
-    private func keep(_ photo: Blob) {
-        let before = store.drafts[destination] ?? Draft()
-        store.attach(photo, name: nil, to: destination)
-        guard reading, destination == store.at, store.draft.photos.count > before.photos.count else { return }
-        let ask = "Översätt det som står på bilden till svenska."
-        if before.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { store.draft.text = ask }
-        // Hade man redan börjat skriva något får man skicka det själv.
-        if before.empty, before.reply == nil { store.send() }
-    }
-
     private var field: some View {
-        TextField("Meddela Duet", text: $store.draft.text, axis: .vertical)
+        TextField("Meddela Duet", text: $store.draft.text, prompt: Text("Meddela Duet").foregroundStyle(Look.muted), axis: .vertical)
             .font(Look.sans(17))
             .foregroundStyle(Look.ink)
             .tint(Look.accent)
             .lineLimit(1...6)
             .focused($focused)
             .padding(.vertical, 11)
-            .padding(.leading, 17)
+            .padding(.leading, 15)
             .frame(minHeight: 44)
             .accessibilityIdentifier("skriv")
     }
@@ -164,10 +132,7 @@ struct Composer: View {
             Haptics.tap()
             dictate()
         } label: {
-            Image(systemName: dictation.on ? "mic.fill" : "mic")
-                .font(.system(size: 19))
-                .foregroundStyle(dictation.on ? Look.accent : Look.ink)
-                .symbolEffect(.pulse, isActive: dictation.on)
+            MicGlyph(on: dictation.on)
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
@@ -377,11 +342,9 @@ struct MorphKey: View {
                 .fill(Look.ink)
                 .scaleEffect(role == .mic ? 0.15 : 1)
                 .opacity(role == .mic ? 0 : 1)
-            icon("mic", size: 19, shown: role == .mic && !listening, still: role == .mic, turn: 80, lift: -8, color: Look.ink)
-            icon("mic.fill", size: 19, shown: role == .mic && listening, still: role == .mic, turn: 80, lift: -8, color: Look.accent)
-                .symbolEffect(.pulse, isActive: role == .mic && listening)
-            icon("arrow.up", size: 18, shown: role == .send, turn: -80, lift: 18, color: Look.onInk)
-            icon("stop.fill", size: 15, shown: role == .stop, turn: 0, lift: 0, color: Look.onInk)
+            icon(MicGlyph(on: listening), shown: role == .mic, turn: 80, lift: -8)
+            icon(symbol("arrow.up", 18), shown: role == .send, turn: -80, lift: 18)
+            icon(symbol("stop.fill", 15), shown: role == .stop, turn: 0, lift: 0)
         }
         .frame(width: 44, height: 44)
         .contentShape(.circle)
@@ -390,12 +353,13 @@ struct MorphKey: View {
         .onChange(of: role) { old, new in if old == .mic, new == .send, !calm { sparks += 1 } }
     }
 
-    /// `still` när bara fyllnaden byts och ikonen ska ligga kvar.
-    private func icon(_ symbol: String, size: CGFloat, shown: Bool, still: Bool = false, turn: Double, lift: CGFloat, color: Color) -> some View {
-        let away = !shown && !still && !calm
-        return Image(systemName: symbol)
-            .font(.system(size: size, weight: .semibold))
-            .foregroundStyle(color)
+    private func symbol(_ name: String, _ size: CGFloat) -> some View {
+        Image(systemName: name).font(.system(size: size, weight: .semibold)).foregroundStyle(Look.onInk)
+    }
+
+    private func icon(_ face: some View, shown: Bool, turn: Double, lift: CGFloat) -> some View {
+        let away = !shown && !calm
+        return face
             .rotationEffect(.degrees(away ? turn : 0))
             .scaleEffect(away ? 0.3 : 1)
             .offset(y: away ? lift : 0)
@@ -404,27 +368,14 @@ struct MorphKey: View {
     }
 }
 
-struct CameraView: UIViewControllerRepresentable {
-    let done: (UIImage?) -> Void
+/// Grå i vila. Orange och ifylld medan den lyssnar, och då andas den.
+struct MicGlyph: View {
+    let on: Bool
+    @Environment(\.accessibilityReduceMotion) private var calm
 
-    func makeCoordinator() -> Coordinator { Coordinator(done) }
-
-    func makeUIViewController(context: Context) -> UIImagePickerController {
-        let picker = UIImagePickerController()
-        picker.sourceType = .camera
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
-
-    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-        let done: (UIImage?) -> Void
-        init(_ done: @escaping (UIImage?) -> Void) { self.done = done }
-
-        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            done(info[.originalImage] as? UIImage)
-        }
-        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { done(nil) }
+    var body: some View {
+        Glyph(kind: .mic, full: on)
+            .foregroundStyle(on ? Look.accent : Look.muted)
+            .phaseAnimator(on && !calm ? [1, 0.45] : [1]) { face, light in face.opacity(light) } animation: { _ in .easeInOut(duration: 0.6) }
     }
 }

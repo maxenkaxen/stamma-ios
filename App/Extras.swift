@@ -16,8 +16,8 @@ struct WidgetPage: View {
                 tile { NowFace(board: board, wide: true) }.aspectRatio(2.12, contentMode: .fit)
                 horizon.aspectRatio(2.12, contentMode: .fit)
                 step("Hemskärmen", "Håll fingret på en tom yta, tryck på Redigera, Lägg till widget och sök på Duet. Svara och bocka av utan att öppna appen. Håll på Horisont och tryck på Redigera för att välja material.", "square.grid.2x2").padding(.top, 14)
-                step("Låsskärmen", "Håll fingret på låsskärmen och tryck på Anpassa. Där går det att ha Duet bredvid klockan.", "lock.iphone")
-                step("Kontrollcenter", "Svep ner från högra hörnet, håll på en tom yta och lägg till Prata, Tolken, Skriv eller Ön. De går också att välja till åtgärdsknappen.", "switch.2")
+                step("Låsskärmen", "Håll fingret på låsskärmen och tryck på Anpassa. Ta bort knappen i hörnet, tryck på plus och välj Duets kamera. Där går det också att ha Duet bredvid klockan.", "lock.iphone")
+                step("Kontrollcenter", "Svep ner från högra hörnet, håll på en tom yta och lägg till Kamera, Prata, Tolken, Skriv eller Ön. De går också att välja till åtgärdsknappen.", "switch.2")
                 step("Dela till Duet", "Tryck på Dela i en annan app och välj Duet. Sidan, bilden eller filen hamnar i tråden du väljer.", "square.and.arrow.up")
             }
             .padding(.horizontal, 20)

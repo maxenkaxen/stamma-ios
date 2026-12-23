@@ -108,6 +108,13 @@ final class FigureMotion {
         turn = 0.04
     }
 
+    /// Den stora öglan över kamerabilden fortsätter i figuren.
+    func take(over turn: Double) {
+        mode = .think
+        energy = 1
+        self.turn = turn - turn.rounded(.down)
+    }
+
     /// Hoppar man över hälsningen ska den lilla figuren inte göra klart öglan.
     func stopGreeting() {
         guard hello > 0 else { return }

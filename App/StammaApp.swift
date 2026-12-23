@@ -54,6 +54,7 @@ struct StammaApp: App {
         if LocalAlerts.takeIsland() { store.showIsland() }
         if LocalAlerts.takeWriting() { store.write() }
         if LocalAlerts.takeInterpreting() { store.interpret() }
+        if LocalAlerts.takeLooking() { store.look() }
     }
 
     /// `stamma://trad/<id>` öppnar en tråd, `stamma://dokument/<id>` ett dokument och `stamma://koppla?…` frågar innan den kopplar.
@@ -98,6 +99,7 @@ struct StammaApp: App {
             case "samtalssidan": store.sheet = .calls
             case "hemma": store.showIsland()
             case "tolken": store.interpret()
+            case "kamera": store.look()
             case "on": LockScreen.shared.demo()
             case "justnu": UserDefaults.standard.set(true, forKey: Glance.demoKey)
             case "svar": LockScreen.shared.demoAnswer()
@@ -128,7 +130,7 @@ final class QuickDelegate: NSObject, UIWindowSceneDelegate {
         switch item.type {
         case "prata": LocalAlerts.startTalking()
         case "tolken": LocalAlerts.startInterpreting()
-        case "on": LocalAlerts.startIsland()
+        case "kamera": LocalAlerts.startLooking()
         default: LocalAlerts.startWriting()
         }
     }

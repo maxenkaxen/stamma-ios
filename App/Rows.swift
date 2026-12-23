@@ -144,6 +144,20 @@ enum BubbleText {
         return out
     }
 
+    /// Det senaste är orange, som blött bläck, och mörknar en bit bakom fjädern.
+    static func wet(_ text: AttributedString, _ reach: Int) -> AttributedString {
+        var dry = text
+        var fresh = AttributedString()
+        for step in 0..<6 where reach > step * 3 && !dry.characters.isEmpty {
+            let start = dry.characters.index(dry.endIndex, offsetBy: -3, limitedBy: dry.startIndex) ?? dry.startIndex
+            var piece = AttributedString(dry[start..<dry.endIndex])
+            piece.foregroundColor = Look.accent.mix(with: Look.ink, by: 1 - Double(reach - step * 3) / Double(Reveal.damp))
+            fresh = piece + fresh
+            dry = AttributedString(dry[dry.startIndex..<start])
+        }
+        return dry + fresh
+    }
+
     /// Klipper vid ett ord, så att halva ord inte blinkar till.
     static func cut(_ text: String, _ count: Int) -> String {
         guard count < text.count else { return text }
@@ -156,6 +170,8 @@ enum BubbleText {
 struct Bubble: View {
     let text: AttributedString
     let mine: Bool
+    /// Fjädern står vid sista ordet.
+    var writing = false
 
     var body: some View {
         Text(text)
@@ -164,9 +180,29 @@ struct Bubble: View {
             .foregroundStyle(Look.ink)
             .tint(Look.blue)
             .fixedSize(horizontal: false, vertical: true)
+            .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
+                GeometryReader { area in
+                    if writing, let end = Self.end(layouts, area) {
+                        QuillTip()
+                            .offset(x: end.x - QuillTip.nib.x + 3, y: end.y - QuillTip.nib.y + 1)
+                            .animation(.spring(response: 0.26, dampingFraction: 0.78), value: end)
+                            // Den lyfter från pappret när allt är skrivet.
+                            .transition(.asymmetric(insertion: .opacity, removal: .offset(x: 14, y: -20).combined(with: .opacity)))
+                    }
+                }
+                .allowsHitTesting(false)
+            }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(mine ? Look.mine : Look.bubble, in: .rect(cornerRadius: Look.round))
+    }
+
+    /// Där sista raden slutar, på linjen som bokstäverna står på.
+    private static func end(_ layouts: [Text.LayoutKey.AnchoredLayout], _ area: GeometryProxy) -> CGPoint? {
+        guard let text = layouts.last, let line = text.layout.last else { return nil }
+        let start = area[text.origin]
+        let box = line.typographicBounds
+        return CGPoint(x: start.x + box.origin.x + box.width, y: start.y + box.origin.y)
     }
 }
 
@@ -202,21 +238,12 @@ private struct TextRow: View {
     }
 
     /// Orden är fortfarande på väg fram.
-    private var writing: Bool { !message.mine && reveal.shown != Int.max }
-
-    /// Fjädern står vid sista raden tills allt är skrivet.
-    @ViewBuilder private var quill: some View {
-        if writing {
-            QuillTip()
-                .offset(x: 33, y: -7)
-                .allowsHitTesting(false)
-                .transition(.scale(scale: 0.3, anchor: .bottomLeading).combined(with: .opacity))
-        }
-    }
+    private var writing: Bool { !message.mine && reveal.shown != Int.max && reveal.wet == Reveal.damp }
 
     private var bubble: some View {
         let text = reveal.shown == Int.max ? message.text : BubbleText.cut(message.text, reveal.shown)
-        return Bubble(text: BubbleText.make(text), mine: message.mine)
+        let ink = BubbleText.make(text)
+        return Bubble(text: message.mine || reveal.shown == Int.max ? ink : BubbleText.wet(ink, reveal.wet), mine: message.mine, writing: writing)
             .scaleEffect(pressed ? 0.97 : 1)
             .animation(Look.spring, value: pressed)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame.value = $0 }
@@ -224,7 +251,6 @@ private struct TextRow: View {
                 Haptics.hold()
                 held = HeldBubble(message: message, frame: frame.value)
             } onPressingChanged: { pressed = $0 }
-            .overlay(alignment: .bottomTrailing) { quill }
             .animation(Look.spring, value: writing)
             .frame(maxWidth: 312, alignment: message.mine ? .trailing : .leading)
             .accessibilityAction(named: "Fler val") { held = HeldBubble(message: message, frame: frame.value) }
@@ -275,6 +301,9 @@ final class Reveal {
     }
 
     private(set) var shown: Int
+    /// Så många tecken bakom fjädern är fortfarande våta. När allt är skrivet torkar de.
+    private(set) var wet = Reveal.damp
+    static let damp = 18
     @ObservationIgnored private var running = false
 
     init(streaming: Bool) { shown = streaming ? 0 : Int.max }
@@ -295,6 +324,10 @@ final class Reveal {
             return true
         }
         if goal?.streaming == true { return true }
+        if goal != nil, shown > 0, wet > 0 {
+            wet -= 2
+            return true
+        }
         shown = Int.max
         return false
     }

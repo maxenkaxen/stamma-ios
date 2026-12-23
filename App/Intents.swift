@@ -48,6 +48,7 @@ struct DuetShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: IslandIntent(), phrases: ["Öppna ön i \(.applicationName)"], shortTitle: "Ön", systemImageName: "tv.and.mediabox")
         AppShortcut(intent: RightNowIntent(), phrases: ["Vad är nytt i \(.applicationName)", "Just nu i \(.applicationName)"], shortTitle: "Just nu", systemImageName: "rectangle.topthird.inset.filled")
+        AppShortcut(intent: LookIntent(), phrases: ["Visa \(.applicationName) något", "Öppna kameran i \(.applicationName)"], shortTitle: "Kamera", systemImageName: "camera.viewfinder")
         AppShortcut(intent: TalkIntent(), phrases: ["Prata med \(.applicationName)", "Starta \(.applicationName)"], shortTitle: "Prata", systemImageName: "waveform")
         AppShortcut(intent: CallIntent(), phrases: ["Ring \(.applicationName)", "Ring upp \(.applicationName)"], shortTitle: "Ring", systemImageName: "phone")
         AppShortcut(intent: InterpretIntent(), phrases: ["Öppna tolken i \(.applicationName)", "Tolka med \(.applicationName)"], shortTitle: "Tolken", systemImageName: "translate")

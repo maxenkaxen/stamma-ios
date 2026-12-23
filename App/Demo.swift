@@ -365,6 +365,12 @@ final class Demo: Backend {
         if threads[thread]?.title == "Ny tråd" { threads[thread]?.title = String(text.prefix(32)) }
         threads[thread]?.updatedAt = message.at
         listener?.yield(ServerEvent(type: "message", message: message))
+        if body["kamera"] as? Bool == true {
+            run(thread) { [self] in
+                try await reply(thread, "**Ett blad i närbild.** Det vita nätet är bladets vattenledningar. Går en gren av hittar vattnet en annan väg, precis som i ett vägnät. Färgen är påhittad, blad är nästan aldrig så här blå.")
+            }
+            return message
+        }
         answer(thread, body["uppdrag"] as? String ?? text, doc: body["docId"] as? String)
         return message
     }
