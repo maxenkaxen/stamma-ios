@@ -335,7 +335,7 @@ final class Store {
         defer { restoring = false }
         if !isDemo {
             if keeping { shelf?.forgetKnown() } else { shelf?.clear() }
-            if keeping { Common.write(nil as [ThreadName]?, ThreadName.file) } else { Common.clear() }
+            if keeping { Common.write(nil as [ThreadTag]?, ThreadTag.file) } else { Common.clear() }
             PictureShelf.clear()
             Keychain.save(nil)
             KeepAwake.shared.rest()
@@ -1072,7 +1072,7 @@ final class Store {
     /// Trådarna som dela-knappen kan välja på. Widgetarna hämtar resten själva.
     private func tellOutside() {
         guard !isDemo, paired else { return }
-        Common.write(ordered.prefix(10).map { ThreadName(id: $0.id, title: $0.title) }, ThreadName.file)
+        Common.write(ordered.prefix(10).map { ThreadTag(id: $0.id, title: $0.title) }, ThreadTag.file)
         WidgetCenter.shared.reloadAllTimelines()
     }
 

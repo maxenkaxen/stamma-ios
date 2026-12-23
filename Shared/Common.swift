@@ -73,7 +73,7 @@ enum Common {
 }
 
 /// Tråden som dela-knappen kan skicka till.
-struct ThreadName: Codable, Equatable, Identifiable {
+struct ThreadTag: Codable, Equatable, Identifiable {
     let id: String
     let title: String
     static let file = "tradar.json"
