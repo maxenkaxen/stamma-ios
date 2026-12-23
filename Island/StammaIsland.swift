@@ -133,7 +133,7 @@ private struct MiniFigure: View {
     }
 
     private func line(_ turn: Double?, _ size: CGFloat) -> some View {
-        Loop(turn: turn)
+        CurlLine(turn: turn)
             .stroke(ink, style: StrokeStyle(lineWidth: size * 0.085, lineCap: .round, lineJoin: .round))
             .frame(width: size, height: size)
     }
@@ -156,23 +156,5 @@ private struct Blink: View {
             .frame(width: size * 7, height: size, alignment: .trailing)
             .frame(width: size, height: size, alignment: .trailing)
             .clipped()
-    }
-}
-
-/// Öglan i ett läge, eller vågen när inget läge är satt.
-private struct Loop: Shape {
-    let turn: Double?
-
-    func path(in rect: CGRect) -> Path {
-        let r = Double(rect.width) / 2
-        let half: Double = r * 0.88
-        var path = Path()
-        for i in 0...90 {
-            let u: Double = half * (Double(i) / 45 - 1)
-            let place: CGPoint = turn.map { Curl.point(u, r: r * 1.2, half: half, turn: $0) } ?? CGPoint(x: u, y: r * 0.13 * sin(u / r * 4))
-            let point = CGPoint(x: Double(rect.midX) + Double(place.x), y: Double(rect.midY) + Double(place.y))
-            if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
-        }
-        return path
     }
 }

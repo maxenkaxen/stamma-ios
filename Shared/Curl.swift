@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
 
 /// En enda ögla. Den bildas till vänster, glider över skivan och löses upp till höger.
 /// Ett helt varv är 1, så att rörelsen kan fortsätta utan skarv.
@@ -24,5 +25,23 @@ enum Curl {
         let x: Double = u + r * 0.235 * turnBack * sin(angle)
         let y: Double = r * 0.17 + wave - r * 0.5 * rise * (1 - cos(angle)) / 2
         return CGPoint(x: x, y: y)
+    }
+}
+
+/// Öglan i ett läge, eller vågen när inget läge är satt.
+struct CurlLine: Shape {
+    let turn: Double?
+
+    func path(in rect: CGRect) -> Path {
+        let r = Double(rect.width) / 2
+        let half: Double = r * 0.88
+        var path = Path()
+        for i in 0...90 {
+            let u: Double = half * (Double(i) / 45 - 1)
+            let place: CGPoint = turn.map { Curl.point(u, r: r * 1.2, half: half, turn: $0) } ?? CGPoint(x: u, y: r * 0.13 * sin(u / r * 4))
+            let point = CGPoint(x: Double(rect.midX) + Double(place.x), y: Double(rect.midY) + Double(place.y))
+            if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+        }
+        return path
     }
 }
