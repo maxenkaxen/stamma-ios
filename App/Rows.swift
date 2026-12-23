@@ -306,7 +306,11 @@ struct RemotePicture: View {
     let path: String
     @Environment(\.backend) private var backend
     @State private var image: UIImage?
-    private static let cache = NSCache<NSString, UIImage>()
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 32_000_000
+        return cache
+    }()
 
     static func clearCache() { cache.removeAllObjects() }
 
@@ -334,11 +338,13 @@ struct RemotePicture: View {
             if real { data = await PictureShelf.load(path) }
             if data == nil {
                 data = try? await backend?.file(path)
-                if real, let data { PictureShelf.save(data, path) }
+                if real, let data, !Task.isCancelled { PictureShelf.save(data, path) }
             }
         }
-        guard let data, let found = await UIImage(data: data)?.byPreparingForDisplay(), !Task.isCancelled else { return }
-        if !path.hasPrefix("data:") { Self.cache.setObject(found, forKey: key) }
+        guard let data, !Task.isCancelled,
+              let found = await Task.detached(priority: .userInitiated, operation: { FilePick.thumbnail(data, size: 960) }).value,
+              !Task.isCancelled else { return }
+        if !path.hasPrefix("data:") { Self.cache.setObject(found, forKey: key, cost: Int(found.size.width * found.size.height) * 4) }
         image = found
     }
 }

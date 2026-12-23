@@ -374,7 +374,10 @@ private struct DocSheet: View {
         .presentationDragIndicator(.visible)
         .animation(Look.spring, value: asking)
         .fullScreenCover(isPresented: $big) { BigText(lines: BigText.lines(of: doc?.text ?? "")) { big = false } }
-        .sheet(item: $paper) { ShareSheet(items: [$0.url]).presentationDetents([.medium, .large]) }
+        .sheet(item: $paper) { shared in
+            ShareSheet(items: [shared.url]).presentationDetents([.medium, .large])
+                .onDisappear { Peek.remove([shared.url]) }
+        }
     }
 
     private func bar(_ doc: Doc?) -> some View {
@@ -471,6 +474,7 @@ private struct DocSheet: View {
 private struct ThreadSheet: View {
     let store: Store
     @State private var name = ""
+    @State private var original: ChatThread?
     @State private var sure = false
     @Environment(\.dismiss) private var dismiss
 
@@ -485,7 +489,7 @@ private struct ThreadSheet: View {
                         Section("Namn") {
                             TextField("Namn", text: $name)
                                 .submitLabel(.done)
-                                .onSubmit { store.rename(name) }
+                                .onSubmit { save() }
                         }
                     }
                     if let thread {
@@ -532,13 +536,19 @@ private struct ThreadSheet: View {
         .presentationBackground(Look.page)
         .presentationDetents([.medium, .large])
         .presentationCornerRadius(34)
-        .onAppear { name = thread?.title ?? "" }
-        .onDisappear { if !name.isEmpty { store.rename(name) } }
+        .onAppear { original = thread; name = thread?.title ?? "" }
+        .onDisappear { save() }
         .task(id: sure) {
             guard sure else { return }
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
             sure = false
         }
+    }
+
+    private func save() {
+        guard let original, original.title != name else { return }
+        store.rename(name, in: original.id)
+        self.original = store.threads[original.id]
     }
 }
 
@@ -566,7 +576,7 @@ private struct SettingsSheet: View {
                     Section {
                         NavigationLink { WidgetPage() } label: { Label("Widgetar och genvägar", systemImage: "square.grid.2x2") }
                         NavigationLink { DevicesPage(store: store) } label: { Label("Fler enheter", systemImage: "laptopcomputer.and.iphone") }
-                        NavigationLink { WatchPage() } label: { Label("Klockan", systemImage: "applewatch") }
+                        NavigationLink { WatchPage() } label: { Label("Klockan", systemImage: "applewatch") }.disabled(store.isDemo)
                     }
                     quota
                     Section {
@@ -690,6 +700,7 @@ private struct SettingsSheet: View {
             LabeledContent("Bark", value: store.barkOn ? "Kopplad" : "Inte kopplad")
             Button(store.barkOn ? "Öppna guiden för Bark igen" : "Koppla Bark") { store.openBarkGuide { openURL($0) } }
             Toggle("Håll Duet vaken", isOn: Binding(get: { KeepAwake.shared.on }, set: { KeepAwake.shared.set($0) }))
+                .disabled(store.isDemo)
             if KeepAwake.shared.on, let contact = KeepAwake.shared.contact {
                 LabeledContent("Senaste kontakt i bakgrunden", value: Clock.time(contact.timeIntervalSince1970 * 1000))
             }

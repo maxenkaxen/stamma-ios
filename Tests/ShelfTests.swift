@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import Stamma
 
@@ -8,6 +9,14 @@ private final class FakeServer: Backend {
     /// Tar emot, men svaret kommer aldrig fram.
     var losesReply = false
     var refuses: String?
+    var failures: [String: ServerError] = [:]
+    var attempts: [String] = []
+    var afterSend: ((Message) async throws -> Void)?
+    var onOpen: ((String) async -> ThreadPage?)?
+    var around: ThreadPage?
+    var onSave: (() throws -> Void)?
+    var onZone: ((String) async throws -> Void)?
+    var hasTrip = true
     var received: [[String: Any]] = []
     var zones: [String] = []
     var saves: [String] = []
@@ -17,35 +26,46 @@ private final class FakeServer: Backend {
 
     private func reach() throws { if !online { throw ServerError.unreachable } }
 
+    func emit(_ event: ServerEvent) { listeners.forEach { $0.yield(event) } }
+
     func drop() {
         online = false
         listeners.forEach { $0.finish(throwing: ServerError.unreachable) }
         listeners = []
     }
 
-    private var threads: [ChatThread] {
+    var threads: [ChatThread] {
         [ChatThread(id: "allt", title: "Allt", main: true, busy: false, status: nil, unread: 0, needs: false, updatedAt: 900, last: "Hej"),
          ChatThread(id: "a", title: "Resan", main: false, busy: false, status: nil, unread: 0, needs: false, updatedAt: stored.last?.at ?? 0, last: "Här är listan")]
+            .filter { hasTrip || $0.main }
     }
 
     func state() async throws -> Snapshot {
         try reach()
         return Snapshot(threads: threads, memory: [], settings: Settings(name: "Kim", zon: zones.last ?? "Europe/Stockholm"), usage: nil, datorer: [],
-                        fickan: ["a.lista"], fickdokument: [doc])
+                        fickan: hasTrip ? ["a.lista"] : [], fickdokument: hasTrip ? [doc] : [])
     }
     func open(_ thread: String, before: Double?) async throws -> ThreadPage {
         try reach()
-        return ThreadPage(thread: threads.first { $0.id == thread }!, messages: thread == "a" ? stored : [], docs: thread == "a" ? [doc] : [], more: false)
+        if let page = await onOpen?(thread) { return page }
+        guard let found = threads.first(where: { $0.id == thread }) else { throw ServerError.refused(404, "Borta") }
+        return ThreadPage(thread: found, messages: stored.filter { $0.threadId == thread }, docs: thread == "a" ? [doc] : [], more: false)
     }
-    func open(_ thread: String, around message: String) async throws -> ThreadPage { try await open(thread, before: nil) }
+    func open(_ thread: String, around message: String) async throws -> ThreadPage {
+        if let around { return around }
+        return try await open(thread, before: nil)
+    }
     func send(_ thread: String, _ body: [String: Any]) async throws -> Message {
+        attempts.append(body["clientId"] as? String ?? "")
         try reach()
+        if let failure = failures[thread] { throw failure }
         if let refuses { throw ServerError.refused(400, refuses) }
         let client = body["clientId"] as? String
         if let old = stored.first(where: { $0.clientId == client }) { return old }
         received.append(body)
         let message = Message(id: "s\(received.count)", threadId: thread, role: "me", at: Clock.now, text: body["text"] as? String ?? "", clientId: client)
         stored.append(message)
+        try await afterSend?(message)
         if losesReply {
             losesReply = false
             throw ServerError.unreachable
@@ -54,6 +74,7 @@ private final class FakeServer: Backend {
     }
     func save(doc id: String, text: String, version: Int) async throws -> Doc? {
         try reach()
+        try onSave?()
         guard version == doc.version else { throw ServerError.refused(409, "Ändrat.") }
         saves.append(text)
         doc.text = text
@@ -62,7 +83,10 @@ private final class FakeServer: Backend {
     }
     func change(_ settings: [String: Any]) async throws {
         try reach()
-        if let zone = settings["zon"] as? String { zones.append(zone) }
+        if let zone = settings["zon"] as? String {
+            try await onZone?(zone)
+            zones.append(zone)
+        }
     }
     func events() async throws -> AsyncThrowingStream<ServerEvent, Error> {
         try reach()
@@ -106,7 +130,10 @@ final class ShelfTests: XCTestCase {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("prov-" + UUID().uuidString)
         shelf = Shelf(folder: folder)
     }
-    override func tearDown() async throws { try? FileManager.default.removeItem(at: folder) }
+    override func tearDown() async throws {
+        shelf.flush()
+        try? FileManager.default.removeItem(at: folder)
+    }
 
     private func until(_ what: String, _ ready: () -> Bool) async throws {
         for _ in 0..<250 {
@@ -265,6 +292,555 @@ final class ShelfTests: XCTestCase {
         XCTAssertEqual(DocText.apply([Tick(doc: "d", label: "Bröd", nth: 0, on: false)], to: "- [x] Bröd"), "- [ ] Bröd")
     }
 
+    func testOlderShelfKeepsDraftAndClientID() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let old = #"{"home":"","drafts":{"allt":{"text":"Hej"}},"outbox":[{"id":"c1","thread":"a","at":1,"draft":{"text":"Fråga"}}]}"#
+        try Data(old.utf8).write(to: folder.appendingPathComponent("mitt.json"))
+        let mine = try XCTUnwrap(shelf.mine())
+        XCTAssertEqual(mine.drafts["allt"], Draft(text: "Hej"))
+        XCTAssertEqual(mine.outbox, [Outgoing(id: "c1", thread: "a", at: 1, draft: Draft(text: "Fråga"))])
+        XCTAssertTrue(mine.ticks.isEmpty)
+    }
+
+    func testBrokenFilesDoNotDestroyEachOtherOrTheirAttachments() throws {
+        let photo = Blob(Data([4, 5]))
+        shelf.save(Shelf.Mine(drafts: ["a": Draft(photos: [photo])]))
+        shelf.flush()
+        try Data("{".utf8).write(to: folder.appendingPathComponent("samtal.json"))
+        XCTAssertNil(shelf.known())
+        XCTAssertEqual(shelf.mine()?.drafts["a"]?.photos.first?.data, photo.data)
+        try Data("{".utf8).write(to: folder.appendingPathComponent("mitt.json"))
+        XCTAssertNil(shelf.mine())
+        shelf.save(Shelf.Mine(drafts: ["a": Draft(text: "Nytt")]))
+        XCTAssertEqual(shelf.mine()?.drafts["a"]?.text, "Nytt")
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        let archive = folder.appendingPathComponent(try XCTUnwrap(names.first { $0.hasPrefix("oläst-") }))
+        XCTAssertEqual(try Data(contentsOf: archive.appendingPathComponent("bilagor/" + photo.name)), photo.data)
+        XCTAssertEqual(try Data(contentsOf: archive.appendingPathComponent("mitt.json")), Data("{".utf8))
+    }
+
+    func testBadAttachmentNeverSendsPartialMessage() async throws {
+        let server = FakeServer()
+        let file = Blob(Data([4, 5]))
+        let item = Outgoing(id: "c1", thread: "allt", at: 2, draft: Draft(text: "Biljett", files: [PickedFile(name: "a.pdf", blob: file)]))
+        shelf.save(Shelf.Mine(outbox: [item, item]))
+        shelf.flush()
+        try Data([1]).write(to: folder.appendingPathComponent("bilagor/" + file.name))
+        let store = Store(backend: server, shelf: shelf)
+        defer { store.sleep() }
+        try await until("samtal öppnat") { store.here != nil }
+        XCTAssertEqual(store.outbox.count, 1)
+        XCTAssertNotNil(store.outbox.first?.problem)
+        store.tryAgain(item.id)
+        await Task.yield()
+        XCTAssertTrue(server.attempts.isEmpty)
+        store.takeBack(item.id)
+        XCTAssertEqual(store.draft, Draft(text: "Biljett"))
+    }
+
+    func testFailedBlobWriteKeepsPreviousShelfAndStopsSend() async throws {
+        let server = FakeServer()
+        shelf.save(Shelf.Mine(drafts: ["allt": Draft(text: "Sparat")]))
+        shelf.flush()
+        try Data([0]).write(to: folder.appendingPathComponent("bilagor"))
+        let store = Store(backend: server, shelf: shelf)
+        defer { store.sleep() }
+        store.draft.photos = [Blob(Data([1, 2]))]
+        store.send()
+        try await until("skrivfel visas") { store.outbox.first?.problem != nil }
+        XCTAssertTrue(server.received.isEmpty)
+        XCTAssertEqual(shelf.mine()?.drafts["allt"]?.text, "Sparat")
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("bilagor"))
+        store.tryAgain(try XCTUnwrap(store.outbox.first?.id))
+        try await until("skickat efter ny skrivning") { store.outbox.isEmpty }
+        XCTAssertEqual(server.received.count, 1)
+    }
+
+    func testTakeBackIsOneSaveEvenBeforeSleep() async throws {
+        let server = FakeServer()
+        server.refuses = "Nej"
+        let store = Store(backend: server, shelf: shelf)
+        defer { store.sleep() }
+        store.draft = Draft(text: "Ångrar", photos: [Blob(Data([8]))])
+        store.send()
+        try await until("avslag") { store.outbox.first?.problem != nil }
+        let row = try XCTUnwrap(store.outbox.first?.id)
+        store.draft.reply = server.stored[0]
+        store.takeBack(row)
+        XCTAssertEqual(store.outbox.count, 1)
+        store.draft.reply = nil
+        store.takeBack(row)
+        let saved = try XCTUnwrap(shelf.mine())
+        XCTAssertEqual(saved.drafts["allt"]?.photos.first?.data, Data([8]))
+        XCTAssertTrue(saved.outbox.isEmpty)
+    }
+
+    func testLoginKeepsQueueButNeverReplaysVoice() async throws {
+        let server = FakeServer()
+        server.failures["allt"] = .login
+        let store = Store(backend: server, shelf: shelf)
+        store.draft.text = "Behåll"
+        store.send()
+        let row = try XCTUnwrap(store.outbox.first?.id)
+        try await until("utloggad") { !store.paired }
+        XCTAssertEqual(shelf.mine()?.outbox.map(\.id), [row])
+        server.failures = [:]
+        let again = Store(backend: server, shelf: shelf)
+        try await until("återkopplad") { again.outbox.isEmpty && again.list != nil }
+        XCTAssertEqual(server.attempts, [row, row])
+        server.failures["allt"] = .login
+        let result = await again.post("Pratat", to: "allt", now: true)
+        XCTAssertNil(result)
+        XCTAssertTrue(shelf.mine()?.outbox.isEmpty ?? true)
+    }
+
+    func testEventConfirmsVoiceBeforeLostReply() async throws {
+        let server = FakeServer()
+        let store = Store(backend: server, shelf: shelf)
+        defer { store.sleep() }
+        try await until("lyssnar") { store.here != nil }
+        var release: CheckedContinuation<Void, Never>?
+        server.afterSend = { [weak server] message in
+            server?.emit(ServerEvent(type: "message", message: message))
+            await withCheckedContinuation { release = $0 }
+            throw ServerError.unreachable
+        }
+        var answer: Message?
+        let task = Task { answer = await store.post("Hör du?", to: "allt", now: true) }
+        try await until("händelsen räcker") { answer != nil }
+        release?.resume()
+        task.cancel()
+        await task.value
+        XCTAssertEqual(answer?.id, "s1")
+        XCTAssertTrue(store.outbox.isEmpty)
+        XCTAssertEqual(store.list?.filter(\.mine).count, 1)
+        XCTAssertTrue(shelf.mine()?.outbox.isEmpty ?? true)
+    }
+
+    func testPageConfirmsMessageWhileSending() async throws {
+        let server = FakeServer()
+        let store = Store(backend: server, shelf: shelf)
+        defer { store.sleep() }
+        try await until("lyssnar") { store.list != nil }
+        var release: CheckedContinuation<Void, Never>?
+        server.afterSend = { _ in await withCheckedContinuation { release = $0 } }
+        store.draft.text = "Bara en"
+        store.send()
+        let row = try XCTUnwrap(store.outbox.first?.id)
+        try await until("på servern") { release != nil }
+        XCTAssertEqual(shelf.mine()?.outbox.first?.id, row)
+        store.takeBack(row)
+        XCTAssertTrue(store.draft.empty)
+        server.afterSend = nil
+        await store.post("Nästa", to: "allt")
+        store.go("allt")
+        try await until("sidan bekräftar") { store.outbox.isEmpty }
+        server.emit(ServerEvent(type: "message", message: server.stored.first { $0.clientId == row }))
+        release?.resume()
+        await Task.yield()
+        XCTAssertEqual(store.list?.map(\.text), ["Bara en", "Nästa"])
+        XCTAssertEqual(server.attempts.filter { $0 == row }.count, 1)
+    }
+
+    func testOneThreadWaitsInOrderWhileAnotherGetsThrough() async throws {
+        for status in [400, 409, 413, 500] {
+            let server = FakeServer()
+            server.failures["a"] = .refused(status, "Nej")
+            let store = Store(backend: server, shelf: nil)
+            defer { store.sleep() }
+            await store.post("Först", to: "a")
+            await store.post("Sedan", to: "a")
+            await store.post("Oberoende", to: "allt")
+            try await until("Allt framme") { server.received.count == 1 }
+            let row = try XCTUnwrap(store.outbox.first?.id)
+            XCTAssertEqual(store.outbox.map(\.draft.text), ["Först", "Sedan"])
+            XCTAssertEqual(store.journey(row), status == 500 ? .waiting : .refused("Nej"))
+            for _ in 0..<20 {
+                server.emit(ServerEvent(type: "delta"))
+                store.deliver()
+            }
+            try await Task.sleep(for: .milliseconds(80))
+            XCTAssertEqual(server.attempts.count, 2)
+            server.failures = [:]
+            store.tryAgain(row)
+            try await until("båda framme") { store.outbox.isEmpty }
+            XCTAssertEqual(server.received.compactMap { $0["text"] as? String }, ["Oberoende", "Först", "Sedan"])
+            XCTAssertEqual(server.attempts.filter { $0 == row }.count, 2)
+        }
+    }
+
+    func testDeletedThreadRescuesDraftAndQueueWithoutSendingToAllt() async throws {
+        let server = FakeServer()
+        server.failures["a"] = .refused(413, "Nej")
+        let store = Store(backend: server, shelf: shelf)
+        try await until("tråden") { store.threads["a"] != nil }
+        store.go("a")
+        await store.post("Köad", to: "a")
+        store.draft.text = "Påbörjad"
+        try await until("avslag") { store.outbox.first?.problem != nil }
+        server.hasTrip = false
+        server.emit(ServerEvent(type: "thread-gone", id: "a"))
+        try await until("räddat") { store.at == "allt" && store.outbox.count == 2 }
+        store.sleep()
+        let again = Store(backend: server, shelf: shelf)
+        defer { again.sleep() }
+        try await until("hämtat") { again.settings.name == "Kim" }
+        XCTAssertEqual(again.list?.filter(\.mine).map(\.text), ["Köad", "Påbörjad"])
+        let row = try XCTUnwrap(again.outbox.first?.id)
+        again.tryAgain(row)
+        again.takeBack(row)
+        XCTAssertEqual(again.draft.text, "Köad")
+        XCTAssertTrue(server.received.isEmpty)
+    }
+
+    func testDeletedWhileClosedAndDraftBeyondFortyThreads() async throws {
+        let server = FakeServer()
+        let store = Store(backend: server, shelf: shelf)
+        try await until("tråden") { store.threads["a"] != nil }
+        store.drafts["a"] = Draft(text: "Resan")
+        for index in 1...45 {
+            let thread = ChatThread(id: "ny\(index)", title: "Ny", main: false, busy: false, status: nil, unread: 0,
+                                    needs: false, updatedAt: 5000, last: "")
+            server.emit(ServerEvent(type: "thread", thread: thread))
+        }
+        try await until("många trådar") { store.threads.count > 46 }
+        store.sleep()
+        server.hasTrip = false
+        let again = Store(backend: server, shelf: shelf)
+        defer { again.sleep() }
+        XCTAssertNotNil(again.threads["a"])
+        try await until("räddad") { again.outbox.first?.removed == true }
+        XCTAssertEqual(again.list?.last?.text, "Resan")
+        XCTAssertTrue(server.received.isEmpty)
+    }
+
+    func testLatePrefetchAfterSleepIsIgnored() async throws {
+        let server = FakeServer()
+        let page = try await server.open("a", before: nil)
+        var release: CheckedContinuation<ThreadPage?, Never>?
+        server.onOpen = { thread in
+            guard thread == "a" else { return nil }
+            return await withCheckedContinuation { release = $0 }
+        }
+        let store = Store(backend: server, shelf: shelf)
+        try await until("hämtning pågår") { release != nil }
+        store.sleep()
+        release?.resume(returning: page)
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertNil(store.messages["a"])
+        XCTAssertNil(shelf.known()?.messages["a"])
+    }
+
+    func testSearchPageConfirmsPendingAndCatchUpKeepsFinalEvent() async throws {
+        let server = FakeServer()
+        server.failures["a"] = .unreachable
+        let store = Store(backend: server, shelf: nil)
+        defer { store.sleep() }
+        try await until("lyssnar") { store.list != nil }
+        let sent = await store.post("Hitta", to: "a")
+        let row = try XCTUnwrap(sent?.id)
+        try await until("försökt") { store.journey(row) == .waiting }
+        let real = Message(id: "äldre", threadId: "a", role: "me", at: 1, text: "Hitta", clientId: row)
+        let thread = server.threads[1]
+        server.around = ThreadPage(thread: thread, messages: [real, real], docs: [], more: false, newer: true)
+        let hit = SearchHit(id: "träff", threadId: "a", thread: "Resan", messageId: real.id, at: 1, text: real.text, kind: "jag")
+        let search = Task { await store.open(hit) }
+        try await until("äldre sida") { store.parted.contains("a") }
+        search.cancel()
+        XCTAssertTrue(store.outbox.isEmpty)
+        XCTAssertEqual(store.list?.map(\.row), [row])
+        let live = Message(id: "svar", threadId: "a", role: "ai", at: 2, text: "Halv", streaming: true)
+        var release: CheckedContinuation<ThreadPage?, Never>?
+        server.onOpen = { _ in await withCheckedContinuation { release = $0 } }
+        let catchUp = Task { await store.catchUp() }
+        try await until("hämtar") { release != nil }
+        var final = real
+        final.text = "Ändrad"
+        var complete = live
+        complete.text = "Klar"
+        complete.streaming = false
+        server.emit(ServerEvent(type: "message", message: complete))
+        server.emit(ServerEvent(type: "message", message: final))
+        try await until("nyare händelse") { store.list?.first?.text == "Ändrad" }
+        release?.resume(returning: ThreadPage(thread: thread, messages: [real, live], docs: [], more: false))
+        await catchUp.value
+        XCTAssertEqual(store.list?.map(\.text), ["Ändrad", "Klar"])
+        XCTAssertFalse(store.parted.contains("a"))
+    }
+
+    func testTicksWithoutCachedDocumentWaitForServer() async throws {
+        let server = FakeServer()
+        let tick = Tick(doc: server.doc.id, label: "Pass", nth: 1, on: true)
+        shelf.save(Shelf.Mine(ticks: [tick]))
+        server.drop()
+        let store = Store(backend: server, shelf: shelf)
+        store.deliver()
+        await Task.yield()
+        store.sleep()
+        XCTAssertEqual(shelf.mine()?.ticks, [tick])
+        server.online = true
+        store.wake()
+        try await until("bocken kom fram") { server.saves.count == 1 }
+        XCTAssertTrue(server.doc.text.hasSuffix("[x] Pass"))
+        store.sleep()
+    }
+
+    func testTickConflictWithSameVersionPausesAndRetries() async throws {
+        let server = FakeServer()
+        var attempts = 0
+        server.onSave = {
+            attempts += 1
+            if attempts == 1 { throw ServerError.refused(409, "Upptagen") }
+        }
+        let store = Store(backend: server, shelf: shelf)
+        defer { store.sleep() }
+        try await until("dokument") { store.docs[server.doc.id] != nil }
+        store.toggle(server.doc.id, line: 0, seen: server.doc.text)
+        try await until("försökt") { attempts > 0 }
+        for _ in 0..<20 { store.deliver() }
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(attempts, 1)
+        try await until("automatiskt omförsök") { server.saves.count == 1 }
+        XCTAssertEqual(attempts, 2)
+        XCTAssertTrue(shelf.mine()?.ticks.isEmpty ?? true)
+    }
+
+    func testTickLoginFailureKeepsTick() async throws {
+        let server = FakeServer()
+        server.onSave = { throw ServerError.login }
+        let store = Store(backend: server, shelf: shelf)
+        try await until("dokument") { store.docs[server.doc.id] != nil }
+        store.toggle(server.doc.id, line: 0, seen: server.doc.text)
+        try await until("utloggad") { !store.paired }
+        XCTAssertEqual(shelf.mine()?.ticks.first?.label, "Pass")
+    }
+
+    func testLastTimeZoneWinsEvenIfFirstUpdateFailsLate() async throws {
+        let server = FakeServer()
+        let store = Store(backend: server, shelf: nil)
+        defer { store.sleep() }
+        try await until("inställningar") { store.list != nil }
+        let zones = ["Asia/Tokyo", "America/New_York", "Europe/London"].filter { $0 != TimeZone.current.identifier }
+        var release: CheckedContinuation<Void, Never>?
+        server.onZone = { zone in
+            if zone == zones[0] {
+                await withCheckedContinuation { release = $0 }
+                throw ServerError.unreachable
+            }
+        }
+        store.followZone(try XCTUnwrap(TimeZone(identifier: zones[0])))
+        try await until("första zonen på väg") { release != nil }
+        store.followZone(try XCTUnwrap(TimeZone(identifier: zones[1])))
+        release?.resume()
+        try await until("senaste zonen sparad") { server.zones.last == zones[1] }
+        XCTAssertEqual(store.settings.zon, zones[1])
+    }
+
+    func testPendingMessageDoesNotHideServerNotification() throws {
+        let name = "prov-" + UUID().uuidString
+        let box = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { box.removePersistentDomain(forName: name) }
+        let log = NewsLog(box: box)
+        var thread = FakeServer().threads[0]
+        thread.busy = true
+        let received = Message(id: "s", threadId: "allt", role: "me", at: 100, text: "Mottagen", clientId: "c1")
+        let pending = Outgoing(id: "c2", thread: "allt", at: 500, draft: Draft(text: "Köad")).message
+        log.saw([thread], ["allt": [received, pending]])
+        XCTAssertTrue(log.isOld("allt", 100))
+        XCTAssertFalse(log.isOld("allt", 101))
+    }
+
+    func testFileReadLimitsAndBadPDF() async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("a.txt")
+        let pdf = folder.appendingPathComponent("a.pdf")
+        try Data([1, 2, 3]).write(to: file)
+        try Data([1]).write(to: pdf)
+        try await Task.detached {
+            XCTAssertThrowsError(try FilePick.read(file, limit: 2))
+            XCTAssertEqual(try FilePick.read(file, limit: 3).data, Data([1, 2, 3]))
+            XCTAssertThrowsError(try FilePick.read(pdf))
+            try Data().write(to: file)
+            XCTAssertThrowsError(try FilePick.read(file))
+        }.value
+    }
+
+    func testLockedPDFIsRejected() async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("låst.pdf")
+        let format = UIGraphicsPDFRendererFormat()
+        format.documentInfo = [kCGPDFContextUserPassword as String: "read", kCGPDFContextOwnerPassword as String: "owner"]
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 100), format: format)
+        try renderer.writePDF(to: file) { $0.beginPage() }
+        await Task.detached {
+            XCTAssertThrowsError(try FilePick.read(file)) { error in
+                guard case FilePick.Problem.locked = error else { return XCTFail("Fel orsak") }
+            }
+        }.value
+    }
+
+    func testImageIsResizedAndNeverFallsThroughAsFile() async throws {
+        let store = Store(backend: FakeServer(), shelf: nil)
+        defer { store.sleep() }
+        try await until("tråd") { store.here != nil }
+        await store.attach("a.heic", Data([1, 2]), to: "allt")
+        XCTAssertTrue(store.draft.empty)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1800, height: 40))
+        let image = renderer.pngData { $0.fill(CGRect(x: 0, y: 0, width: 1800, height: 40)) }
+        await store.attach("a.png", image, to: "allt")
+        let bytes = try XCTUnwrap(store.draft.photos.first?.data)
+        XCTAssertEqual(Array(bytes.prefix(2)), [0xff, 0xd8])
+        XCTAssertEqual(UIImage(data: bytes)?.size.width, 1600)
+        XCTAssertEqual(FilePick.thumbnail(image, size: 96)?.size.width, 96)
+    }
+
+    func testScanAndMixedAttachmentsRespectLimits() async throws {
+        let store = Store(backend: FakeServer(), shelf: nil)
+        defer { store.sleep() }
+        try await until("tråd") { store.here != nil }
+        await store.attach("Stor.pdf", Data(count: FilePick.biggest + 1), to: "allt")
+        XCTAssertTrue(store.draft.empty)
+        store.draft.photos = [Blob(Data(count: 5_000_001))]
+        await store.attach("Anteckningar.txt", Data(count: FilePick.biggest), to: "allt")
+        XCTAssertTrue(store.draft.files.isEmpty)
+    }
+
+    func testPreviewOpensRightCopyAndOnlyRemovesItsOwnFiles() async throws {
+        let server = FakeServer()
+        server.failures["allt"] = .unreachable
+        let store = Store(backend: server, shelf: nil)
+        defer { store.sleep() }
+        let other = try XCTUnwrap(Peek.write(Data([3]), "Andra.pdf"))
+        defer { Peek.remove([other]) }
+        store.draft.files = [1, 2].map { PickedFile(name: "Fil.txt", blob: Blob(Data([UInt8($0)]))) }
+        store.send()
+        let message = try XCTUnwrap(store.list?.last)
+        let file = try XCTUnwrap(message.data.files?.last)
+        await store.peek(file, of: message, index: 1)
+        let url = try XCTUnwrap(store.peeking)
+        XCTAssertEqual(try Data(contentsOf: url), Data([2]))
+        store.closePeek()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
+    }
+
+    func testOlderConversationCacheAndExtremeDates() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let threads = FakeServer().threads
+        let data = try JSONEncoder().encode(["threads": threads])
+        try data.write(to: folder.appendingPathComponent("samtal.json"))
+        XCTAssertEqual(shelf.known()?.threads, threads)
+        var thread = threads[0]
+        thread.updatedAt = 1e200
+        XCTAssertEqual(Clock.date(thread.updatedAt).timeIntervalSince1970, 0)
+        XCTAssertEqual(Clock.ago(thread.updatedAt), "okänd tid")
+        let server = Server(base: try XCTUnwrap(URL(string: "https://example.invalid")), token: "")
+        XCTAssertEqual(server.answerRequest(thread).url?.query, "efter=0")
+    }
+
+    func testDistinctFilePathsDoNotSharePreviewCache() {
+        let a = PictureShelf.file("/api/files/a/Biljett.pdf")
+        let b = PictureShelf.file("/api/files/b/Biljett.pdf")
+        XCTAssertNotEqual(a, b)
+        XCTAssertEqual(PictureShelf.file("/api/files/Biljett.pdf").lastPathComponent, "Biljett.pdf")
+    }
+
+    func testAlreadyAcknowledgedItemIsNotSentAfterRestart() async throws {
+        let server = FakeServer()
+        let sent = Message(id: "server", threadId: "allt", role: "me", at: 1, text: "Redan framme", clientId: "c1")
+        server.stored.append(sent)
+        shelf.save(Shelf.Known(threads: server.threads, messages: ["allt": [sent]]))
+        shelf.save(Shelf.Mine(outbox: [Outgoing(id: "c1", thread: "allt", at: 1, draft: Draft(text: sent.text))]))
+        let store = Store(backend: server, shelf: shelf)
+        defer { store.sleep() }
+        try await until("uppdaterad") { store.settings.name == "Kim" }
+        XCTAssertEqual(store.list, [sent])
+        XCTAssertTrue(store.outbox.isEmpty)
+        XCTAssertTrue(server.attempts.isEmpty)
+    }
+
+    func testVoiceIsNotPersistedDuringAnUnansweredRequest() async throws {
+        let server = FakeServer()
+        var release: CheckedContinuation<Void, Never>?
+        server.afterSend = { _ in await withCheckedContinuation { release = $0 } }
+        let store = Store(backend: server, shelf: shelf)
+        try await until("hämtat") { store.list != nil }
+        let task = Task { await store.post("Nu", to: "allt", now: true) }
+        try await until("skickat") { release != nil }
+        store.sleep()
+        XCTAssertTrue(shelf.mine()?.outbox.isEmpty ?? true)
+        task.cancel()
+        try await until("avbrutet") { store.outbox.isEmpty }
+        release?.resume()
+        let result = await task.value
+        XCTAssertNil(result)
+    }
+
+    func testRenameStaysInTheThreadThatWasBeingEdited() async throws {
+        let server = FakeServer()
+        let store = Store(backend: server, shelf: nil)
+        defer { store.sleep() }
+        try await until("trådar") { store.threads["a"] != nil }
+        let other = ChatThread(id: "b", title: "Annan", main: false, busy: false, status: nil, unread: 0,
+                               needs: false, updatedAt: 1, last: "")
+        server.emit(ServerEvent(type: "thread", thread: other))
+        try await until("andra tråden") { store.threads["b"] != nil }
+        store.go("b")
+        store.rename("Nytt namn", in: "a")
+        XCTAssertEqual(store.threads["a"]?.title, "Nytt namn")
+        XCTAssertEqual(store.here?.title, "Annan")
+    }
+
+    func testAttachmentInAlltBeforeFirstDownload() async {
+        let server = FakeServer()
+        server.drop()
+        let store = Store(backend: server, shelf: nil)
+        defer { store.sleep() }
+        await store.attach("a.txt", Data([1]), to: "allt")
+        XCTAssertEqual(store.draft.files.first?.name, "a.txt")
+    }
+
+    func testGoneEndsVoiceWhileHTTPStillWaits() async throws {
+        let server = FakeServer()
+        let store = Store(backend: server, shelf: shelf)
+        defer { store.sleep() }
+        try await until("tråden") { store.threads["a"] != nil }
+        var release: CheckedContinuation<Void, Never>?
+        server.afterSend = { _ in await withCheckedContinuation { release = $0 } }
+        var ended = false
+        let talk = Task {
+            let result = await store.post("Nu", to: "a", now: true)
+            XCTAssertNil(result)
+            ended = true
+        }
+        try await until("svar dröjer") { release != nil }
+        server.emit(ServerEvent(type: "thread-gone", id: "a"))
+        try await until("samtalet avslutat") { ended }
+        release?.resume()
+        talk.cancel()
+        await talk.value
+        XCTAssertTrue(store.outbox.isEmpty)
+        XCTAssertNil(store.messages["a"])
+    }
+
+    func testPinnedTripSurvivesCacheLimit() async throws {
+        let server = FakeServer()
+        server.doc.text = String(repeating: "a", count: 400_001)
+        try await readOnce(server)
+        XCTAssertEqual(shelf.known()?.docs.first?.text, server.doc.text)
+    }
+
+    func testHTTPStatusMapping() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.invalid"))
+        for code in [400, 401, 409, 413, 500] {
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil))
+            XCTAssertThrowsError(try Server.check(response, Data(#"{"error":"Fel"}"#.utf8))) { error in
+                let expected: ServerError = code == 401 ? .login : .refused(code, "Fel")
+                XCTAssertEqual(error as? ServerError, expected)
+            }
+        }
+    }
+
     func testBigTextHasOneLinePerPage() {
         XCTAssertEqual(BigText.lines(of: "## Hotellet\n\n- **Adress:** 12 Exempelgatan\n---\n"), ["Hotellet", "Adress: 12 Exempelgatan"])
     }
@@ -273,6 +849,7 @@ final class ShelfTests: XCTestCase {
         let long = (1...120).map { "Stycke \($0) med lite text som räcker en bit över sidan." }.joined(separator: "\n\n")
         let doc = Doc(id: "d", threadId: "a", title: "Resplan", icon: "plan", text: long, updatedAt: 0, editing: false, version: 1)
         let url = try XCTUnwrap(Paper.pdf(doc))
+        defer { Peek.remove([url]) }
         XCTAssertEqual(url.lastPathComponent, "Resplan.pdf")
         XCTAssertGreaterThan(CGPDFDocument(url as CFURL)?.numberOfPages ?? 0, 2)
     }

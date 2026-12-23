@@ -22,9 +22,13 @@ struct Blob: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let name = try decoder.singleValueContainer().decode(String.self)
         self.name = name
-        let folder = decoder.userInfo[.blobs] as? URL
-        // En fil som saknas ger tomt innehåll i stället för att hela hyllan blir oläslig.
-        data = folder.flatMap { try? Data(contentsOf: $0.appendingPathComponent(name)) } ?? Data()
+        guard name.count == 32, name.allSatisfy(\.isHexDigit), let folder = decoder.userInfo[.blobs] as? URL,
+              let bytes = try? Data(contentsOf: folder.appendingPathComponent(name), options: .mappedIfSafe),
+              Blob(bytes).name == name else {
+            data = Data()
+            return
+        }
+        data = bytes
     }
 }
 
@@ -65,6 +69,8 @@ struct Outgoing: Codable, Equatable, Identifiable {
     var tries = 0
     /// Servern sa nej. Då väntar det på en i stället för på nätet.
     var problem: String?
+    var removed: Bool?
+    var shownIn: String { removed == true ? ChatThread.mainID : thread }
 
     var body: [String: Any] {
         var body: [String: Any] = ["text": draft.text, "clientId": id]
@@ -83,7 +89,7 @@ struct Outgoing: Codable, Equatable, Identifiable {
         if !draft.files.isEmpty {
             data.files = draft.files.map { SentFile(name: $0.name, url: nil, size: $0.blob.data.count, sort: SentFile.sort(of: $0.name)) }
         }
-        return Message(id: id, threadId: thread, role: "me", at: at, text: draft.text, data: data, clientId: id)
+        return Message(id: id, threadId: shownIn, role: "me", at: at, text: draft.text, data: data, clientId: id)
     }
 }
 
@@ -120,36 +126,72 @@ final class Shelf: @unchecked Sendable {
     private var blobs: URL { folder.appendingPathComponent("bilagor", isDirectory: true) }
     /// Skrivningarna går i tur och ordning, utanför gränssnittet.
     private let line = DispatchQueue(label: "se.stamma.hyllan", qos: .utility)
+    private var writable = true
+    private var saved = true
 
     init(folder: URL) { self.folder = folder }
 
-    func known() -> Known? { read("samtal.json") }
-    func mine() -> Mine? { read("mitt.json") }
+    func known() -> Known? { line.sync { try? read("samtal.json") } }
+    func mine() -> Mine? {
+        line.sync {
+            writable = true
+            do { return try read("mitt.json") }
+            catch CocoaError.fileReadNoSuchFile { return nil }
+            catch is DecodingError {
+                // Låt en okänd version och dess bilagor ligga kvar för räddning.
+                do {
+                    let files = FileManager.default
+                    let archive = folder.appendingPathComponent("oläst-" + UUID().uuidString, isDirectory: true)
+                    try files.createDirectory(at: archive, withIntermediateDirectories: false)
+                    if files.fileExists(atPath: blobs.path) {
+                        try files.moveItem(at: blobs, to: archive.appendingPathComponent("bilagor"))
+                    }
+                    try files.moveItem(at: folder.appendingPathComponent("mitt.json"), to: archive.appendingPathComponent("mitt.json"))
+                } catch { writable = false }
+                return nil
+            } catch {
+                writable = false
+                return nil
+            }
+        }
+    }
 
     func save(_ known: Known) {
         line.async { [self] in write(known, "samtal.json") }
     }
 
-    func save(_ mine: Mine) {
+    func save(_ mine: Mine, failed: (@Sendable () -> Void)? = nil) {
         line.async { [self] in
-            guard !mine.empty else {
-                try? FileManager.default.removeItem(at: folder.appendingPathComponent("mitt.json"))
-                try? FileManager.default.removeItem(at: blobs)
-                return
-            }
-            let wanted = (Array(mine.drafts.values) + mine.outbox.map(\.draft)).flatMap { $0.photos + $0.files.map(\.blob) }
-            make(blobs)
-            for blob in wanted where !blob.data.isEmpty {
-                let file = blobs.appendingPathComponent(blob.name)
-                if !FileManager.default.fileExists(atPath: file.path) { try? blob.data.write(to: file, options: Self.safe) }
-            }
-            guard write(mine, "mitt.json") else { return }
-            // Först när listan är sparad får det som ingen längre behöver försvinna.
-            let keep = Set(wanted.map(\.name))
-            for name in (try? FileManager.default.contentsOfDirectory(atPath: blobs.path)) ?? [] where !keep.contains(name) {
-                try? FileManager.default.removeItem(at: blobs.appendingPathComponent(name))
+            saved = writable && commit(mine)
+            if !saved { failed?() }
+        }
+    }
+
+    private func commit(_ mine: Mine) -> Bool {
+        let files = FileManager.default
+        let wanted = (Array(mine.drafts.values) + mine.outbox.map(\.draft)).flatMap { $0.photos + $0.files.map(\.blob) }
+        make(folder)
+        if !wanted.isEmpty { make(blobs) }
+        for blob in wanted where !blob.data.isEmpty {
+            let file = blobs.appendingPathComponent(blob.name)
+            if !files.fileExists(atPath: file.path) {
+                do { try blob.data.write(to: file, options: Self.safe) } catch { return false }
             }
         }
+        if mine.empty {
+            do { try files.removeItem(at: folder.appendingPathComponent("mitt.json")) }
+            catch CocoaError.fileNoSuchFile {} catch { return false }
+        } else if !write(mine, "mitt.json") { return false }
+        // Först när listan är sparad får det som ingen längre behöver försvinna.
+        let keep = Set(wanted.map(\.name))
+        for name in (try? files.contentsOfDirectory(atPath: blobs.path)) ?? [] where !keep.contains(name) {
+            try? files.removeItem(at: blobs.appendingPathComponent(name))
+        }
+        return true
+    }
+
+    func written() async -> Bool {
+        await withCheckedContinuation { done in line.async { [self] in done.resume(returning: saved) } }
     }
 
     /// Väntar tills allt är skrivet.
@@ -168,11 +210,11 @@ final class Shelf: @unchecked Sendable {
     /// Läsbart när telefonen är upplåst en gång efter start, så att klockan och signalen också fungerar.
     private static let safe: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
 
-    private func read<T: Decodable>(_ name: String) -> T? {
-        guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)) else { return nil }
+    private func read<T: Decodable>(_ name: String) throws -> T {
+        let data = try Data(contentsOf: folder.appendingPathComponent(name), options: .mappedIfSafe)
         let decoder = JSONDecoder()
         decoder.userInfo[.blobs] = blobs
-        return try? decoder.decode(T.self, from: data)
+        return try decoder.decode(T.self, from: data)
     }
 
     @discardableResult
@@ -193,21 +235,79 @@ final class Shelf: @unchecked Sendable {
     }
 }
 
+// Äldre hyllor saknar fält som tillkommit efteråt.
+extension Shelf.Known {
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        threads = try box.decode([ChatThread].self, forKey: .threads)
+        messages = try box.decodeIfPresent([String: [Message]].self, forKey: .messages) ?? [:]
+        older = try box.decodeIfPresent(Set<String>.self, forKey: .older) ?? []
+        docs = try box.decodeIfPresent([Doc].self, forKey: .docs) ?? []
+        memory = try box.decodeIfPresent([Memory].self, forKey: .memory) ?? []
+        settings = try box.decodeIfPresent(Settings.self, forKey: .settings) ?? Settings()
+        routines = try box.decodeIfPresent([Routine].self, forKey: .routines) ?? []
+        claude = try box.decodeIfPresent(ClaudeMemory.self, forKey: .claude)
+        pocket = try box.decodeIfPresent([String].self, forKey: .pocket) ?? []
+        fetched = try box.decodeIfPresent([String: Double].self, forKey: .fetched) ?? [:]
+    }
+}
+
+extension Shelf.Mine {
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        home = try box.decode(String.self, forKey: .home)
+        drafts = try box.decodeIfPresent([String: Draft].self, forKey: .drafts) ?? [:]
+        outbox = try box.decodeIfPresent([Outgoing].self, forKey: .outbox) ?? []
+        ticks = try box.decodeIfPresent([Tick].self, forKey: .ticks) ?? []
+    }
+}
+
+extension Draft {
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        text = try box.decodeIfPresent(String.self, forKey: .text) ?? ""
+        photos = try box.decodeIfPresent([Blob].self, forKey: .photos) ?? []
+        files = try box.decodeIfPresent([PickedFile].self, forKey: .files) ?? []
+        reply = try box.decodeIfPresent(Message.self, forKey: .reply)
+    }
+}
+
+extension Outgoing {
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        id = try box.decode(String.self, forKey: .id)
+        thread = try box.decode(String.self, forKey: .thread)
+        at = try box.decode(Double.self, forKey: .at)
+        draft = try box.decode(Draft.self, forKey: .draft)
+        doc = try box.decodeIfPresent(String.self, forKey: .doc)
+        tries = min(30, max(0, try box.decodeIfPresent(Int.self, forKey: .tries) ?? 0))
+        problem = try box.decodeIfPresent(String.self, forKey: .problem)
+        removed = try box.decodeIfPresent(Bool.self, forKey: .removed)
+    }
+}
+
 /// Bilder som redan har hämtats, så att de syns direkt nästa gång och utan nät. iOS får slänga dem när det blir trångt.
 enum PictureShelf {
     private static let folder = URL.cachesDirectory.appendingPathComponent("bilder", isDirectory: true)
-    private static func file(_ path: String) -> URL { folder.appendingPathComponent(URL(fileURLWithPath: path).lastPathComponent) }
+    private static let line = DispatchQueue(label: "se.stamma.bilder", qos: .utility)
+    static func file(_ path: String) -> URL {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        if path == "/api/files/" + name, !["", ".", ".."].contains(name) { return folder.appendingPathComponent(name) }
+        return folder.appendingPathComponent(Blob(Data(path.utf8)).name)
+    }
 
     static func load(_ path: String) async -> Data? {
-        await Task.detached(priority: .userInitiated) { try? Data(contentsOf: file(path)) }.value
+        await withCheckedContinuation { done in
+            line.async { done.resume(returning: try? Data(contentsOf: file(path), options: .mappedIfSafe)) }
+        }
     }
 
     static func save(_ data: Data, _ path: String) {
-        Task.detached(priority: .utility) {
+        line.async {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try? data.write(to: file(path), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
     }
 
-    static func clear() { try? FileManager.default.removeItem(at: folder) }
+    static func clear() { line.async { try? FileManager.default.removeItem(at: folder) } }
 }

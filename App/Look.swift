@@ -213,7 +213,10 @@ struct Shine: ViewModifier {
 
 enum Clock {
     private static var calendar: Calendar { Calendar.current }
-    static func date(_ ms: Double) -> Date { Date(timeIntervalSince1970: ms / 1000) }
+    static func date(_ ms: Double) -> Date {
+        guard (-62_135_596_800_000.0...253_402_300_799_999.0).contains(ms) else { return Date(timeIntervalSince1970: 0) }
+        return Date(timeIntervalSince1970: ms / 1000)
+    }
     static var now: Double { Date().timeIntervalSince1970 * 1000 }
 
     static func time(_ ms: Double) -> String {
@@ -242,7 +245,7 @@ enum Clock {
     }
 
     static func ago(_ ms: Double) -> String {
-        let minutes = Int(((now - ms) / 60_000).rounded())
+        guard let minutes = Int(exactly: ((now - ms) / 60_000).rounded()) else { return "okänd tid" }
         if minutes < 1 { return "nu" }
         if minutes < 60 { return "för \(minutes) min sedan" }
         if calendar.isDateInToday(date(ms)) { return "kl. " + time(ms) }

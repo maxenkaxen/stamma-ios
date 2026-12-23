@@ -68,7 +68,7 @@ extension Server {
     }
 
     func open(_ thread: String, before: Double? = nil) async throws -> ThreadPage {
-        let tail = before.map { "?before=\(Int64($0))" } ?? ""
+        let tail = before.map { "?before=\(Int64(exactly: $0.rounded(.towardZero)) ?? 0)" } ?? ""
         return try await get("/api/threads/\(thread)" + tail)
     }
 
@@ -180,7 +180,7 @@ extension Server {
         return URLSession(configuration: config)
     }()
     func answerRequest(_ thread: ChatThread) -> URLRequest {
-        request("GET", "/api/threads/\(thread.id)/svar?efter=\(Int64(thread.updatedAt))")
+        request("GET", "/api/threads/\(thread.id)/svar?efter=\(Int64(exactly: thread.updatedAt.rounded(.towardZero)) ?? 0)")
     }
 
     // MARK: Webbläsaren
