@@ -140,7 +140,7 @@ enum LocalAlerts {
     }
 
     /// Klockslagen är lokala där telefonen är. Utan egen tidszon följer notiserna med när man reser.
-    static var calendar: Calendar { Calendar(identifier: .gregorian) }
+    nonisolated static var calendar: Calendar { Calendar(identifier: .gregorian) }
 
     /// Två veckor framåt, en i taget, så att dagens kan tas bort när rapporten redan har hörts.
     static func mornings(hour: Int, minute: Int, from now: Date, calendar: Calendar = LocalAlerts.calendar) -> [Date] {
