@@ -10,6 +10,8 @@ struct HomeIsland: View {
     @State private var open = false
     @State private var shown = false
     @State private var leaving = false
+    /// Duet har lämnat det svarta och är på väg över samtalet.
+    @State private var landing = false
     @State private var pull: CGFloat = 0
     /// Skärmen som nyss tog emot bubblan.
     @State private var hit: Place?
@@ -44,7 +46,8 @@ struct HomeIsland: View {
             let plan = Plan(width: area.size.width, height: area.size.height + edges.top + edges.bottom, top: edges.top, line: line != nil)
             ZStack(alignment: .topLeading) {
                 Color.black
-                    .opacity(open ? 0.74 - 0.3 * min(1, pull / 260) : 0)
+                    .opacity(open ? (flight == nil ? 0.74 - 0.3 * min(1, pull / 260) : 0.92) : 0)
+                    .animation(.easeOut(duration: 0.45), value: flight == nil)
                     .contentShape(.rect)
                     .onTapGesture { if flight == nil { leave() } else { putBack() } }
                     .accessibilityHidden(true)
@@ -85,7 +88,7 @@ struct HomeIsland: View {
                 : CGRect(x: 28 + 121 * scale, y: top + 6 * scale, width: 121 * scale, height: 68 * scale)
         }
         var captions: CGFloat { top + 103 * scale }
-        var figure: CGFloat { 98 * scale }
+        var figure: CGFloat { 118 * scale }
         var figureCenter: CGPoint { CGPoint(x: width - 24 - 44 * scale, y: top + 52 * scale) }
         /// Figurens plats i toppen av samtalet.
         var homeCenter: CGPoint { CGPoint(x: width / 2, y: top + 36) }
@@ -193,7 +196,9 @@ struct HomeIsland: View {
         let name = place == .dator ? "datorn" : "tv:n"
         if !home.known, !home.lost, !home.waking.contains(place) { return name.prefix(1).uppercased() + name.dropFirst() }
         if home.waking.contains(place) { return "Väcker " + name }
-        if flight == nil, home.state.visar == place { return "Visar nu" }
+        // Medan bubblan svävar finns det bara ett ställe att ta vägen.
+        if let flight { return flight.to == place ? "Kasta hit" : " " }
+        if home.state.visar == place { return "Visar nu" }
         return home.state.ready(place) ? "Byt till " + name : "Väck " + name
     }
 
@@ -210,7 +215,7 @@ struct HomeIsland: View {
             .scaleEffect((shown || leaving || calm ? 1 : 0.2) * size)
             // I en tråd finns ingen figur i toppen att landa på.
             .opacity(leaving ? (store.here?.main == false ? 0 : 1) : (shown ? 1 : 0))
-            .environment(\.colorScheme, leaving ? scheme : .dark)
+            .environment(\.colorScheme, landing ? scheme : .dark)
             .position(x: spot.x, y: spot.y + (leaving ? 0 : pull * 0.7))
             .onTapGesture { leave() }
             .accessibilityElement()
@@ -378,7 +383,9 @@ struct HomeIsland: View {
             pull = 0
         }
         Task {
-            try? await Task.sleep(for: .milliseconds(560))
+            try? await Task.sleep(for: .milliseconds(130))
+            landing = true
+            try? await Task.sleep(for: .milliseconds(430))
             Haptics.landed()
             store.island = false
         }
