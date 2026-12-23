@@ -81,6 +81,7 @@ J
     xcrun simctl uninstall "$ID" se.stamma.app || true
     # shellcheck disable=SC2086
     xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" -only-testing:StammaUITests -parallel-testing-enabled NO -derivedDataPath build -resultBundlePath build/Bilder.xcresult $SNABBT > bild.log 2>&1 || touch bildfel
+    xcrun simctl spawn "$ID" log show --last 6m --style compact --predicate '(process == "linkd" OR process == "siriactionsd" OR process == "Shortcuts" OR process == "BackgroundShortcutRunner" OR process == "Stamma" OR process == "Duet") AND (messageType == error OR messageType == fault OR eventMessage CONTAINS "RightNow")' 2>/dev/null | grep -iE "rightnow|stamma|intent|snippet" | cut -c1-600 | tail -80 > logg/genvagar.txt || true
     grep -E "error:|\*\* |Executed" bild.log | sort -u | tail -40 || true ;;
   samla)
     for f in bygg test bild; do [ -f $f.log ] && fel $f.log logg/$f.txt; done
