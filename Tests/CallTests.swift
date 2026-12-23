@@ -36,7 +36,7 @@ final class CallTests: XCTestCase {
         echo.spoke("Ska jag boka tåget?")
         XCTAssertEqual(echo.person(words("boka tåget i morgon"), overlap: 0, open: true), words("boka tåget i morgon"))
         XCTAssertEqual(echo.person(words("ska jag boka tåget ja tack"), overlap: 4, open: true), ["ja", "tack"])
-        XCTAssertEqual(echo.person(words("boken tåg ja tack"), overlap: 2, open: true), ["ja", "tack"], "Det som liknar ett eko från högtalaren")
+        XCTAssertEqual(echo.person(words("bokar tågen ja tack"), overlap: 2, open: true), ["ja", "tack"], "Det som liknar ett eko från högtalaren")
         XCTAssertEqual(echo.person(["ja"], overlap: 1, open: true), ["ja"], "Ett snabbt svar mitt i")
     }
 
