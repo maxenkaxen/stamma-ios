@@ -5,6 +5,14 @@ import XCTest
 /// Widgetar, dela-knappen och mappen de delar med appen.
 @MainActor
 final class OutsideTests: XCTestCase {
+    func testLoginCode() {
+        XCTAssertEqual(ClaudeAccount.code(in: "  abc_DEF-123#prov-4567\n"), "abc_DEF-123#prov-4567")
+        XCTAssertNil(ClaudeAccount.code(in: "abc_DEF-123"))
+        XCTAssertNil(ClaudeAccount.code(in: "abc_DEF-123#prov 4567"))
+        XCTAssertNotNil(DocText.safeURL(ClaudeAccount.link))
+        XCTAssertNil(DocText.safeURL("stamma://koppla?kod=123456"))
+    }
+
     func testFolderNameSurvivesSigning() {
         let mine = "group.se.stamma.app"
         XCTAssertEqual(Common.names([], []), [mine])

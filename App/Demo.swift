@@ -490,6 +490,10 @@ final class Demo: Backend {
     }
     func homePicture() async throws -> Data { DemoPage.desktop() }
     func watched() async throws -> [Watched] { notes }
+    func account(_ body: [String: Any]?) async throws -> ClaudeAccount {
+        if let body, body["kod"] == nil { return ClaudeAccount(url: "https://exempel.example/") }
+        return ClaudeAccount(inloggad: true, till: Clock.now + (body == nil ? 5 : 30) * 24 * 3_600_000)
+    }
     func forget(watched id: String) async throws { notes.removeAll { $0.id == id } }
     func translate(_ talk: String, to language: String, _ text: String) async throws -> String {
         try await Task.sleep(for: .milliseconds(1100))

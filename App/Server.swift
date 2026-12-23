@@ -256,6 +256,10 @@ extension Server {
         _ = try? await URLSession.shared.data(for: asking)
     }
 
+    func account(_ body: [String: Any]?) async throws -> ClaudeAccount {
+        let data = try await load(body == nil ? "GET" : "POST", "/api/konto", body)
+        return try JSONDecoder().decode(ClaudeAccount.self, from: data)
+    }
     func watched() async throws -> [Watched] {
         struct Reply: Decodable { let lappar: [Watched] }
         return try JSONDecoder().decode(Reply.self, from: await load("GET", "/api/lappar")).lappar

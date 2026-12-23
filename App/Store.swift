@@ -39,6 +39,8 @@ protocol Backend {
     func homePicture() async throws -> Data
     func interpreter(_ talk: String, on: Bool) async
     func watched() async throws -> [Watched]
+    /// Tomt börjar en ny inloggning i Claude, med kod avslutas den. Utan något alls: hur det står till.
+    func account(_ body: [String: Any]?) async throws -> ClaudeAccount
     func forget(watched id: String) async throws
     func translate(_ talk: String, to language: String, _ text: String) async throws -> String
 }
@@ -46,6 +48,7 @@ protocol Backend {
 extension Backend {
     func interpreter(_ talk: String, on: Bool) async {}
     func watched() async throws -> [Watched] { [] }
+    func account(_ body: [String: Any]?) async throws -> ClaudeAccount { throw ServerError.unreachable }
     func forget(watched id: String) async throws {}
     func translate(_ talk: String, to language: String, _ text: String) async throws -> String { throw ServerError.unreachable }
 }
@@ -80,7 +83,7 @@ extension Server: Backend {
 @MainActor @Observable
 final class Store {
     enum Sheet: Identifiable, Equatable {
-        case doc(String), settings, thread, routines, widgets, devices, watched
+        case doc(String), settings, thread, routines, widgets, devices, watched, account
         var id: String {
             switch self {
             case .doc(let id): "doc." + id
@@ -90,6 +93,7 @@ final class Store {
             case .widgets: "widgets"
             case .devices: "devices"
             case .watched: "watched"
+            case .account: "account"
             }
         }
     }
