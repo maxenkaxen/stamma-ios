@@ -37,6 +37,11 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: se.stamma.app
             CFBundleURLSchemes: [stamma]
+        UIApplicationShortcutItems:
+          - { UIApplicationShortcutItemType: skriv, UIApplicationShortcutItemTitle: Skriv, UIApplicationShortcutItemIconSymbolName: square.and.pencil }
+          - { UIApplicationShortcutItemType: prata, UIApplicationShortcutItemTitle: Prata, UIApplicationShortcutItemIconSymbolName: waveform }
+          - { UIApplicationShortcutItemType: tolken, UIApplicationShortcutItemTitle: Tolken, UIApplicationShortcutItemIconSymbolName: translate }
+          - { UIApplicationShortcutItemType: on, UIApplicationShortcutItemTitle: Ön, UIApplicationShortcutItemIconSymbolName: tv.and.mediabox }
         UILaunchScreen:
           UIColorName: Start
     settings:

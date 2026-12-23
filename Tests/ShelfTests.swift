@@ -98,7 +98,11 @@ private final class FakeServer: Backend {
 
     func create(title: String?, prompt: String?) async throws -> ChatThread { throw ServerError.unreachable }
     func patch(_ thread: String, _ body: [String: Any]) async throws { try reach() }
-    func remove(_ thread: String) async throws {}
+    var gone: [String] = []
+    func remove(_ thread: String) async throws {
+        try reach()
+        gone.append(thread)
+    }
     func stop(_ thread: String) async throws {}
     func act(_ message: String, _ body: [String: Any]) async throws -> (message: Message, thread: ChatThread?) { throw ServerError.unreachable }
     func pocket(_ docs: [String]) async throws { try reach() }
@@ -165,6 +169,26 @@ final class ShelfTests: XCTestCase {
         let hits = await store.search("listan")
         XCTAssertEqual(hits?.first?.messageId, "m1")
         store.sleep()
+    }
+
+    func testRemovedThreadCanBeKept() async throws {
+        let server = FakeServer()
+        let store = Store(backend: server, shelf: shelf)
+        try await until("trådarna") { store.threads["a"] != nil }
+        store.go("a")
+        store.removeThread("a")
+        XCTAssertEqual(store.at, ChatThread.mainID)
+        XCTAssertEqual(store.ordered.map(\.id), ["allt"])
+        try XCTUnwrap(store.undo)()
+        XCTAssertEqual(store.at, "a")
+        XCTAssertEqual(store.ordered.count, 2)
+        XCTAssert(server.gone.isEmpty)
+        // Lämnar man appen är det bestämt.
+        store.removeThread("a")
+        store.sleep()
+        try await until("borta på servern") { server.gone == ["a"] }
+        XCTAssertNil(store.undo)
+        XCTAssertNil(store.threads["a"])
     }
 
     func testMessagesWaitAndArriveOnceInOrder() async throws {

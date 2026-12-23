@@ -87,7 +87,7 @@ struct DevicesPage: View {
                 }
                 if let link {
                     Section {
-                        Button("Öppna i Safari här", systemImage: "safari") { openURL(link) }
+                        Button("Öppna i Safari här", systemImage: "safari") { openURL(link) }.tint(Look.accentText)
                     } footer: {
                         Text("Bra som reserv på resan. Tryck på Dela i Safari och välj Lägg till på hemskärmen. Öppna den sedan därifrån en gång och skriv koden som står här då.")
                     }

@@ -110,7 +110,32 @@ struct StammaApp: App {
     }
 }
 
+/// Snabbvalen när man håller på appikonen.
+final class QuickDelegate: NSObject, UIWindowSceneDelegate {
+    static func run(_ item: UIApplicationShortcutItem) {
+        switch item.type {
+        case "prata": LocalAlerts.startTalking()
+        case "tolken": LocalAlerts.startInterpreting()
+        case "on": LocalAlerts.startIsland()
+        default: LocalAlerts.startWriting()
+        }
+    }
+
+    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
+        Self.run(shortcutItem)
+        completionHandler(true)
+    }
+}
+
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        if let item = options.shortcutItem { QuickDelegate.run(item) }
+        let scene = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        scene.delegateClass = QuickDelegate.self
+        return scene
+    }
+
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         Peek.clear()
