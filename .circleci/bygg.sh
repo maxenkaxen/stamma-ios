@@ -89,6 +89,7 @@ J
       while read -r file name; do cp "build/bilder/$file" "logg/$name.png"; done
     fi
     cp vyer/*.png logg/ 2>/dev/null || true
+    cp /tmp/nu-*.png logg/ 2>/dev/null || true
     cp entre.mp4 logg/ 2>/dev/null || true
     if [ -f testfel ] || [ -f bildfel ]; then echo "Tester föll, se logg."; fi ;;
 esac
