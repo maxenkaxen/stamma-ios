@@ -46,6 +46,50 @@ final class OutsideTests: XCTestCase {
         XCTAssertNil(Parcel.body(id: "d1", text: "Läs", pieces: [])["images"])
     }
 
+    func testHorizonsDraw() throws {
+        let day = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 24)))
+        let week = (0..<6).compactMap { Calendar.current.date(byAdding: .day, value: $0, to: day) }.map { Horizon.shifting.material(on: $0) }
+        XCTAssertEqual(Set(week).count, 6)
+        XCTAssertFalse(week.contains(.shifting))
+        func face(_ material: Horizon, _ size: HorizonSize, _ width: CGFloat, _ height: CGFloat) -> some View {
+            HorizonText(board: .demo, date: day, size: size).padding(16).frame(width: width, height: height)
+                .background { HorizonPicture(material: material, size: size) }
+                .clipShape(.rect(cornerRadius: 24))
+        }
+        for material in Horizon.materials {
+            XCTAssertNotNil(HorizonPicture.cut(material, .small, to: CGSize(width: 158, height: 158), scale: 3), material.rawValue)
+        }
+        let sheet = VStack(spacing: 12) {
+            HStack(spacing: 12) { ForEach(Horizon.materials.prefix(4), id: \.self) { face($0, .small, 158, 158) } }
+            HStack(spacing: 12) { face(.agat, .medium, 338, 158); face(.glod, .medium, 338, 158) }
+            HStack(spacing: 12) { face(.lov, .large, 338, 354); face(.tang, .large, 338, 354) }
+        }
+        let renderer = ImageRenderer(content: sheet.padding(14).background(Color.gray))
+        renderer.scale = 2
+        try XCTUnwrap(renderer.uiImage).pngData()?.write(to: URL(fileURLWithPath: "/tmp/nu-horisonter.png"))
+    }
+
+    /// Prickarna som blir en fjäder, ruta för ruta.
+    func testQuillDraws() throws {
+        let times: [Double] = [0.2, 0.7, 1.2, 1.45, 1.6, 1.75, 1.85, 1.95, 2.05, 2.3, 3, 3.8, 4.4, 4.8, 5.2, 7]
+        for scheme in [ColorScheme.light, .dark] {
+            let film = VStack(spacing: 8) {
+                ForEach(0..<4, id: \.self) { row in
+                    HStack(spacing: 8) {
+                        ForEach(0..<4, id: \.self) { column in
+                            Canvas { context, _ in QuillPainter.paint(in: context, at: times[row * 4 + column]) }.frame(width: 104, height: 50)
+                        }
+                        Canvas { context, _ in QuillPainter.tip(in: context, at: Double(row) * 0.13) }.frame(width: 40, height: 46)
+                    }
+                }
+            }
+            .padding(14).background(Look.page).environment(\.colorScheme, scheme)
+            let renderer = ImageRenderer(content: film)
+            renderer.scale = 3
+            try XCTUnwrap(renderer.uiImage).pngData()?.write(to: URL(fileURLWithPath: "/tmp/nu-fjader-\(scheme == .dark ? "mork" : "ljus").png"))
+        }
+    }
+
     /// Storlekarna på en vanlig iPhone. Bilderna hamnar bland byggets skärmbilder.
     func testFacesDraw() throws {
         let long = RightNow.Card(id: "s", sort: "svar", trad: "allt", namn: "Duet", symbol: "bubble.left", rubrik: "",

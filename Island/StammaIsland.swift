@@ -8,6 +8,7 @@ struct StammaWidgets: WidgetBundle {
         TurnActivity()
         NowWidget()
         ListWidget()
+        HorizonWidget()
         TalkControl()
         InterpretControl()
         WriteControl()

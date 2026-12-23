@@ -24,16 +24,18 @@ struct Composer: View {
             if let reply = store.draft.reply { replyLine(reply) }
             if store.draft.attached > 0 { attachments }
             HStack(alignment: .bottom, spacing: 0) {
-                plus
                 field
+                plus
                 if role == .stop { mic.transition(.scale(scale: 0.4).combined(with: .opacity)) }
                 mainButton
             }
         }
-        .padding(3)
-        .glassEffect(.regular, in: .rect(cornerRadius: 25))
+        .padding(4)
+        .background(Look.field, in: .rect(cornerRadius: 26))
+        .overlay { RoundedRectangle(cornerRadius: 26).strokeBorder(Look.fieldEdge, lineWidth: 1.5).allowsHitTesting(false) }
+        .shadow(color: Look.shade.opacity(0.22), radius: 14, y: 6)
         // Kort i vila, hela bredden när man skriver.
-        .padding(.horizontal, resting ? 46 : 12)
+        .padding(.horizontal, resting ? 36 : 12)
         .padding(.top, 6)
         .padding(.bottom, 6)
         .animation(Look.glide, value: resting)
@@ -100,9 +102,9 @@ struct Composer: View {
             Button("Välj filer", systemImage: "doc") { destination = store.at; picking = true }.disabled(full)
             if ScanView.works { Button("Skanna papper", systemImage: "doc.viewfinder") { destination = store.at; scanning = true }.disabled(full) }
         } label: {
-            Image(systemName: "plus").font(.system(size: 20, weight: .medium)).frame(width: 44, height: 44).contentShape(.rect)
+            Image(systemName: "plus").font(.system(size: 20, weight: .semibold)).frame(width: 44, height: 44).contentShape(.rect)
         }
-        .foregroundStyle(Look.ink)
+        .foregroundStyle(Look.fieldText)
         .accessibilityLabel("Lägg till bild eller fil")
         .accessibilityHint("Öppnar också Tolken och Min plats")
     }
@@ -147,13 +149,14 @@ struct Composer: View {
     }
 
     private var field: some View {
-        TextField("Meddelande", text: $store.draft.text, axis: .vertical)
+        TextField("Meddela Duet", text: $store.draft.text, prompt: Text("Meddela Duet").foregroundStyle(Look.fieldText.opacity(0.8)), axis: .vertical)
             .font(Look.sans(17))
-            .foregroundStyle(Look.ink)
+            .foregroundStyle(.white)
             .tint(Look.accent)
             .lineLimit(1...6)
             .focused($focused)
             .padding(.vertical, 11)
+            .padding(.leading, 17)
             .frame(minHeight: 44)
             .accessibilityIdentifier("skriv")
     }
@@ -164,8 +167,8 @@ struct Composer: View {
             dictate()
         } label: {
             Image(systemName: dictation.on ? "mic.fill" : "mic")
-                .font(.system(size: 19))
-                .foregroundStyle(dictation.on ? Look.accent : Look.ink)
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(dictation.on ? Look.accent : Look.fieldText)
                 .symbolEffect(.pulse, isActive: dictation.on)
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
@@ -227,10 +230,9 @@ struct Composer: View {
             .accessibilityLabel("Svara inte på det")
         }
         .font(Look.sans(14, relativeTo: .footnote))
-        .foregroundStyle(Look.muted)
-        .padding(.leading, 12)
-        .background(Look.panel, in: .rect(cornerRadius: 15))
-        .padding(.horizontal, 4)
+        .foregroundStyle(Look.fieldText)
+        .padding(.leading, 14)
+        .background(.white.opacity(0.09), in: .rect(cornerRadius: 21))
         .padding(.bottom, 5)
     }
 
@@ -341,7 +343,7 @@ private struct FilePickers: ViewModifier {
     }
 }
 
-/// Mikrofonen vrider sig undan medan en svart cirkel växer fram och pilen skjuts upp i den.
+/// Mikrofonen vrider sig undan medan en vit cirkel växer fram och pilen skjuts upp i den.
 struct MorphKey: View {
     enum Role { case mic, send, stop }
     static let motion = Animation.spring(response: 0.4, dampingFraction: 0.62)
@@ -373,14 +375,14 @@ struct MorphKey: View {
                     }
                 }
             Circle()
-                .fill(Look.ink)
+                .fill(.white)
                 .scaleEffect(role == .mic ? 0.15 : 1)
                 .opacity(role == .mic ? 0 : 1)
-            icon("mic", size: 19, shown: role == .mic && !listening, still: role == .mic, turn: 80, lift: -8, color: Look.ink)
+            icon("mic", size: 19, shown: role == .mic && !listening, still: role == .mic, turn: 80, lift: -8, color: Look.fieldText)
             icon("mic.fill", size: 19, shown: role == .mic && listening, still: role == .mic, turn: 80, lift: -8, color: Look.accent)
                 .symbolEffect(.pulse, isActive: role == .mic && listening)
-            icon("arrow.up", size: 18, shown: role == .send, turn: -80, lift: 18, color: Look.onInk)
-            icon("stop.fill", size: 15, shown: role == .stop, turn: 0, lift: 0, color: Look.onInk)
+            icon("arrow.up", size: 18, shown: role == .send, turn: -80, lift: 18, color: Look.field)
+            icon("stop.fill", size: 15, shown: role == .stop, turn: 0, lift: 0, color: Look.field)
         }
         .frame(width: 44, height: 44)
         .contentShape(.circle)

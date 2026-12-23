@@ -200,6 +200,19 @@ private struct TextRow: View {
         .onChange(of: goal, initial: true) { _, new in reveal.aim(new) }
     }
 
+    /// Orden är fortfarande på väg fram.
+    private var writing: Bool { !message.mine && reveal.shown != Int.max }
+
+    /// Fjädern står vid sista raden tills allt är skrivet.
+    @ViewBuilder private var quill: some View {
+        if writing {
+            QuillTip()
+                .offset(x: 33, y: -7)
+                .allowsHitTesting(false)
+                .transition(.scale(scale: 0.3, anchor: .bottomLeading).combined(with: .opacity))
+        }
+    }
+
     private var bubble: some View {
         let text = reveal.shown == Int.max ? message.text : BubbleText.cut(message.text, reveal.shown)
         return Bubble(text: BubbleText.make(text), mine: message.mine)
@@ -210,6 +223,8 @@ private struct TextRow: View {
                 Haptics.hold()
                 held = HeldBubble(message: message, frame: frame.value)
             } onPressingChanged: { pressed = $0 }
+            .overlay(alignment: .bottomTrailing) { quill }
+            .animation(Look.spring, value: writing)
             .frame(maxWidth: 312, alignment: message.mine ? .trailing : .leading)
             .accessibilityAction(named: "Fler val") { held = HeldBubble(message: message, frame: frame.value) }
     }

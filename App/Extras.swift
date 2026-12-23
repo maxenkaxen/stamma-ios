@@ -14,7 +14,8 @@ struct WidgetPage: View {
                     tile { ListFace(list: board.list) }.aspectRatio(1, contentMode: .fit)
                 }
                 tile { NowFace(board: board, wide: true) }.aspectRatio(2.12, contentMode: .fit)
-                step("Hemskärmen", "Håll fingret på en tom yta, tryck på Redigera, Lägg till widget och sök på Duet. Svara och bocka av utan att öppna appen.", "square.grid.2x2").padding(.top, 14)
+                horizon.aspectRatio(2.12, contentMode: .fit)
+                step("Hemskärmen", "Håll fingret på en tom yta, tryck på Redigera, Lägg till widget och sök på Duet. Svara och bocka av utan att öppna appen. Håll på Horisont och tryck på Redigera för att välja material.", "square.grid.2x2").padding(.top, 14)
                 step("Låsskärmen", "Håll fingret på låsskärmen och tryck på Anpassa. Där går det att ha Duet bredvid klockan.", "lock.iphone")
                 step("Kontrollcenter", "Svep ner från högra hörnet, håll på en tom yta och lägg till Prata, Tolken, Skriv eller Ön. De går också att välja till åtgärdsknappen.", "switch.2")
                 step("Dela till Duet", "Tryck på Dela i en annan app och välj Duet. Sidan, bilden eller filen hamnar i tråden du väljer.", "square.and.arrow.up")
@@ -35,6 +36,14 @@ struct WidgetPage: View {
             .background(Look.card, in: .rect(cornerRadius: 26))
             .shadow(color: Look.shade.opacity(0.08), radius: 14, y: 5)
             .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private var horizon: some View {
+        HorizonText(board: board, date: Date(), size: .medium)
+            .padding(16)
+            .background { HorizonPicture(material: Horizon.shifting.material(on: Date()), size: .medium) }
+            .clipShape(.rect(cornerRadius: 26))
             .accessibilityHidden(true)
     }
 
