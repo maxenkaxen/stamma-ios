@@ -38,7 +38,7 @@ final class Share {
     private(set) var note: String?
     var words = ""
     var thread = "allt"
-    let threads: [ThreadName]
+    let threads: [ThreadTag]
     let close: () -> Void
     private let id = "d" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
 
@@ -48,7 +48,7 @@ final class Share {
 
     init(items: [NSExtensionItem], close: @escaping () -> Void) {
         self.close = close
-        threads = Common.read([ThreadName].self, ThreadName.file) ?? [ThreadName(id: "allt", title: "Allt")]
+        threads = Common.read([ThreadTag].self, ThreadTag.file) ?? [ThreadTag(id: "allt", title: "Allt")]
         guard Keychain.load() != nil else {
             phase = .failed("Öppna Duet en gång och försök sedan igen.")
             return
@@ -59,7 +59,7 @@ final class Share {
     /// Påhittat innehåll till byggets bilder.
     init(demo: Void) {
         close = {}
-        threads = [ThreadName(id: "allt", title: "Allt"), ThreadName(id: "rom", title: "Rom i februari"), ThreadName(id: "cykel", title: "Cykeln")]
+        threads = [ThreadTag(id: "allt", title: "Allt"), ThreadTag(id: "rom", title: "Rom i februari"), ThreadTag(id: "cykel", title: "Cykeln")]
         link = URL(string: "https://trattoria.example/meny")
         quote = "Trattoria da Vera: meny för våren"
         phase = .ready
@@ -318,7 +318,7 @@ struct ShareView: View {
         .padding(.vertical, 12)
     }
 
-    private func chip(_ thread: ThreadName) -> some View {
+    private func chip(_ thread: ThreadTag) -> some View {
         let on = share.thread == thread.id
         return Button { share.thread = thread.id } label: {
             Text(thread.title)
