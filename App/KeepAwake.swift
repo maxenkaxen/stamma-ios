@@ -30,6 +30,7 @@ final class KeepAwake {
     /// Ett samtal, ett alarm eller Siri har ljudet just nu.
     @ObservationIgnored private var silenced = false
     @ObservationIgnored private var lostLogin = false
+    @ObservationIgnored private var handing = false
     @ObservationIgnored private let paths = NWPathMonitor()
     @ObservationIgnored private var way: String?
     @ObservationIgnored private var everConnected = false
@@ -207,7 +208,14 @@ final class KeepAwake {
                     // Ett avbrott som aldrig fick något slut ska inte hålla ljudet tyst för alltid.
                     silenced = false
                     if let call = news.samtal { await Phone.shared.ring(call) }
-                    await WatchLink.shared.deliver(news.notiser)
+                    // Klockan kan ta tid på sig. Under tiden ska ett samtal ändå komma fram.
+                    if !handing, !news.notiser.isEmpty {
+                        handing = true
+                        Task {
+                            await WatchLink.shared.deliver(news.notiser)
+                            handing = false
+                        }
+                    }
                     // Skulle samma nyhet komma igen får det inte bli en snurra.
                     try await Task.sleep(for: .seconds(2))
                 } catch is CancellationError {

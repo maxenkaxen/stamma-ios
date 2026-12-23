@@ -1,6 +1,5 @@
 import AVFoundation
 import CallKit
-import Speech
 import SwiftUI
 import UIKit
 
@@ -40,7 +39,7 @@ extension Server {
     /// Den som ringer eller svarar ska inte vänta en minut på ett besked.
     private func quickly(_ path: String, _ body: [String: Any]) async throws -> CallInfo {
         var asking = request("POST", path, body)
-        asking.timeoutInterval = 10
+        asking.timeoutInterval = 8
         let data: Data
         let response: URLResponse
         do { (data, response) = try await URLSession.shared.data(for: asking) } catch {
@@ -53,7 +52,11 @@ extension Server {
 
     func startCall(_ thread: String) async throws -> CallInfo { try await quickly("/api/samtal", ["trad": thread]) }
     @discardableResult
-    func call(_ id: String, _ action: String) async throws -> CallInfo { try await quickly("/api/samtal/" + id, ["gor": action]) }
+    func call(_ id: String, _ action: String, nr: Int? = nil) async throws -> CallInfo {
+        var body: [String: Any] = ["gor": action]
+        if let nr { body["nr"] = nr }
+        return try await quickly("/api/samtal/" + id, body)
+    }
     /// Duet ringer om en liten stund.
     func callMe() async throws { try await load("POST", "/api/samtal/prov", [:]) }
 }
@@ -85,16 +88,22 @@ final class CallLine {
         if row.klar == true { done = true }
     }
 
-    func read(_ server: Server, _ id: String, _ said: String?, cut: Bool) async {
-        var body: [String: Any] = [:]
+    /// Bryts linjen mitt i hämtas resten av samma svar, med hjälp av numret och hur många rader som har kommit.
+    func read(_ server: Server, _ id: String, _ said: String?, cut: Bool, nr: Int) async {
+        var body: [String: Any] = ["nr": nr]
+        var rows = 0
         if let said { body["text"] = said }
         if cut { body["avbrot"] = true }
         for attempt in 1...4 {
+            body["fran"] = rows
             do {
                 let bytes = try await server.stream("POST", "/api/samtal/\(id)/sagt", body)
                 for try await line in bytes.lines {
                     guard !Task.isCancelled else { return }
-                    if let row = try? JSONDecoder().decode(CallRow.self, from: Data(line.utf8)) { take(row) }
+                    // Tomma rader håller bara linjen öppen.
+                    guard line != "{}", let row = try? JSONDecoder().decode(CallRow.self, from: Data(line.utf8)) else { continue }
+                    rows += 1
+                    take(row)
                     if done { return }
                 }
                 throw ServerError.unreachable
@@ -106,226 +115,17 @@ final class CallLine {
                 case .login?:
                     lost = true
                 default:
-                    // Har han redan börjat svara är det bättre att gå vidare än att höra samma sak igen.
-                    if text.isEmpty, attempt < 4 {
-                        if said != nil { body["igen"] = true }
-                        try? await Task.sleep(for: .seconds(attempt))
+                    if attempt < 4 {
+                        try? await Task.sleep(for: .seconds(attempt == 1 ? 0.5 : 2))
                         guard !Task.isCancelled else { return }
                         continue
                     }
-                    lost = text.isEmpty
+                    lost = true
                 }
                 done = true
                 return
             }
         }
-    }
-}
-
-// MARK: Örat i samtalet
-
-/// Skiljer personens ord från Duets egen röst, som mikrofonen kan höra när högtalaren är på.
-struct Echo {
-    private var last: String?
-    private var pairs: Set<String> = []
-    private var stems: Set<String> = []
-    private var said: Set<String> = []
-    private static let stops: Set<String> = ["stopp", "stop", "vänta", "tyst", "nej", "hallå", "duet"]
-
-    private static func bare(_ word: String) -> String { word.lowercased().filter { $0.isLetter || $0.isNumber } }
-
-    mutating func spoke(_ text: String) {
-        for part in text.split(whereSeparator: \.isWhitespace) {
-            let word = Self.bare(String(part))
-            guard !word.isEmpty else { continue }
-            if let last { pairs.insert(last + " " + word) }
-            last = word
-            said.insert(word)
-            stems.insert(String(word.prefix(4)))
-        }
-    }
-
-    /// Två ord i rad som Duet också sa i rad är ett eko.
-    func clean(_ words: [String]) -> [String] {
-        guard !pairs.isEmpty else { return words }
-        let bare = words.map(Self.bare)
-        var kept: [String] = []
-        for index in words.indices {
-            let before = index > 0 && pairs.contains(bare[index - 1] + " " + bare[index])
-            let after = index + 1 < bare.count && pairs.contains(bare[index] + " " + bare[index + 1])
-            if !before && !after { kept.append(words[index]) }
-        }
-        return kept
-    }
-
-    /// Någon pratar i mun på Duet. Med högtalaren på krävs det mer, för då hörs han själv i mikrofonen.
-    func isPerson(_ words: [String], open: Bool) -> Bool {
-        let rest = clean(words).map(Self.bare).filter { !$0.isEmpty }
-        if rest.contains(where: { Self.stops.contains($0) && !said.contains($0) }) { return true }
-        return rest.filter { !stems.contains(String($0.prefix(4))) }.count >= (open ? 3 : 2)
-    }
-}
-
-/// Mikrofonen är på hela samtalet. Bara taligenkänningen byts mellan replikerna, så att inget ord tappas.
-private final class Microphone: @unchecked Sendable {
-    private let lock = NSLock()
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var muted = false
-    /// De här rörs bara på ljudkön.
-    private var engine: AVAudioEngine?
-    private var watching: NSObjectProtocol?
-    let level = Level()
-
-    /// Svarar med den förra, så att den kan avslutas.
-    @discardableResult
-    func feed(_ next: SFSpeechAudioBufferRecognitionRequest?) -> SFSpeechAudioBufferRecognitionRequest? {
-        lock.withLock {
-            let old = request
-            request = next
-            return old
-        }
-    }
-
-    func mute(_ on: Bool) {
-        lock.withLock { muted = on }
-        if on { level.set(0) }
-    }
-
-    func start() async -> Bool {
-        await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
-            Ear.audioQueue.async { done.resume(returning: self.build(clearing: true) || self.build(clearing: false)) }
-        }
-    }
-
-    func stop() {
-        feed(nil)?.endAudio()
-        Ear.audioQueue.async {
-            self.tearDown()
-            self.level.reset()
-        }
-    }
-
-    /// `clearing`: iOS tar bort Duets egen röst ur det mikrofonen hör.
-    private func build(clearing: Bool) -> Bool {
-        tearDown()
-        let engine = AVAudioEngine()
-        let input = engine.inputNode
-        if clearing {
-            do { try input.setVoiceProcessingEnabled(true) } catch { return false }
-            input.voiceProcessingOtherAudioDuckingConfiguration = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
-        }
-        // Ljudet ut måste finnas för att ekot ska gå att räkna bort.
-        _ = engine.mainMixerNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { return false }
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in self?.hear(buffer) }
-        engine.prepare()
-        do { try engine.start() } catch {
-            input.removeTap(onBus: 0)
-            return false
-        }
-        self.engine = engine
-        // Hörlurar, högtalare och bil byter ljudväg mitt i samtalet. Då stannar motorn.
-        watching = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-            Ear.audioQueue.asyncAfter(deadline: .now() + 0.2) {
-                guard let self, let current = self.engine, !current.isRunning else { return }
-                _ = self.build(clearing: true) || self.build(clearing: false)
-            }
-        }
-        return true
-    }
-
-    private func tearDown() {
-        if let watching { NotificationCenter.default.removeObserver(watching) }
-        watching = nil
-        engine?.inputNode.removeTap(onBus: 0)
-        engine?.stop()
-        engine = nil
-    }
-
-    private func hear(_ buffer: AVAudioPCMBuffer) {
-        let (request, muted) = lock.withLock { (self.request, self.muted) }
-        guard !muted else { return }
-        request?.append(buffer)
-        level.hear(buffer)
-    }
-}
-
-@MainActor @Observable
-final class CallEar {
-    private(set) var words: [String] = []
-    /// Igenkänningen slutade av sig själv.
-    private(set) var ended = false
-    @ObservationIgnored private let microphone = Microphone()
-    @ObservationIgnored private var transcript = Transcript()
-    @ObservationIgnored private var recognizer: SFSpeechRecognizer?
-    @ObservationIgnored private var task: SFSpeechRecognitionTask?
-    @ObservationIgnored private var turn = 0
-
-    var level: Double { microphone.level.value }
-
-    func open() async throws {
-        // Ligger appen i bakgrunden kan iOS inte fråga.
-        if !Ear.permitted {
-            guard UIApplication.shared.applicationState == .active, await Ear.allowed() else { throw Ear.Problem.notAllowed }
-        }
-        guard let recognizer = Ear.recognizer("sv-SE"), recognizer.isAvailable else { throw Ear.Problem.deaf }
-        self.recognizer = recognizer
-        let works = await microphone.start()
-        if Task.isCancelled {
-            microphone.stop()
-            throw CancellationError()
-        }
-        guard works else { throw Ear.Problem.unavailable }
-        listen()
-    }
-
-    /// Börjar om med en ny replik.
-    func listen() {
-        turn += 1
-        let current = turn
-        task?.cancel()
-        task = nil
-        transcript = Transcript()
-        words = []
-        ended = false
-        guard let recognizer else { return }
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        request.addsPunctuation = true
-        request.taskHint = .dictation
-        // Finns språket i telefonen så lämnar ljudet den aldrig.
-        request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
-        microphone.feed(request)?.endAudio()
-        task = recognizer.recognitionTask(with: request, resultHandler: Ear.results { [weak self] text, first, closes, ended in
-            guard let self, self.turn == current else { return }
-            if let text {
-                self.transcript.hear(text, closes: closes, firstSound: first)
-                self.words = self.transcript.words
-            }
-            if ended { self.ended = true }
-        })
-    }
-
-    /// Väntar in de sista orden.
-    func finish() async -> [String] {
-        let current = turn
-        microphone.feed(nil)?.endAudio()
-        for _ in 0..<14 where current == turn && !ended {
-            do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
-        }
-        return current == turn ? words : []
-    }
-
-    func mute(_ on: Bool) { microphone.mute(on) }
-
-    func close() {
-        turn += 1
-        task?.cancel()
-        task = nil
-        recognizer = nil
-        microphone.stop()
-        words = []
     }
 }
 
@@ -340,7 +140,7 @@ final class Phone: NSObject {
     private(set) var info: CallInfo?
     private(set) var since: Date?
     private(set) var speaking = false
-    fileprivate(set) var muted = false
+    private(set) var muted = false
     private(set) var loud = false
     /// Det Duet säger och det man själv säger just nu.
     private(set) var caption = ""
@@ -354,9 +154,15 @@ final class Phone: NSObject {
 
     var live: Bool { stage != .none && stage != .ringing }
 
-    @ObservationIgnored private let ear = CallEar()
-    @ObservationIgnored private let mouth = Mouth()
+    @ObservationIgnored private let audio: CallAudio
+    @ObservationIgnored private let ear: CallEar
+    @ObservationIgnored private let mouth: CallMouth
     @ObservationIgnored private var echo = Echo()
+    /// Så många av orden hördes medan Duet själv pratade, och tills när de kan fortsätta komma.
+    @ObservationIgnored private var overlap = 0
+    @ObservationIgnored private var settles = 0.0
+    /// Repliken i ordning, så att servern känner igen den efter ett linjebrott.
+    @ObservationIgnored private var number = 0
     @ObservationIgnored private var uuid: UUID?
     @ObservationIgnored private var talk: Task<Void, Never>?
     @ObservationIgnored private var ringing: Task<Void, Never>?
@@ -384,6 +190,17 @@ final class Phone: NSObject {
         return speaking ? mouth.level : stage == .talking ? max(0.06, ear.level) : 0.12
     }
 
+    override init() {
+        let audio = CallAudio()
+        self.audio = audio
+        ear = CallEar(audio)
+        mouth = CallMouth(audio)
+        super.init()
+        audio.changed = { works in
+            Task { @MainActor in Phone.shared.soundChanged(works) }
+        }
+    }
+
     // MARK: Ringa
 
     func dial(_ thread: String = ChatThread.mainID, demo: Bool = false) {
@@ -409,15 +226,16 @@ final class Phone: NSObject {
         if stage == .ringing, info?.id == id { return answerHere() }
         guard stage == .none, let server = Keychain.load() else { return }
         Task {
-            guard let answered = try? await server.call(id, "svara") else { return otherwise() }
+            guard let waiting = try? await server.call(id, "ringer"), waiting.rings else { return otherwise() }
             guard stage == .none else { return }
             handled.append(id)
-            place { _ in answered }
+            place(waiting) { try await $0.call(id, "svara") }
         }
     }
 
-    private func place(_ connect: @escaping @MainActor (Server) async throws -> CallInfo) {
+    private func place(_ waiting: CallInfo? = nil, _ connect: @escaping @MainActor (Server) async throws -> CallInfo) {
         fresh()
+        info = waiting
         let id = UUID()
         uuid = id
         pending = connect
@@ -443,20 +261,29 @@ final class Phone: NSObject {
             Task { await ring(news) }
             return
         }
-        guard stage == .ringing else { return }
-        if news == nil { over(.remoteEnded, tell: false) }
-        else if news?.id == info?.id { over(.answeredElsewhere, tell: false) }
+        if stage == .ringing {
+            if news == nil { over(.remoteEnded, tell: false) }
+            else if news?.id == info?.id { over(.answeredElsewhere, tell: false) }
+        } else if stage == .talking, !pretending, news?.id != info?.id {
+            // Servern har avslutat samtalet, eller så pågår ett nytt på en annan enhet.
+            over(.remoteEnded, tell: false)
+        }
     }
 
     func ring(_ news: CallInfo) async {
         guard news.rings, stage == .none, !handled.contains(news.id), let server = Keychain.load() else { return }
+        // Från låsskärmen kan iOS inte fråga om mikrofonen. Då ringer Bark, som öppnar appen.
+        guard Ear.permitted || UIApplication.shared.applicationState == .active else { return }
         handled = Array((handled + [news.id]).suffix(20))
         fresh()
         let id = UUID()
         uuid = id
         info = news
         stage = .ringing
-        let time = Errand("samtal")
+        // I bakgrunden får appen ungefär en halv minut. Det ska sluta ringa innan den är slut.
+        let time = Errand("samtal") { [weak self] in
+            if self?.uuid == id, self?.stage == .ringing { self?.over(.unanswered, tell: false) }
+        }
         let update = CXCallUpdate()
         update.remoteHandle = CXHandle(type: .generic, value: "Duet")
         update.localizedCallerName = "Duet"
@@ -482,11 +309,7 @@ final class Phone: NSObject {
                 guard !Task.isCancelled, uuid == id else { return }
                 return over(.remoteEnded, tell: false)
             } catch {}
-            let until = Date().addingTimeInterval(38)
-            // I bakgrunden får appen ungefär en halv minut. Det ska sluta ringa innan den är slut.
-            while Date() < until, UIApplication.shared.backgroundTimeRemaining > 5 {
-                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            }
+            do { try await Task.sleep(for: .seconds(38)) } catch { return }
             guard !Task.isCancelled, uuid == id, stage == .ringing else { return }
             over(.unanswered, tell: false)
             // Avslutet ovan avbröt den här uppgiften, så beskedet skickas i en egen.
@@ -522,7 +345,10 @@ final class Phone: NSObject {
     func speaker(_ on: Bool) {
         loud = on
         guard !pretending else { return }
-        Ear.audioQueue.async { try? AVAudioSession.sharedInstance().overrideOutputAudioPort(on ? .speaker : .none) }
+        Ear.audioQueue.async {
+            try? AVAudioSession.sharedInstance().overrideOutputAudioPort(on ? .speaker : .none)
+            Task { @MainActor in Phone.shared.look() }
+        }
     }
 
     // MARK: Samtalet
@@ -538,32 +364,55 @@ final class Phone: NSObject {
         muted = false
         loud = false
         pending = nil
+        number = 0
         echo = Echo()
-        ear.mute(false)
+        overlap = 0
+        audio.mute(false)
+        mouth.reset()
     }
 
-    private func connect(_ id: UUID, outgoing: Bool) {
-        guard uuid == id, let start = pending else { return }
+    /// CallKit får sitt ja först när servern är med, så att telefonen aldrig visar ett samtal som inte finns.
+    private func connect(_ id: UUID, _ action: CXCallAction, outgoing: Bool) {
+        guard uuid == id, let start = pending else { return action.fail() }
         pending = nil
         talk = Task {
             let time = Errand("samtal")
-            defer { time.end() }
+            var settled = false
+            func settle(_ works: Bool) {
+                guard !settled else { return }
+                settled = true
+                // En åtgärd som har gått ut ska varken bekräftas eller nekas.
+                guard Date() < action.timeoutDate else { return }
+                if works { action.fulfill() } else { action.fail() }
+            }
+            defer {
+                settle(false)
+                time.end()
+            }
             do {
                 guard let server = Keychain.load() else { throw ServerError.login }
-                let answered = try await start(server)
+                guard await readyAudio() else { throw Ear.Problem.unavailable }
+                guard !Task.isCancelled, uuid == id else { return }
+                if outgoing {
+                    settle(true)
+                    provider.reportOutgoingCall(with: id, startedConnectingAt: nil)
+                }
+                // Avbryts inte om man lägger på, så att samtalet säkert avslutas även på servern.
+                let answered = try await Task { try await start(server) }.value
                 guard !Task.isCancelled, uuid == id else {
-                    // Man hann lägga på medan det kopplades.
                     await Task { _ = try? await server.call(answered.id, "slut") }.value
                     return
                 }
                 info = answered
-                if outgoing { provider.reportOutgoingCall(with: id, connectedAt: nil) }
+                settle(true)
                 try await waitForAudio()
+                if outgoing { provider.reportOutgoingCall(with: id, connectedAt: nil) }
                 since = Date()
                 stage = .talking
                 follow()
-                do { try await ear.open() } catch {
+                do { try await ear.open(rate: CallMouth.rate) } catch {
                     guard !Task.isCancelled else { return }
+                    mouth.useSpare()
                     await utter((error as? LocalizedError)?.errorDescription ?? "Jag hör dig inte. Försök igen om en stund.")
                     guard !Task.isCancelled else { return }
                     return over(.failed)
@@ -571,23 +420,22 @@ final class Phone: NSObject {
                 await converse(server, answered)
             } catch {
                 guard !Task.isCancelled, uuid == id else { return }
-                if case .refused(410, _)? = error as? ServerError { note = "Samtalet hann ta slut." }
-                else { note = (error as? LocalizedError)?.errorDescription ?? "Det gick inte att ringa." }
+                switch error as? ServerError {
+                case .refused(410, _)?: note = "Samtalet hann ta slut."
+                case .refused(409, _)?: note = "Samtalet är redan besvarat."
+                default: note = (error as? LocalizedError)?.errorDescription ?? "Det gick inte att ringa."
+                }
+                settle(false)
                 over(.failed)
             }
         }
     }
 
-    /// CallKit slår på ljudet. Skulle beskedet utebli slås det på här.
+    /// Bara CallKit får slå på ljudet.
     private func waitForAudio() async throws {
-        for _ in 0..<40 where !audioOn { try await Task.sleep(for: .milliseconds(100)) }
-        guard !audioOn else { return }
-        let works = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
-            Ear.audioQueue.async { done.resume(returning: (try? AVAudioSession.sharedInstance().setActive(true)) != nil) }
-        }
+        for _ in 0..<60 where !audioOn { try await Task.sleep(for: .milliseconds(100)) }
         try Task.checkCancellation()
-        guard works else { throw Ear.Problem.unavailable }
-        audioOn = true
+        guard audioOn else { throw Ear.Problem.unavailable }
     }
 
     private enum Turn { case listen, cut, bye, lost }
@@ -599,11 +447,13 @@ final class Phone: NSObject {
         while !Task.isCancelled {
             switch next {
             case .listen, .cut:
-                guard let said = await hear(fresh: next == .listen) else { return }
+                guard let said = await hear() else { return }
                 next = await exchange(server, call.id, said, cut: next == .cut)
             case .bye:
                 return over(.remoteEnded)
             case .lost:
+                await utter("Linjen bröts. Ring igen om en liten stund.")
+                guard !Task.isCancelled else { return }
                 note = "Linjen bröts."
                 return over(.failed)
             }
@@ -612,13 +462,20 @@ final class Phone: NSObject {
 
     private func exchange(_ server: Server, _ id: String, _ text: String?, cut: Bool) async -> Turn {
         let line = CallLine()
-        // Släpps linjen slutar Duet att prata även på servern.
-        let reader = Task { await line.read(server, id, text, cut: cut) }
+        number += 1
+        let nr = number
+        let reader = Task { await line.read(server, id, text, cut: cut, nr: nr) }
         defer { reader.cancel() }
-        return await say(line)
+        let turn = await say(line)
+        // Då slutar Duet även på servern.
+        if turn == .cut { Task { _ = try? await server.call(id, "tyst", nr: nr) } }
+        return turn
     }
 
     private static var clock: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    /// Det personen har sagt, utan det som bara är Duet själv.
+    private var yours: String { echo.person(ear.words, overlap: overlap, open: loud).joined(separator: " ") }
 
     /// Läser upp svaret medan det kommer. Pratar personen emellan tystnar Duet.
     private func say(_ line: CallLine) async -> Turn {
@@ -631,49 +488,70 @@ final class Phone: NSObject {
         while !Task.isCancelled {
             do { try await Task.sleep(for: .milliseconds(80)) } catch { return .lost }
             if status != line.status { status = line.status }
-            let next = Mouth.sentences(String(line.text.dropFirst(count)), all: line.done)
+            // Bröts linjen mitt i en mening är halva meningen värre än ingen.
+            let next = Mouth.sentences(String(line.text.dropFirst(count)), all: line.done && !line.lost)
             if next.count > 0 {
                 count += next.count
                 speak(next.spoken)
             }
+            hearSelf()
             sure = echo.isPerson(ear.words, open: loud) ? sure + 1 : 0
             if sure >= 2 {
-                mouth.stop()
-                speaking = false
-                return .cut
+                hush()
+                return line.lost ? .lost : .cut
             }
-            if mouth.stalled { mouth.stop() }
             if mouth.busy {
                 sound = Self.clock
                 quiet = 0
                 continue
             }
             if speaking { speaking = false }
-            guard line.done, count >= line.text.count else {
-                // Tystnad i en telefon låter som att linjen har brutits.
-                let still = Self.clock - sound
-                if waits == 0, count == 0, still > 3.5 {
-                    waits = 1
-                    speak("Ett ögonblick.")
-                } else if waits < 3, still > 14 {
-                    waits += 1
-                    speak(waits == 3 ? "Det tar lite tid, men jag är kvar." : "Jag letar fortfarande.")
-                }
+            // Taligenkänningen kan ta slut under ett långt svar.
+            if ear.ended, Self.clock - ear.began > 1.5 {
+                ear.listen()
+                overlap = 0
+            }
+            if line.done, line.lost || count >= line.text.count {
+                quiet += 1
+                if quiet > 2 { return line.lost ? .lost : line.hangUp ? .bye : .listen }
                 continue
             }
-            quiet += 1
-            if quiet > 2 { return line.lost ? .lost : line.hangUp ? .bye : .listen }
+            // Tystnad i en telefon låter som att linjen har brutits.
+            let still = Self.clock - sound
+            if waits == 0, count == 0, still > 3.5 {
+                waits = 1
+                speak("Ett ögonblick.")
+            } else if waits < 3, still > 14 {
+                waits += 1
+                speak(waits == 3 ? "Det tar lite tid, men jag är kvar." : "Jag letar fortfarande.")
+            }
         }
         return .lost
+    }
+
+    /// Håller reda på vad som har hörts ur högtalaren, för det kan komma tillbaka genom mikrofonen.
+    private func hearSelf() {
+        for text in mouth.started() {
+            echo.spoke(text)
+            caption = text
+            mine = ""
+        }
+        // Taligenkänningen ligger en liten stund efter.
+        if mouth.busy { settles = Self.clock + 0.7 }
+        if Self.clock < settles { overlap = ear.words.count }
+    }
+
+    private func hush() {
+        mouth.stop()
+        speaking = false
+        overlap = ear.words.count
+        settles = Self.clock + 0.4
     }
 
     private func speak(_ text: String) {
         let clean = DocText.plain(text)
         guard !clean.isEmpty else { return }
-        caption = clean
-        mine = ""
         speaking = true
-        echo.spoke(clean)
         mouth.say(clean)
     }
 
@@ -681,53 +559,60 @@ final class Phone: NSObject {
         speak(text)
         let start = Self.clock
         while mouth.busy, Self.clock - start < 20 {
+            hearSelf()
             do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
         }
         speaking = false
     }
 
     /// Väntar in det personen säger. Nil: samtalet är slut.
-    private func hear(fresh: Bool) async -> String? {
-        // Den som redan har börjat svara ska inte behöva säga det igen.
-        if fresh, echo.clean(ear.words).isEmpty { restart() }
+    private func hear() async -> String? {
         var silence = TurnSilence()
         var start = Self.clock
-        var listening = start
+        let opened = start
         var began: TimeInterval?
         var asked = false
         var falls = 0
         while !Task.isCancelled {
             do { try await Task.sleep(for: .milliseconds(90)) } catch { return nil }
+            hearSelf()
             let now = Self.clock
-            let text = echo.clean(ear.words).joined(separator: " ")
+            let text = yours
             if mine != text { mine = text }
             if text.isEmpty { began = nil } else if began == nil { began = now }
             if muted, text.isEmpty { start = now }
             let long = began.map { now - $0 > 55 } ?? false
             let paused = silence.ready(text, level: muted ? 0 : ear.level, at: now - start)
             if paused || (!text.isEmpty && (ear.ended || long)) {
-                let said = echo.clean(await ear.finish()).joined(separator: " ")
+                let heard = await ear.take()
+                let said = echo.person(heard, overlap: overlap, open: loud).joined(separator: " ")
                 guard !Task.isCancelled else { return nil }
-                restart()
+                echo = Echo()
+                overlap = 0
                 if !said.isEmpty {
                     mine = said
                     return said
                 }
                 silence = TurnSilence()
                 start = Self.clock
-                listening = start
                 continue
             }
             if ear.ended {
-                falls = now - listening < 2 ? falls + 1 : 0
+                falls = now - ear.began < 2 ? falls + 1 : 0
                 if falls > 6 {
                     await utter("Jag hör dig inte just nu. Skriv i chatten i stället.")
                     if !Task.isCancelled { over(.failed) }
                     return nil
                 }
                 do { try await Task.sleep(for: .milliseconds(300)) } catch { return nil }
-                restart()
-                listening = Self.clock
+                ear.listen()
+                overlap = 0
+            }
+            // Servern håller ett tyst samtal i tio minuter.
+            if muted, now - opened > 560 {
+                note = "Samtalet var tyst för länge."
+                over(.remoteEnded)
+                return nil
             }
             if text.isEmpty, now - start > (asked ? 15 : 25) {
                 if asked {
@@ -736,19 +621,34 @@ final class Phone: NSObject {
                     return nil
                 }
                 asked = true
-                await utter("Är du kvar?")
-                restart()
+                _ = await say(CallLine(saying: "Är du kvar?"))
                 silence = TurnSilence()
                 start = Self.clock
-                listening = start
             }
         }
         return nil
     }
 
-    private func restart() {
-        echo = Echo()
-        ear.listen()
+    fileprivate func soundChanged(_ works: Bool) {
+        guard uuid != nil, stage == .talking else { return }
+        guard works else {
+            note = Ear.Problem.unavailable.errorDescription
+            return over(.failed)
+        }
+        ear.soundChanged()
+        overlap = 0
+        look()
+    }
+
+    /// iOS tar ljudet ibland, till exempel för ett alarm. Kommer det inte tillbaka är samtalet slut.
+    fileprivate func soundTaken() {
+        guard let id = uuid, stage == .talking else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(8))
+            guard uuid == id, !audioOn else { return }
+            note = "Ljudet togs av något annat."
+            over(.failed)
+        }
     }
 
     // MARK: Slutet
@@ -788,8 +688,14 @@ final class Phone: NSObject {
             stage = .none
             big = false
             // Skulle CallKit inte säga till att ljudet är ledigt.
-            if !audioOn { KeepAwake.shared.giveBack(self) }
+            try? await Task.sleep(for: .seconds(2))
+            if uuid == nil { release() }
         }
+    }
+
+    fileprivate func release() {
+        audioOn = false
+        KeepAwake.shared.giveBack(self)
     }
 
     /// Vid örat ska skärmen släckas, precis som i ett vanligt samtal.
@@ -807,14 +713,16 @@ final class Phone: NSObject {
         UIDevice.current.isProximityMonitoringEnabled = outputs.contains(.builtInReceiver)
     }
 
-    private func readyAudio(_ done: @escaping @MainActor () -> Void) {
+    private func readyAudio() async -> Bool {
+        audioOn = false
         KeepAwake.shared.borrow(self)
-        Ear.audioQueue.async {
-            let audio = AVAudioSession.sharedInstance()
-            // Är ljudet redan på säger iOS inte till när samtalet får det.
-            try? audio.setActive(false, options: .notifyOthersOnDeactivation)
-            try? audio.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
-            Task { @MainActor in done() }
+        return await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+            Ear.audioQueue.async {
+                let audio = AVAudioSession.sharedInstance()
+                // Är ljudet redan på säger iOS inte till när samtalet får det.
+                try? audio.setActive(false, options: .notifyOthersOnDeactivation)
+                done.resume(returning: (try? audio.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])) != nil)
+            }
         }
     }
 
@@ -865,19 +773,22 @@ final class Phone: NSObject {
 
 extension Phone: CXProviderDelegate {
     nonisolated func providerDidReset(_ provider: CXProvider) {
-        MainActor.assumeIsolated { over(nil) }
+        MainActor.assumeIsolated {
+            over(nil)
+            release()
+        }
+    }
+
+    nonisolated func provider(_ provider: CXProvider, timedOutPerforming action: CXAction) {
+        MainActor.assumeIsolated {
+            guard let call = action as? CXCallAction, call.callUUID == uuid else { return }
+            note = "Det tog för lång tid att koppla."
+            over(.failed)
+        }
     }
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
-        MainActor.assumeIsolated {
-            let id = action.callUUID
-            guard id == uuid else { return action.fail() }
-            readyAudio {
-                action.fulfill()
-                self.provider.reportOutgoingCall(with: id, startedConnectingAt: nil)
-                self.connect(id, outgoing: true)
-            }
-        }
+        MainActor.assumeIsolated { connect(action.callUUID, action, outgoing: true) }
     }
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
@@ -889,10 +800,7 @@ extension Phone: CXProviderDelegate {
             stage = .connecting
             big = true
             pending = { try await $0.call(call, "svara") }
-            readyAudio {
-                action.fulfill()
-                self.connect(id, outgoing: false)
-            }
+            connect(id, action, outgoing: false)
         }
     }
 
@@ -905,20 +813,24 @@ extension Phone: CXProviderDelegate {
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
         MainActor.assumeIsolated {
+            guard action.callUUID == uuid else { return action.fail() }
             muted = action.isMuted
-            ear.mute(muted)
+            audio.mute(muted)
             action.fulfill()
         }
     }
 
     nonisolated func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
-        MainActor.assumeIsolated { audioOn = true }
+        MainActor.assumeIsolated {
+            audioOn = true
+            if stage == .talking { audio.revive() }
+        }
     }
 
     nonisolated func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
         MainActor.assumeIsolated {
             audioOn = false
-            if uuid == nil { KeepAwake.shared.giveBack(self) }
+            if uuid == nil { release() } else { soundTaken() }
         }
     }
 }

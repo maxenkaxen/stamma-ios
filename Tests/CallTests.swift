@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import Stamma
 
@@ -27,6 +28,51 @@ final class CallTests: XCTestCase {
 
     func testWithoutEchoNothingIsRemoved() {
         XCTAssertEqual(Echo().clean(words("boka bordet för fyra")), words("boka bordet för fyra"))
+    }
+
+    /// ”Ska jag boka tåget?” ”Boka tåget i morgon.” Bara det som hördes medan Duet pratade kan vara ett eko.
+    func testAnswerWithSameWords() {
+        var echo = Echo()
+        echo.spoke("Ska jag boka tåget?")
+        XCTAssertEqual(echo.person(words("boka tåget i morgon"), overlap: 0, open: true), words("boka tåget i morgon"))
+        XCTAssertEqual(echo.person(words("ska jag boka tåget ja tack"), overlap: 4, open: true), ["ja", "tack"])
+        XCTAssertEqual(echo.person(words("boken tåg ja tack"), overlap: 2, open: true), ["ja", "tack"], "Det som liknar ett eko från högtalaren")
+        XCTAssertEqual(echo.person(["ja"], overlap: 1, open: true), ["ja"], "Ett snabbt svar mitt i")
+    }
+
+    /// Rösten ska gå genom samma motor som mikrofonen. Simulatorn har kanske ingen mikrofon, så då skrivs det bara ut.
+    func testVoiceThroughEngine() async throws {
+        let audio = CallAudio()
+        let mouth = CallMouth(audio)
+        try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let works = await audio.start(rate: CallMouth.rate)
+        print("FELSÖK samtalets motor:", works, "röstens takt:", CallMouth.rate)
+        guard works else { return }
+        let start = Date()
+        mouth.say("Hej, det är Duet.")
+        mouth.say("Nu går rösten genom motorn.")
+        XCTAssertTrue(mouth.busy)
+        var heard: [String] = []
+        while mouth.busy, Date().timeIntervalSince(start) < 20 {
+            heard += mouth.started()
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        print("FELSÖK samtalets röst:", heard, "bitar:", audio.progress, "reserv:", mouth.spared, "sekunder:", Date().timeIntervalSince(start))
+        XCTAssertEqual(heard, ["Hej, det är Duet.", "Nu går rösten genom motorn."])
+        XCTAssertFalse(mouth.busy)
+        // Tystnar direkt när man pratar emellan.
+        mouth.say("Det här är en lång mening som ska avbrytas långt innan den är färdig, så att den andra får prata.")
+        try await Task.sleep(for: .seconds(1))
+        mouth.stop()
+        XCTAssertFalse(mouth.busy)
+        mouth.say("Klart.")
+        while mouth.busy, Date().timeIntervalSince(start) < 40 {
+            _ = mouth.started()
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        print("FELSÖK samtalets röst igen, reserv:", mouth.spared, "bitar:", audio.progress)
+        audio.stop()
     }
 
     func testAnswerInPieces() throws {
