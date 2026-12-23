@@ -48,15 +48,15 @@ import XCTest
         let end = app.buttons["Lägg på"].firstMatch
         XCTAssert(end.waitForExistence(timeout: 20))
         Thread.sleep(forTimeInterval: 2)
-        shot("50-samtal")
+        shot("56-samtal")
         app.buttons["Högtalare"].firstMatch.tap()
         Thread.sleep(forTimeInterval: 5)
-        shot("50-samtal-svarar")
+        shot("57-samtal")
         app.buttons["Visa chatten"].firstMatch.tap()
         let back = app.buttons["Tillbaka till samtalet"].firstMatch
         XCTAssert(back.waitForExistence(timeout: 5))
         Thread.sleep(forTimeInterval: 0.8)
-        shot("50-samtal-chatten")
+        shot("58-samtal")
         back.tap()
         XCTAssert(end.waitForExistence(timeout: 5))
         Thread.sleep(forTimeInterval: 0.6)

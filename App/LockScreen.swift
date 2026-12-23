@@ -11,9 +11,12 @@ extension Notification.Name {
 final class Errand {
     private var id = UIBackgroundTaskIdentifier.invalid
 
-    init(_ name: String = "stamma") {
+    init(_ name: String = "stamma", expired: (@MainActor () -> Void)? = nil) {
         id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
-            MainActor.assumeIsolated { self?.end() }
+            MainActor.assumeIsolated {
+                expired?()
+                self?.end()
+            }
         }
     }
 
