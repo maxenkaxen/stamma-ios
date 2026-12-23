@@ -44,14 +44,18 @@ struct StammaApp: App {
         if let url = LocalAlerts.takeLink() { open(url) }
         if LocalAlerts.takeTalk(), store.paired { store.talking = true }
         if LocalAlerts.takeIsland() { store.showIsland() }
+        if LocalAlerts.takeWriting() { store.write() }
     }
 
-    /// `stamma://trad/<id>` öppnar en tråd, `stamma://koppla?…` frågar innan den kopplar.
+    /// `stamma://trad/<id>` öppnar en tråd, `stamma://dokument/<id>` ett dokument och `stamma://koppla?…` frågar innan den kopplar.
     private func open(_ url: URL) {
         guard url.scheme == "stamma" else { return }
         if url.host() == "trad" {
             let id = url.lastPathComponent
             if store.paired, id.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil { store.jump(id) }
+        } else if url.host() == "dokument" {
+            let id = url.lastPathComponent
+            if id.range(of: "^[A-Za-z0-9_.-]{1,160}$", options: .regularExpression) != nil { store.open(doc: id) }
         } else if url.host() == "koppla" {
             guard !store.paired || store.isDemo else { return store.say("Koppla från i inställningarna först.") }
             if store.isDemo { store.unpair() }
@@ -77,6 +81,9 @@ struct StammaApp: App {
             case "justnu": UserDefaults.standard.set(true, forKey: Glance.demoKey)
             case "svar": LockScreen.shared.demoAnswer()
             case "installningar": store.sheet = .settings
+            case "dela": UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.rootViewController?.present(UIHostingController(rootView: ShareView(share: Share(demo: ()))), animated: false)
+            case "widgetar": store.sheet = .widgets
+            case "enheter": store.sheet = .devices
             case "dator":
                 store.go("bord")
                 try? await Task.sleep(for: .milliseconds(500))

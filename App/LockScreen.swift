@@ -79,6 +79,17 @@ enum LocalAlerts {
         return island
     }
 
+    private static var writing = false
+    static func startWriting() {
+        writing = true
+        NotificationCenter.default.post(name: .stammaLink, object: nil)
+    }
+
+    static func takeWriting() -> Bool {
+        defer { writing = false }
+        return writing
+    }
+
     static func takeLink() -> URL? {
         defer { pending = nil }
         return pending

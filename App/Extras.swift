@@ -1,0 +1,125 @@
+import CoreImage.CIFilterBuiltins
+import SwiftUI
+import UIKit
+
+/// Så ser widgetarna ut, och så kommer de på plats.
+struct WidgetPage: View {
+    private let board = Board.demo
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 14) {
+                    tile { NowFace(board: board) }.aspectRatio(1, contentMode: .fit)
+                    tile { ListFace(list: board.list) }.aspectRatio(1, contentMode: .fit)
+                }
+                tile { NowFace(board: board, wide: true) }.aspectRatio(2.12, contentMode: .fit)
+                step("Hemskärmen", "Håll fingret på en tom yta, tryck på Redigera, Lägg till widget och sök på Duet. Svara och bocka av utan att öppna appen.", "square.grid.2x2").padding(.top, 14)
+                step("Låsskärmen", "Håll fingret på låsskärmen och tryck på Anpassa. Där går det att ha Duet bredvid klockan.", "lock.iphone")
+                step("Kontrollcenter", "Svep ner från högra hörnet, håll på en tom yta och lägg till Prata, Skriv eller Ön. De går också att välja till åtgärdsknappen.", "switch.2")
+                step("Dela till Duet", "Tryck på Dela i en annan app och välj Duet. Sidan, bilden eller filen hamnar i tråden du väljer.", "square.and.arrow.up")
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+        }
+        .background(Look.page)
+        .navigationTitle("Widgetar och genvägar")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// Samma vy som på hemskärmen, med påhittat innehåll.
+    private func tile(@ViewBuilder _ face: () -> some View) -> some View {
+        face()
+            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Look.card, in: .rect(cornerRadius: 26))
+            .shadow(color: Look.shade.opacity(0.08), radius: 14, y: 5)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private func step(_ title: String, _ text: String, _ symbol: String) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: symbol).font(.system(size: 19)).foregroundStyle(Look.accentText).frame(width: 28).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(Look.sans(17, .medium)).foregroundStyle(Look.ink)
+                Text(text).font(Look.sans(15.5, relativeTo: .subheadline)).foregroundStyle(Look.muted).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Duet på en platta, en dator eller en lånad telefon. Koden byts så fort den har använts.
+struct DevicesPage: View {
+    let store: Store
+    @State private var link: URL?
+    @State private var code = ""
+    @State private var lost = false
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        List {
+            Group {
+                Section {
+                    VStack(spacing: 14) {
+                        if let link {
+                            Image(uiImage: Self.square(link.absoluteString))
+                                .interpolation(.none).resizable().scaledToFit().frame(width: 190, height: 190)
+                                .padding(12)
+                                .background(.white, in: .rect(cornerRadius: 20))
+                                .accessibilityLabel("Kod att läsa av med kameran")
+                            Text(code.prefix(3) + " " + code.suffix(3))
+                                .font(Look.serif(30, .semibold).monospacedDigit())
+                                .textSelection(.enabled)
+                                .accessibilityLabel(code.map(String.init).joined(separator: " "))
+                        } else if lost {
+                            Text("Jag når inte servern just nu.").foregroundStyle(Look.muted)
+                            Button("Försök igen") { Task { await load() } }
+                        } else { ProgressView().frame(height: 214) }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                } footer: {
+                    Text("Rikta kameran på den andra enheten mot rutan. Den behöver ha Tailscale på med samma konto.")
+                }
+                if let link {
+                    Section {
+                        Button("Öppna i Safari här", systemImage: "safari") { openURL(link) }
+                    } footer: {
+                        Text("Bra som reserv om appen måste installeras om när du är på resa. Öppna den en gång hemma, tryck på Dela och välj Lägg till på hemskärmen.")
+                    }
+                }
+            }
+            .listRowBackground(Look.card)
+        }
+        .scrollContentBackground(.hidden)
+        .background(Look.page)
+        .navigationTitle("Fler enheter")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+    }
+
+    private func load() async {
+        lost = false
+        if store.isDemo { return show("482915", URL(string: "https://exempel.ts.net:10000")!) }
+        struct Reply: Decodable { let kod: String }
+        guard let server = store.backend as? Server, let data = try? await server.load("GET", "/api/kod"),
+              let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return lost = true }
+        show(reply.kod, server.base)
+    }
+
+    private func show(_ code: String, _ base: URL) {
+        self.code = code
+        link = URL(string: "/?kod=\(code)", relativeTo: base)?.absoluteURL
+    }
+
+    private static func square(_ text: String) -> UIImage {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(text.utf8)
+        filter.correctionLevel = "M"
+        guard let image = filter.outputImage, let ready = CIContext().createCGImage(image, from: image.extent) else { return UIImage() }
+        return UIImage(cgImage: ready)
+    }
+}

@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftUI
+import WidgetKit
 
 /// Det appen behöver av en server. `Server` pratar med den riktiga, `Demo` hittar på allt i telefonen.
 @MainActor
@@ -65,13 +66,15 @@ extension Server: Backend {
 @MainActor @Observable
 final class Store {
     enum Sheet: Identifiable, Equatable {
-        case doc(String), settings, thread, routines
+        case doc(String), settings, thread, routines, widgets, devices
         var id: String {
             switch self {
             case .doc(let id): "doc." + id
             case .settings: "settings"
             case .thread: "thread"
             case .routines: "routines"
+            case .widgets: "widgets"
+            case .devices: "devices"
             }
         }
     }
@@ -111,6 +114,8 @@ final class Store {
     var talking = false
     /// Duets egen ö med datorn och tv:n, från åtgärdsknappen.
     var island = false
+    /// Tangentbordet ska fram, från ett reglage eller en genväg.
+    var writing = false
     /// Ökar när man trycker på åtgärdsknappen medan ön redan är framme.
     private(set) var islandPress = 0
     /// Ökar när man trycker i chatten, så att skrivfältet släpper tangentbordet.
@@ -330,6 +335,7 @@ final class Store {
         defer { restoring = false }
         if !isDemo {
             if keeping { shelf?.forgetKnown() } else { shelf?.clear() }
+            if keeping { Common.write(nil as [ThreadName]?, ThreadName.file) } else { Common.clear() }
             PictureShelf.clear()
             Keychain.save(nil)
             KeepAwake.shared.rest()
@@ -340,6 +346,7 @@ final class Store {
             LocalAlerts.bark(false)
             LocalAlerts.brief(Settings.Brief())
             sharesCalendar = false
+            WidgetCenter.shared.reloadAllTimelines()
         }
         forgetAll()
         isDemo = false
@@ -428,6 +435,7 @@ final class Store {
         follow()
         seen()
         if !isDemo { LockScreen.shared.clearAnswered() }
+        collect()
         deliver()
     }
 
@@ -438,6 +446,7 @@ final class Store {
         left = Date()
         keepKnown(now: true)
         keepMine()
+        tellOutside()
         sendWhileLeaving()
         reading += 1
         refreshing += 1
@@ -872,9 +881,9 @@ final class Store {
 
     /// Lägger det i utkorgen. Där ligger det kvar tills servern har svarat, även om appen stängs.
     @discardableResult
-    private func put(_ draft: Draft, doc: String?, in thread: String) -> Outgoing {
-        let item = Outgoing(id: "c" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
-                            thread: thread, at: Clock.now, draft: draft, doc: doc)
+    private func put(_ draft: Draft, doc: String?, in thread: String, id: String? = nil, at: Double? = nil) -> Outgoing {
+        let item = Outgoing(id: id ?? "c" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+                            thread: thread, at: at ?? Clock.now, draft: draft, doc: doc)
         outbox.append(item)
         keepMine()
         pending[item.id] = item.message
@@ -1005,6 +1014,68 @@ final class Store {
         keepMine()
     }
 
+    // MARK: Widgetar och delat
+
+    func write() {
+        guard paired else { return }
+        jump(ChatThread.mainID)
+        menuOpen = false
+        island = false
+        writing = true
+    }
+
+    func open(doc id: String) {
+        guard paired else { return }
+        watching = nil
+        talking = false
+        greeting = false
+        menuOpen = false
+        left = nil
+        Task {
+            // Appen kan ha öppnats just nu.
+            for _ in 0..<60 where docs[id] == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            guard docs[id] != nil else { return say("Dokumentet går inte att öppna just nu.") }
+            sheet = .doc(id)
+        }
+    }
+
+    /// Det som har bockats av i widgeten och delats från andra appar medan Duet var stängd.
+    private func collect() {
+        guard !isDemo, let server = backend as? Server else { return }
+        Keychain.share(server)
+        let waiting = WaitingTicks.load()
+        let mine = waiting.filter { docs[$0.doc] != nil }
+        if !mine.isEmpty {
+            WaitingTicks.save(waiting.filter { docs[$0.doc] == nil })
+            for tick in mine {
+                if solid[tick.doc] == nil { solid[tick.doc] = docs[tick.doc] }
+                ticks.removeAll { $0.doc == tick.doc && $0.label == tick.label && $0.nth == tick.nth }
+                ticks.append(tick)
+                docs[tick.doc]?.text = DocText.apply([tick], to: docs[tick.doc]?.text ?? "")
+            }
+            keepMine()
+            saveTicks()
+        }
+        for parcel in Parcel.waiting() {
+            defer { parcel.remove() }
+            let thread = threads.isEmpty || threads[parcel.thread] != nil ? parcel.thread : ChatThread.mainID
+            guard !outbox.contains(where: { $0.id == parcel.id }), messages[thread]?.contains(where: { $0.row == parcel.id }) != true else { continue }
+            var draft = Draft(text: parcel.text)
+            for piece in parcel.pieces {
+                guard let data = parcel.content(piece) else { continue }
+                if piece.picture { draft.photos.append(Blob(data)) } else { draft.files.append(PickedFile(name: piece.name, blob: Blob(data))) }
+            }
+            if !draft.empty { put(draft, doc: nil, in: thread, id: parcel.id, at: parcel.at) }
+        }
+    }
+
+    /// Trådarna som dela-knappen kan välja på. Widgetarna hämtar resten själva.
+    private func tellOutside() {
+        guard !isDemo, paired else { return }
+        Common.write(ordered.prefix(10).map { ThreadName(id: $0.id, title: $0.title) }, ThreadName.file)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
     /// iOS ger en halv minut när man lämnar appen. Det räcker oftast för att få iväg det sista.
     private func sendWhileLeaving() {
         guard !isDemo, !outbox.isEmpty || !ticks.isEmpty else { return }
@@ -1012,6 +1083,7 @@ final class Store {
         deliver()
         Task { [weak self] in
             for _ in 0..<100 where self?.delivering != nil || self?.ticking != nil { try? await Task.sleep(for: .milliseconds(250)) }
+            WidgetCenter.shared.reloadAllTimelines()
             errand.end()
         }
     }

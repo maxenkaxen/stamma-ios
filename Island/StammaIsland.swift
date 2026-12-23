@@ -4,7 +4,14 @@ import WidgetKit
 
 @main
 struct StammaWidgets: WidgetBundle {
-    var body: some Widget { TurnActivity() }
+    var body: some Widget {
+        TurnActivity()
+        NowWidget()
+        ListWidget()
+        TalkControl()
+        WriteControl()
+        IslandControl()
+    }
 }
 
 private enum Ink {

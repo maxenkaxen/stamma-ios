@@ -303,7 +303,9 @@ final class CalendarTests: XCTestCase {
         data.date = "2026-12-29"
         data.time = "14:00"
         let hour = try XCTUnwrap(CalendarLink.span(data))
-        XCTAssertEqual(hour.start.timeIntervalSince1970, 1_798_549_200)
+        // Klockslaget gäller där telefonen är.
+        let there = Calendar(identifier: .gregorian).date(from: DateComponents(year: 2026, month: 12, day: 29, hour: 14))
+        XCTAssertEqual(hour.start, there)
         XCTAssertEqual(hour.end.timeIntervalSince(hour.start), 3600)
         XCTAssertEqual(CalendarLink.when(data), "Tisdag 29 december, kl. 14:00")
         data.slut = "14:45"
