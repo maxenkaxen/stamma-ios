@@ -40,6 +40,7 @@ struct RootView: View {
         }
         .fullScreenCover(isPresented: $store.talking) { TalkView(store: store) }
         .modifier(Showing(store: store))
+        .modifier(Interpreting(store: store))
     }
 
     @ViewBuilder private var bannerView: some View {
@@ -146,7 +147,7 @@ struct ChatPage: View {
 
     /// Något annat ligger över eller tar plats, så då är hälsningen över.
     private var covered: Bool {
-        store.menuOpen || store.talking || store.sheet != nil || store.watching != nil || !store.draft.empty
+        store.menuOpen || store.talking || store.interpreting || store.sheet != nil || store.watching != nil || !store.draft.empty
             || store.draft.reply != nil || held != nil
     }
 

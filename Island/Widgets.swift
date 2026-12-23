@@ -123,6 +123,16 @@ struct TalkControl: ControlWidget {
     }
 }
 
+struct InterpretControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "se.stamma.tolken") {
+            ControlWidgetButton(action: InterpretIntent()) { Label("Tolken", systemImage: "translate") }
+        }
+        .displayName("Tolken")
+        .description("Tolkar mellan dig och den du pratar med.")
+    }
+}
+
 struct WriteControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "se.stamma.skriv") {

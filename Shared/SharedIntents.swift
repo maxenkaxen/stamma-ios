@@ -33,6 +33,21 @@ struct IslandIntent: AppIntent {
     }
 }
 
+/// Två personer, två språk och telefonen emellan.
+struct InterpretIntent: AppIntent {
+    static let title: LocalizedStringResource = "Öppna tolken"
+    static let description = IntentDescription("Tolkar ett samtal mellan dig och någon som pratar ett annat språk.")
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        #if !EXTENSION
+        LocalAlerts.startInterpreting()
+        #endif
+        return .result()
+    }
+}
+
 /// Öppnar tråden Allt med tangentbordet framme.
 struct WriteIntent: AppIntent {
     static let title: LocalizedStringResource = "Skriv till Duet"

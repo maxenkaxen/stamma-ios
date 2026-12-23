@@ -37,6 +37,13 @@ protocol Backend {
     func home() async throws -> HomeState
     func home(do command: String) async throws -> HomeState
     func homePicture() async throws -> Data
+    func interpreter(_ talk: String, on: Bool) async
+    func translate(_ talk: String, to language: String, _ text: String) async throws -> String
+}
+
+extension Backend {
+    func interpreter(_ talk: String, on: Bool) async {}
+    func translate(_ talk: String, to language: String, _ text: String) async throws -> String { throw ServerError.unreachable }
 }
 
 extension Server: Backend {
@@ -116,6 +123,8 @@ final class Store {
     var peeking: URL?
     private(set) var peeks: [URL] = []
     var talking = false
+    /// Tolken, för samtal med någon som pratar ett annat språk.
+    var interpreting = false
     /// Duets egen ö med datorn och tv:n, från åtgärdsknappen.
     var island = false
     /// Tangentbordet ska fram, från ett reglage eller en genväg.
@@ -443,6 +452,7 @@ final class Store {
         closePeek()
         watching = nil
         talking = false
+        interpreting = false
         island = false
         menuOpen = false
         pending = [:]
@@ -452,7 +462,7 @@ final class Store {
 
     /// Bara när man möts av Allt, och inte när man är mitt i något.
     func greet() {
-        guard paired, at == ChatThread.mainID, !menuOpen, sheet == nil, watching == nil, !talking, !island, draft.empty,
+        guard paired, at == ChatThread.mainID, !menuOpen, sheet == nil, watching == nil, !talking, !interpreting, !island, draft.empty,
               !UIAccessibility.isReduceMotionEnabled, !UIAccessibility.isVoiceOverRunning else { return }
         greeting = true
     }
@@ -463,6 +473,7 @@ final class Store {
         sheet = nil
         watching = nil
         talking = false
+        interpreting = false
         menuOpen = false
         banner = nil
         greeting = false
@@ -835,7 +846,7 @@ final class Store {
     }
 
     private func show(_ thread: ChatThread) {
-        guard active, sheet == nil, !talking, !island, watching == nil else { return }
+        guard active, sheet == nil, !talking, !interpreting, !island, watching == nil else { return }
         banner = thread
         Haptics.landed()
         bannerTimer?.cancel()
@@ -952,6 +963,7 @@ final class Store {
         sheet = nil
         watching = nil
         talking = false
+        interpreting = false
         greeting = false
         left = nil
         guard threads[id] == nil else { return go(id) }
@@ -1210,10 +1222,23 @@ final class Store {
         writing = true
     }
 
+    func interpret() {
+        guard paired else { return }
+        sheet = nil
+        watching = nil
+        talking = false
+        greeting = false
+        menuOpen = false
+        island = false
+        left = nil
+        interpreting = true
+    }
+
     func open(doc id: String) {
         guard paired else { return }
         watching = nil
         talking = false
+        interpreting = false
         greeting = false
         menuOpen = false
         left = nil

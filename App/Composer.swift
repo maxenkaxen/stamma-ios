@@ -9,6 +9,7 @@ struct Composer: View {
     @State private var picked: [PhotosPickerItem] = []
     @State private var choosing = false
     @State private var camera = false
+    @State private var reading = false
     @State private var picking = false
     @State private var scanning = false
     @State private var destination = ChatThread.mainID
@@ -46,12 +47,13 @@ struct Composer: View {
         .fullScreenCover(isPresented: $camera) {
             CameraView { image in
                 camera = false
-                if let image, let data = Self.shrink(image) { store.attach(Blob(data), name: nil, to: destination) }
+                if let image, let data = Self.shrink(image) { keep(Blob(data)) }
             }
             .ignoresSafeArea()
         }
         .onChange(of: store.at) { dictation.stop() }
         .onChange(of: store.talking) { if store.talking { dictation.stop(); focused = false } }
+        .onChange(of: store.interpreting) { if store.interpreting { dictation.stop(); focused = false } }
         .onDisappear { dictation.stop() }
         .onChange(of: store.draft.reply?.id) { if store.draft.reply != nil { focused = true } }
         .onChange(of: store.menuOpen) { if store.menuOpen { focused = false } }
@@ -71,10 +73,13 @@ struct Composer: View {
 
     private var plus: some View {
         Menu {
-            Button("Välj bilder", systemImage: "photo.on.rectangle") { destination = store.at; choosing = true }
-            if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                Button("Ta en bild", systemImage: "camera") { destination = store.at; camera = true }
+            let canShoot = UIImagePickerController.isSourceTypeAvailable(.camera)
+            Section {
+                Button("Tolken", systemImage: "translate") { store.interpret() }
+                if canShoot { Button("Översätt en skylt eller meny", systemImage: "text.viewfinder") { shoot(reading: true) } }
             }
+            Button("Välj bilder", systemImage: "photo.on.rectangle") { destination = store.at; choosing = true }
+            if canShoot { Button("Ta en bild", systemImage: "camera") { shoot(reading: false) } }
             Button("Välj filer", systemImage: "doc") { destination = store.at; picking = true }
             if ScanView.works { Button("Skanna papper", systemImage: "doc.viewfinder") { destination = store.at; scanning = true } }
         } label: {
@@ -83,6 +88,23 @@ struct Composer: View {
         .foregroundStyle(Look.ink)
         .disabled(store.draft.attached >= FilePick.most)
         .accessibilityLabel("Lägg till bild eller fil")
+    }
+
+    private func shoot(reading: Bool) {
+        destination = store.at
+        self.reading = reading
+        camera = true
+    }
+
+    private func keep(_ photo: Blob) {
+        let alone = store.draft.empty
+        store.attach(photo, name: nil, to: destination)
+        guard reading, destination == store.at else { return }
+        reading = false
+        let ask = "Översätt det som står på bilden till svenska."
+        store.draft.text = store.draft.text.isEmpty ? ask : store.draft.text
+        // Hade man redan börjat skriva något får man skicka det själv.
+        if alone, store.draft.attached > 0 { store.send() }
     }
 
     private var field: some View {

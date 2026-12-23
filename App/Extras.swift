@@ -16,7 +16,7 @@ struct WidgetPage: View {
                 tile { NowFace(board: board, wide: true) }.aspectRatio(2.12, contentMode: .fit)
                 step("Hemskärmen", "Håll fingret på en tom yta, tryck på Redigera, Lägg till widget och sök på Duet. Svara och bocka av utan att öppna appen.", "square.grid.2x2").padding(.top, 14)
                 step("Låsskärmen", "Håll fingret på låsskärmen och tryck på Anpassa. Där går det att ha Duet bredvid klockan.", "lock.iphone")
-                step("Kontrollcenter", "Svep ner från högra hörnet, håll på en tom yta och lägg till Prata, Skriv eller Ön. De går också att välja till åtgärdsknappen.", "switch.2")
+                step("Kontrollcenter", "Svep ner från högra hörnet, håll på en tom yta och lägg till Prata, Tolken, Skriv eller Ön. De går också att välja till åtgärdsknappen.", "switch.2")
                 step("Dela till Duet", "Tryck på Dela i en annan app och välj Duet. Sidan, bilden eller filen hamnar i tråden du väljer.", "square.and.arrow.up")
             }
             .padding(.horizontal, 20)
@@ -58,6 +58,7 @@ struct DevicesPage: View {
     @State private var code = ""
     @State private var lost = false
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         List {
@@ -88,7 +89,7 @@ struct DevicesPage: View {
                     Section {
                         Button("Öppna i Safari här", systemImage: "safari") { openURL(link) }
                     } footer: {
-                        Text("Bra som reserv om appen måste installeras om när du är på resa. Öppna den en gång hemma, tryck på Dela och välj Lägg till på hemskärmen.")
+                        Text("Bra som reserv på resan. Tryck på Dela i Safari och välj Lägg till på hemskärmen. Öppna den sedan därifrån en gång och skriv koden som står här då.")
                     }
                 }
             }
@@ -98,7 +99,8 @@ struct DevicesPage: View {
         .background(Look.page)
         .navigationTitle("Fler enheter")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
+        // Varje kod gäller en gång. Kommer man tillbaka ska det stå en ny.
+        .task(id: phase) { if phase == .active { await load() } }
     }
 
     private func load() async {
@@ -112,7 +114,7 @@ struct DevicesPage: View {
 
     private func show(_ code: String, _ base: URL) {
         self.code = code
-        link = URL(string: "/?kod=\(code)", relativeTo: base)?.absoluteURL
+        link = URL(string: "/#kod=\(code)", relativeTo: base)?.absoluteURL
     }
 
     private static func square(_ text: String) -> UIImage {
