@@ -59,7 +59,8 @@ struct LensView: View {
     private func stage(_ size: CGSize, _ safe: EdgeInsets) -> some View {
         ZStack(alignment: .top) {
             Look.page.opacity(step == .answered ? 1 : 0)
-            if step == .answered { answer(size, safe) }
+            // Fjädern börjar skriva när figuren har landat.
+            if settled { answer(size, safe) }
             picture(size, safe)
             if step != .aiming, !settled { ink(size, safe) }
             if settled { badge.position(home(size, safe)) }
@@ -347,6 +348,7 @@ struct LensView: View {
             guard !Task.isCancelled else { return }
             Haptics.landed()
             settled = true
+            UIAccessibility.post(notification: .screenChanged, argument: nil)
         }
     }
 
