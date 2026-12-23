@@ -853,7 +853,10 @@ final class Store {
         hasOlder.remove(id)
         // Rädda det oskickade i Allt. Bara användaren får välja att skicka det där.
         if removing.contains(id) {
-            for item in outbox where item.thread == id { discard(item.id) }
+            for item in outbox where item.thread == id {
+                stopSending(item.id)
+                discard(item.id)
+            }
         } else if let draft = drafts[id], !draft.empty {
             outbox.append(Outgoing(id: "c" + UUID().uuidString.lowercased(), thread: id, at: Clock.now, draft: draft))
         }

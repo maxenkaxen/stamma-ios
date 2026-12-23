@@ -672,11 +672,11 @@ final class ShelfTests: XCTestCase {
         format.documentInfo = [kCGPDFContextUserPassword as String: "read", kCGPDFContextOwnerPassword as String: "owner"]
         let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 100), format: format)
         try renderer.writePDF(to: file) { $0.beginPage() }
-        await Task.detached {
-            XCTAssertThrowsError(try FilePick.read(file)) { error in
-                guard case FilePick.Problem.locked = error else { return XCTFail("Fel orsak") }
-            }
+        let locked = await Task.detached { () -> Bool in
+            do { _ = try FilePick.read(file) } catch FilePick.Problem.locked { return true } catch {}
+            return false
         }.value
+        XCTAssertTrue(locked)
     }
 
     func testImageIsResizedAndNeverFallsThroughAsFile() async throws {
