@@ -840,6 +840,12 @@ final class Store {
         if event.type != "delta", event.type != "docdelta", event.type != "dator", event.type != "samtal" { keepKnown() }
     }
 
+    /// Hur långt ett svar har kommit just nu. När tråden är klar skrivs inget mer, även om slutet kom bort på vägen.
+    func goal(of message: Message) -> Reveal.Goal? {
+        guard let now = messages[message.threadId]?.last(where: { $0.id == message.id }) else { return nil }
+        return Reveal.Goal(count: now.text.count, streaming: now.streaming && threads[message.threadId]?.busy == true)
+    }
+
     private func grow(_ event: ServerEvent) {
         guard let id = event.id, let thread = event.threadId, let text = event.text else { return }
         if let index = messages[thread]?.lastIndex(where: { $0.id == id && $0.streaming }) {
