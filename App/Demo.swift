@@ -15,6 +15,7 @@ final class Demo: Backend {
     private var routines = [
         Routine(id: "r1", title: "Veckans matpriser", text: "Jämför priset på det vi brukar köpa i tre butiker och visa var det är billigast.",
                 kind: "uppdrag", time: "10:00", days: [7], date: nil, on: true, threadId: "allt"),
+        Routine(id: "r4", title: "Väckning", text: "Väck mig", kind: "påminnelse", time: "07:00", days: [1, 2, 3, 4, 5], date: nil, on: true, threadId: "allt", ring: true),
         Routine(id: "r2", title: "Ring farmor", text: "Ring farmor och fråga om lördagen", kind: "påminnelse", time: "15:00", days: nil, date: "2027-01-09", on: true, threadId: "tal"),
         Routine(id: "r3", title: "Träning", text: "Packa träningsväskan", kind: "påminnelse", time: "07:15", days: [1, 3, 5], date: nil, on: false, threadId: "allt"),
     ]
@@ -102,6 +103,10 @@ final class Demo: Backend {
         add("tal", .kalender, "Farmors kalas", party, at: now - 1579 * minute)
 
         add("cykel", .text, "Hjälp mig sälja cykeln. Jag vill ha minst 4 000", at: now - 300 * minute, mine: true)
+        var call = MessageData()
+        call.samtal = "s1"
+        add("cykel", .text, "Hej! Har någon hört av sig om cykeln?", call, at: now - 200 * minute, mine: true)
+        add("cykel", .text, "Hej! Två har frågat, och Vera verkar mest intresserad. Jag svarar henne och skriver när jag vet mer.", call, at: now - 197 * minute)
         add("cykel", .text, "Vera bjuder 3 800 kr och kan hämta idag. Det är 200 kr under din gräns, så jag föreslår att du möter på mitten.", at: now - 38 * minute)
         var mail = MessageData()
         mail.kind = "mejl"

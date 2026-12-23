@@ -42,6 +42,29 @@ import XCTest
         XCTAssert(app.buttons["Stäng tolken"].firstMatch.waitForExistence(timeout: 20), "Länken ska öppna tolken")
     }
 
+    func testCall() {
+        app.launchArguments = ["-demo", "-vy", "samtal"]
+        app.launch()
+        let end = app.buttons["Lägg på"].firstMatch
+        XCTAssert(end.waitForExistence(timeout: 20))
+        Thread.sleep(forTimeInterval: 2)
+        shot("50-samtal")
+        app.buttons["Högtalare"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 5)
+        shot("50-samtal-svarar")
+        app.buttons["Visa chatten"].firstMatch.tap()
+        let back = app.buttons["Tillbaka till samtalet"].firstMatch
+        XCTAssert(back.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.8)
+        shot("50-samtal-chatten")
+        back.tap()
+        XCTAssert(end.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.6)
+        end.tap()
+        XCTAssert(end.waitForNonExistence(timeout: 8))
+        XCTAssertFalse(back.exists)
+    }
+
     func testUndoRemovedThread() {
         app.launchArguments = ["-demo", "-vy", "cykel"]
         app.launch()

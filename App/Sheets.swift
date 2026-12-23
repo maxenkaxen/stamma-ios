@@ -313,6 +313,7 @@ struct SheetView: View {
         case .devices: NavigationStack { DevicesPage(store: store) }
         case .watched: NavigationStack { WatchedPage(store: store) }
         case .account: NavigationStack { AccountPage(store: store) }
+        case .calls: NavigationStack { CallPage(store: store) }
         }
     }
 }
@@ -566,6 +567,7 @@ private struct SettingsSheet: View {
                     logins
                     awake
                     Section {
+                        NavigationLink { CallPage(store: store) } label: { Label("Samtal", systemImage: "phone") }
                         NavigationLink { WidgetPage() } label: { Label("Widgetar och genvägar", systemImage: "square.grid.2x2") }
                         NavigationLink { DevicesPage(store: store) } label: { Label("Fler enheter", systemImage: "laptopcomputer.and.iphone") }
                         NavigationLink { WatchPage() } label: { Label("Klockan", systemImage: "applewatch") }.disabled(store.isDemo)
@@ -831,7 +833,7 @@ private struct RoutineSheet: View {
                 Image(systemName: routine.symbol).font(.system(size: 17)).foregroundStyle(routine.on ? Look.accentText : Look.faint).frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(routine.title).foregroundStyle(routine.on ? Look.ink : Look.faint)
-                    Text(routine.on ? routine.when + (routine.quiet == true ? ", bara vid nyheter" : "") : "Avstängd").font(Look.sans(14.5, relativeTo: .subheadline)).foregroundStyle(Look.muted)
+                    Text(routine.on ? routine.when + (routine.ring == true ? ", ringer upp dig" : routine.quiet == true ? ", bara vid nyheter" : "") : "Avstängd").font(Look.sans(14.5, relativeTo: .subheadline)).foregroundStyle(Look.muted)
                 }
             }
             .padding(.vertical, 3)
@@ -856,6 +858,9 @@ private struct RoutinePage: View {
                         DatePicker("Tid", selection: time(routine), displayedComponents: routine.date == nil ? [.hourAndMinute] : [.date, .hourAndMinute])
                         if let days = routine.days { week(days) }
                     }
+                    Section {
+                        Toggle("Ring upp mig", isOn: Binding(get: { routine.ring == true }, set: { on in edit { $0.ring = on } }))
+                    } footer: { Text("Svarar du inte kommer det som ett meddelande.") }
                     Section(routine.isTask ? "Uppdraget" : "Påminnelsen") {
                         Text(routine.text).textSelection(.enabled)
                         if let thread = store.threads[routine.threadId] {

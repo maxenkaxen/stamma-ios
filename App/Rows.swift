@@ -28,6 +28,7 @@ struct MessageRow: View {
         } else if !hidden {
             VStack(alignment: message.mine ? .trailing : .leading, spacing: 0) {
                 if gap, message.sort != .brief { stamp }
+                if message.data.samtal != nil, message.data.samtal != before?.data.samtal { CallDivider(store: store, message: message) }
                 quote
                 content
                 reaction
@@ -476,9 +477,10 @@ private struct RoutineCard: View {
 
     var body: some View {
         let routine = store.routines.first { $0.id == message.data.routineId }
+        let rings = routine.map { $0.ring == true } ?? (message.data.ring == true)
         let when: String? = message.data.when.map { $0.prefix(1).uppercased() + $0.dropFirst() }
         VStack(alignment: .leading, spacing: 14) {
-            CardHead(symbol: message.data.kind == "uppdrag" ? "arrow.trianglehead.2.clockwise" : "bell", title: message.text, why: routine?.when ?? when)
+            CardHead(symbol: message.data.kind == "uppdrag" ? "arrow.trianglehead.2.clockwise" : "bell", title: message.text, why: (routine?.when ?? when).map { $0 + (rings ? ", ringer upp dig" : "") })
             if message.state == "removed" {
                 DoneLine(text: "Borttagen", good: false)
             } else if routine == nil {

@@ -249,6 +249,7 @@ struct AccountPage: View {
         }
         .scrollContentBackground(.hidden)
         .background(Look.page)
+        .tint(Look.accentText)
         .navigationTitle("Inloggningen i Claude")
         .navigationBarTitleDisplayMode(.inline)
         .task { await ask(nil) }

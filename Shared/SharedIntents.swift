@@ -18,6 +18,21 @@ struct TalkIntent: AppIntent {
     }
 }
 
+/// Ett samtal i telefonen. Det fortsätter även när skärmen är låst.
+struct CallIntent: AppIntent {
+    static let title: LocalizedStringResource = "Ring Duet"
+    static let description = IntentDescription("Ringer upp Duet som ett vanligt samtal.")
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        #if !EXTENSION
+        LocalAlerts.startCalling()
+        #endif
+        return .result()
+    }
+}
+
 /// Datorn, tv:n och Duet i en egen ö. Trycker man en gång till görs nästa steg, till exempel att kasta bubblan.
 struct IslandIntent: AppIntent {
     static let title: LocalizedStringResource = "Öppna ön"

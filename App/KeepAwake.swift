@@ -35,7 +35,8 @@ final class KeepAwake {
     @ObservationIgnored private var everConnected = false
     var canFetchAhead: Bool {
         let path = paths.currentPath
-        return path.status == .satisfied && !path.isExpensive && !path.isConstrained
+        // Trådarna är bara text, så mobilnätet duger. Lågdataläge respekteras.
+        return path.status == .satisfied && !path.isConstrained
     }
 
     /// Linjen till servern lever. Då behöver klockan inte väcka telefonen.
@@ -205,7 +206,8 @@ final class KeepAwake {
                     pause = 2
                     // Ett avbrott som aldrig fick något slut ska inte hålla ljudet tyst för alltid.
                     silenced = false
-                    await WatchLink.shared.deliver(news)
+                    if let call = news.samtal { await Phone.shared.ring(call) }
+                    await WatchLink.shared.deliver(news.notiser)
                     // Skulle samma nyhet komma igen får det inte bli en snurra.
                     try await Task.sleep(for: .seconds(2))
                 } catch is CancellationError {

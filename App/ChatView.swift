@@ -41,6 +41,7 @@ struct RootView: View {
         .fullScreenCover(isPresented: $store.talking) { TalkView(store: store) }
         .modifier(Showing(store: store))
         .modifier(Interpreting(store: store))
+        .modifier(Calling(store: store))
     }
 
     @ViewBuilder private var bannerView: some View {
@@ -374,6 +375,7 @@ private struct TopBar: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 9)
             }
+            if Phone.shared.live, !Phone.shared.big { CallButton().frame(maxWidth: .infinity, alignment: .trailing).padding(.top, 9) }
             if main { MainFace(store: store, motion: motion) } else { ThreadName(store: store).padding(.horizontal, 52).padding(.top, 7) }
         }
         .padding(.horizontal, 15)

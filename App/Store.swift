@@ -83,7 +83,7 @@ extension Server: Backend {
 @MainActor @Observable
 final class Store {
     enum Sheet: Identifiable, Equatable {
-        case doc(String), settings, thread, routines, widgets, devices, watched, account
+        case doc(String), settings, thread, routines, widgets, devices, watched, account, calls
         var id: String {
             switch self {
             case .doc(let id): "doc." + id
@@ -94,6 +94,7 @@ final class Store {
             case .devices: "devices"
             case .watched: "watched"
             case .account: "account"
+            case .calls: "calls"
             }
         }
     }
@@ -832,10 +833,11 @@ final class Store {
         case "claude": claude = event.claude
         case "fickan": if let list = event.fickan { pocket = list }
         case "dator": if let machine = event.dator { put(machine) }
+        case "samtal": if !isDemo { Phone.shared.heard(event.samtal) }
         default: break
         }
         // Texten som växer fram sparas när den är klar.
-        if event.type != "delta", event.type != "docdelta", event.type != "dator" { keepKnown() }
+        if event.type != "delta", event.type != "docdelta", event.type != "dator", event.type != "samtal" { keepKnown() }
     }
 
     private func grow(_ event: ServerEvent) {
@@ -1559,6 +1561,7 @@ final class Store {
         var body: [String: Any] = [:]
         if old.on != routine.on { body["on"] = routine.on }
         if old.time != routine.time { body["time"] = routine.time }
+        if (old.ring == true) != (routine.ring == true) { body["ring"] = routine.ring == true }
         if old.days != routine.days, let days = routine.days { body["days"] = days }
         if old.date != routine.date, let date = routine.date { body["date"] = date }
         Task {
