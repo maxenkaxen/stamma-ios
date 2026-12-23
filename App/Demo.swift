@@ -209,6 +209,18 @@ final class Demo: Backend {
         try await Task.sleep(for: .milliseconds(240))
     }
 
+    /// Ett kort svar där allt kommer på en gång, som när det går fort på riktigt.
+    private func burst(_ id: String, _ parts: [String]) {
+        var message = add(id, .text, "", streaming: true)
+        listener?.yield(ServerEvent(type: "message", message: message))
+        for part in parts {
+            message.text += part
+            listener?.yield(ServerEvent(type: "delta", id: message.id, threadId: id, text: part))
+        }
+        message.streaming = false
+        change(message)
+    }
+
     private func write(_ thread: String, _ name: String, _ title: String, _ icon: String, _ text: String) async throws {
         let id = thread + "." + name
         var doc = Doc(id: id, threadId: thread, title: title, icon: icon, text: "", updatedAt: Clock.now, editing: true, version: 1)
@@ -278,6 +290,8 @@ final class Demo: Backend {
                     try await edit("rom.plan", [("08:30 | Vatikanmuseerna", "10:00 | Vatikanmuseerna"), ("## Kostnad per dag", DemoText.calm)])
                     try await reply(id, "Då får lördagen vara ledig: lång frukost och en promenad i Villa Borghese.")
                 }
+            } else if words == "yo" {
+                burst(id, ["Yo! Hur är läget, har ", "du något på gång ikväll?"])
             } else if words.contains("jul") || words.contains("meny") {
                 try await reply(id, "Gärna! Sex personer på torsdag. Jag utgår från klassikerna och hoppar över skaldjuren.")
                 status(id, "Skriver menyn")

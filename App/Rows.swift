@@ -186,6 +186,7 @@ private struct TextRow: View {
     }
 
     private var goal: Reveal.Goal { Reveal.Goal(count: message.text.count, streaming: message.streaming) }
+    private var live: @MainActor () -> Reveal.Goal? { { [store, message] in store.goal(of: message) } }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
@@ -197,7 +198,7 @@ private struct TextRow: View {
                 JourneyLine(store: store, row: message.id, journey: journey)
             }
         }
-        .onChange(of: goal, initial: true) { _, new in reveal.aim(new) }
+        .onChange(of: goal, initial: true) { reveal.follow(live) }
     }
 
     /// Orden är fortfarande på väg fram.
@@ -264,7 +265,8 @@ private struct JourneyLine: View {
 }
 
 /// Hur mycket av texten som syns. Texten kommer i ryck men visas i jämn takt.
-/// Målet byts medan räkneverket går, så att slutet av ett snabbt svar aldrig kan hoppas över.
+/// Räkneverket läser själv hur långt svaret har kommit. SwiftUI hoppar över ändringar som kommer tätt,
+/// och då stod både texten och fjädern stilla mitt i en mening.
 @MainActor @Observable
 final class Reveal {
     struct Goal: Equatable {
@@ -273,24 +275,28 @@ final class Reveal {
     }
 
     private(set) var shown: Int
-    @ObservationIgnored private var goal = Goal(count: 0, streaming: true)
     @ObservationIgnored private var running = false
 
     init(streaming: Bool) { shown = streaming ? 0 : Int.max }
 
-    func aim(_ new: Goal) {
-        goal = new
+    /// Går tills svaret är klart och helt framme, eller tills raden är borta.
+    func follow(_ live: @escaping @MainActor () -> Goal?) {
         guard shown != Int.max, !running else { return }
         running = true
-        Task {
-            while shown < goal.count {
-                let left = goal.count - shown
-                shown += min(left, max(3, Int(Double(left) * 0.13)))
-                try? await Task.sleep(for: .milliseconds(42))
-            }
-            running = false
-            if !goal.streaming { shown = Int.max }
+        Task { [weak self] in
+            while let self, self.step(live()) { try? await Task.sleep(for: .milliseconds(42)) }
         }
+    }
+
+    private func step(_ goal: Goal?) -> Bool {
+        let left = (goal?.count ?? 0) - shown
+        if left > 0 {
+            shown += min(left, max(3, Int(Double(left) * 0.13)))
+            return true
+        }
+        if goal?.streaming == true { return true }
+        shown = Int.max
+        return false
     }
 }
 

@@ -18,10 +18,6 @@ enum Look {
     /// Bubblornas hörn. En ensam rad blir helt rund.
     static let round: CGFloat = 24
     static let mine = pair(0xEFCBBC, 0x6B3A29)
-    /// Skrivfältet är lika mörkt i ljust och mörkt läge.
-    static let field = pair(0x3A1A10, 0x3A1A10)
-    static let fieldEdge = pair(0x240E07, 0x5E2D1C)
-    static let fieldText = pair(0xE8B49B, 0xE8B49B)
     static let panel = pair(0xF3F3F1, 0x1F1F1D)
     static let card = pair(0xFFFFFF, 0x232321)
     static let line = pair(0xE6E5E0, 0x363633)

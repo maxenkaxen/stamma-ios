@@ -204,14 +204,25 @@ final class RevealTests: XCTestCase {
     func testTheEndIsAlwaysShown() async throws {
         for pause in [0, 5, 60] {
             let reveal = Reveal(streaming: true)
+            var goal = Reveal.Goal(count: 0, streaming: true)
+            // Räkneverket får bara veta att det började. Resten måste det märka själv.
+            reveal.follow { goal }
             for count in [4, 12, 33, 42] {
-                reveal.aim(Reveal.Goal(count: count, streaming: true))
+                goal = Reveal.Goal(count: count, streaming: true)
                 if pause > 0 { try await Task.sleep(for: .milliseconds(pause)) }
             }
-            reveal.aim(Reveal.Goal(count: 42, streaming: false))
+            try await Task.sleep(for: .milliseconds(pause * 12))
+            goal = Reveal.Goal(count: 42, streaming: false)
             for _ in 0..<200 where reveal.shown != Int.max { try await Task.sleep(for: .milliseconds(20)) }
             XCTAssertEqual(reveal.shown, Int.max, "paus \(pause)")
         }
+    }
+
+    func testALostMessageStopsTheFeather() async throws {
+        let reveal = Reveal(streaming: true)
+        reveal.follow { nil }
+        for _ in 0..<20 where reveal.shown != Int.max { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(reveal.shown, Int.max)
     }
 
     func testOldMessagesAreShownAtOnce() {

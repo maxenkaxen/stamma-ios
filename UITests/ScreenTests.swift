@@ -146,6 +146,22 @@ import XCTest
         shot("22-klar")
     }
 
+    /// Korta svar kommer på en gång. Hela meningen ska fram varje gång.
+    func testQuickAnswersAreWhole() {
+        open()
+        let field = app.descendants(matching: .any).matching(identifier: "skriv").firstMatch
+        field.tap()
+        XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+        let whole = app.staticTexts.matching(NSPredicate(format: "label == %@", "Yo! Hur är läget, har du något på gång ikväll?"))
+        for round in 1...4 {
+            app.typeText("Yo")
+            app.buttons["huvudknapp"].firstMatch.tap()
+            let here = NSPredicate { _, _ in whole.count >= round }
+            wait(for: [expectation(for: here, evaluatedWith: nil)], timeout: 12)
+        }
+        shot("24-korta-svar")
+    }
+
     /// Dynamic Island när Duet jobbar: liten, utfälld och på låsskärmen. Z: sist, för den låser telefonen.
     func testZIsland() {
         app.launchArguments = ["-demo", "-vy", "on"]

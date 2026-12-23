@@ -21,7 +21,7 @@ struct QuillTip: View {
     @Environment(\.accessibilityReduceMotion) private var calm
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: calm)) { time in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: calm)) { time in
             let t: Double = calm ? 0 : time.date.timeIntervalSinceReferenceDate
             Canvas { context, _ in QuillPainter.tip(in: context, at: t) }
         }
