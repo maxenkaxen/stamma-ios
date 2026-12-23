@@ -9,13 +9,15 @@ struct Composer: View {
     @State private var picked: [PhotosPickerItem] = []
     @State private var choosing = false
     @State private var camera = false
+    @State private var picking = false
+    @State private var scanning = false
     @State private var dictation = Dictation()
 
     // Delad i två, så att Xcode hinner typkontrollera den.
     private var bar: some View {
         VStack(spacing: 0) {
             if let reply = store.draft.reply { replyLine(reply) }
-            if !store.draft.photos.isEmpty { pictures }
+            if store.draft.attached > 0 { attachments }
             HStack(alignment: .bottom, spacing: 0) {
                 plus
                 field
@@ -31,14 +33,15 @@ struct Composer: View {
         .padding(.bottom, 6)
         .animation(Look.glide, value: resting)
         .animation(MorphKey.motion, value: role)
-        .animation(Look.spring, value: store.draft.photos.count)
+        .animation(Look.spring, value: store.draft.attached)
         .animation(Look.spring, value: store.draft.reply?.id)
     }
 
     var body: some View {
         bar
-        .photosPicker(isPresented: $choosing, selection: $picked, maxSelectionCount: max(1, 4 - store.draft.photos.count), matching: .images)
+        .photosPicker(isPresented: $choosing, selection: $picked, maxSelectionCount: max(1, FilePick.most - store.draft.attached), matching: .images)
         .onChange(of: picked) { load() }
+        .modifier(FilePickers(store: store, picking: $picking, scanning: $scanning))
         .fullScreenCover(isPresented: $camera) {
             CameraView { image in
                 camera = false
@@ -62,12 +65,14 @@ struct Composer: View {
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
                 Button("Ta en bild", systemImage: "camera") { camera = true }
             }
+            Button("Välj filer", systemImage: "doc") { picking = true }
+            if ScanView.works { Button("Skanna papper", systemImage: "doc.viewfinder") { scanning = true } }
         } label: {
             Image(systemName: "plus").font(.system(size: 20, weight: .medium)).frame(width: 44, height: 44).contentShape(.rect)
         }
         .foregroundStyle(Look.ink)
-        .disabled(store.draft.photos.count >= 4)
-        .accessibilityLabel("Lägg till bild")
+        .disabled(store.draft.attached >= FilePick.most)
+        .accessibilityLabel("Lägg till bild eller fil")
     }
 
     private var field: some View {
@@ -157,16 +162,37 @@ struct Composer: View {
         .padding(.bottom, 5)
     }
 
-    private var pictures: some View {
+    private var attachments: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 10) {
-                ForEach(Array(store.draft.photos.enumerated()), id: \.offset) { index, data in
-                    if let image = UIImage(data: data) { thumb(image, index) }
+                ForEach(Array(store.draft.photos.enumerated()), id: \.offset) { index, photo in
+                    if let image = UIImage(data: photo.data) { thumb(image, index) }
                 }
+                ForEach(store.draft.files) { paper($0) }
             }
             .padding(8)
         }
         .scrollIndicators(.hidden)
+    }
+
+    private func paper(_ file: PickedFile) -> some View {
+        FileChip(file: SentFile(name: file.name, url: nil, size: file.blob.data.count, sort: SentFile.sort(of: file.name)), mine: false)
+            .frame(maxWidth: 216)
+            .overlay(alignment: .topTrailing) {
+                cross("Ta bort " + file.name) { store.draft.files.removeAll { $0 == file } }
+            }
+    }
+
+    private func cross(_ label: String, _ remove: @escaping () -> Void) -> some View {
+        Button(action: remove) {
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 21))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(Look.onInk, Look.ink)
+                .frame(width: 36, height: 36)
+        }
+        .offset(x: 13, y: -13)
+        .accessibilityLabel(label)
     }
 
     private func thumb(_ image: UIImage, _ index: Int) -> some View {
@@ -176,18 +202,10 @@ struct Composer: View {
             .frame(width: 62, height: 62)
             .clipShape(.rect(cornerRadius: 14))
             .overlay(alignment: .topTrailing) {
-                Button {
+                cross("Ta bort bilden") {
                     guard store.draft.photos.indices.contains(index) else { return }
                     store.draft.photos.remove(at: index)
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 21))
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(Look.onInk, Look.ink)
-                        .frame(width: 36, height: 36)
                 }
-                .offset(x: 13, y: -13)
-                .accessibilityLabel("Ta bort bilden")
             }
             .accessibilityLabel("Vald bild")
     }
@@ -209,12 +227,12 @@ struct Composer: View {
     }
 
     private func add(_ image: UIImage, to thread: String) {
-        guard store.threads[thread] != nil, let data = Self.shrink(image), store.drafts[thread, default: Draft()].photos.count < 4 else { return }
-        store.drafts[thread, default: Draft()].photos.append(data)
+        guard store.threads[thread] != nil, let data = Self.shrink(image), store.drafts[thread, default: Draft()].attached < FilePick.most else { return }
+        store.drafts[thread, default: Draft()].photos.append(Blob(data))
     }
 
     /// Högst 1600 punkter på längsta sidan. Ritas om, så att plats och annat dolt i bilden inte följer med.
-    static func shrink(_ image: UIImage) -> Data? {
+    nonisolated static func shrink(_ image: UIImage) -> Data? {
         let longest = max(image.size.width, image.size.height)
         guard longest > 0 else { return nil }
         let k = min(1, 1600 / longest)
@@ -226,6 +244,28 @@ struct Composer: View {
             image.draw(in: CGRect(origin: .zero, size: size))
         }
         return small.jpegData(compressionQuality: 0.85)
+    }
+}
+
+/// Filväljaren och skannern för sig, så att Xcode hinner typkontrollera skrivfältet.
+private struct FilePickers: ViewModifier {
+    let store: Store
+    @Binding var picking: Bool
+    @Binding var scanning: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .fileImporter(isPresented: $picking, allowedContentTypes: FilePick.types, allowsMultipleSelection: true) { result in
+                let thread = store.at
+                if case .success(let urls) = result { Task { await store.attach(urls, to: thread) } }
+            }
+            .fullScreenCover(isPresented: $scanning) {
+                ScanView { paper in
+                    scanning = false
+                    if let paper { store.attach("Skannat " + Clock.stamp + ".pdf", paper, to: store.at) }
+                }
+                .ignoresSafeArea()
+            }
     }
 }
 

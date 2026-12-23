@@ -1,4 +1,5 @@
 import Combine
+import QuickLook
 import SwiftUI
 
 /// Samtalet med menyn bakom. Man drar undan samtalet för att se trådarna.
@@ -38,6 +39,7 @@ struct RootView: View {
             if let id = store.watching { MachineView(store: store, thread: id) }
         }
         .fullScreenCover(isPresented: $store.talking) { TalkView(store: store) }
+        .modifier(Showing(store: store))
     }
 
     @ViewBuilder private var bannerView: some View {
@@ -77,6 +79,20 @@ struct RootView: View {
                         if store.here?.main == true { store.menuOpen = true } else { store.go(ChatThread.mainID) }
                     }
                 }
+            }
+    }
+}
+
+/// Filer, bilder och stor text som ligger över samtalet.
+private struct Showing: ViewModifier {
+    @Bindable var store: Store
+
+    func body(content: Content) -> some View {
+        content
+            .quickLookPreview($store.peeking, in: store.peeks)
+            .onChange(of: store.peeking) { if store.peeking == nil { Peek.clear() } }
+            .fullScreenCover(isPresented: Binding(get: { store.big != nil }, set: { if !$0 { store.big = nil } })) {
+                BigText(lines: store.big ?? []) { store.big = nil }
             }
     }
 }
@@ -164,7 +180,7 @@ struct ChatPage: View {
 
     @ViewBuilder private var offline: some View {
         if store.offline {
-            Text("Söker kontakt med servern")
+            Text("Ingen kontakt. Det du skriver skickas sen.")
                 .font(Look.sans(13.5, relativeTo: .footnote))
                 .foregroundStyle(Look.muted)
                 .padding(.horizontal, 14)
@@ -205,6 +221,7 @@ private struct ChatList: View {
             VStack(alignment: .leading, spacing: 0) {
                 if store.hasOlder.contains(store.at) { olderButton }
                 rows
+                if store.parted.contains(store.at) { newerButton }
                 if waiting { WaitDots().padding(.top, 18) }
             }
             .scrollTargetLayout()
@@ -262,6 +279,20 @@ private struct ChatList: View {
         .font(Look.sans(14, .medium, relativeTo: .subheadline))
         .foregroundStyle(Look.muted)
         .frame(maxWidth: .infinity, minHeight: 44)
+    }
+
+    /// Efter en sökträff långt bak: resten av samtalet är inte hämtat.
+    private var newerButton: some View {
+        Button("Till det senaste") {
+            Task {
+                await store.catchUp()
+                place.scrollTo(edge: .bottom)
+            }
+        }
+        .font(Look.sans(14, .medium, relativeTo: .subheadline))
+        .foregroundStyle(Look.muted)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .padding(.top, 10)
     }
 
     private var empty: some View {

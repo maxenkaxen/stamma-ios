@@ -56,6 +56,7 @@ struct NewsIntent: AppIntent {
         defer { time.end() }
         // Kalendern hålls aktuell även när appen är stängd.
         CalendarLink.shared.sync(server)
+        await ZoneLink.sync(server)
         let news = try await server.notices(seen: WatchLink.shared.seenNews, signal: true)
         await WatchLink.shared.deliver(news)
         // Det som redan syns i appen ska inte heller komma via Bark.

@@ -11,6 +11,7 @@ final class Demo: Backend {
     private var memory = [Memory(id: "m1", text: "Flyger helst på morgonen"), Memory(id: "m2", text: "Äter inte skaldjur")]
     private var settings = Settings(name: "Kim", brief: Settings.Brief(on: true, time: "07:30"), effort: "low", night: .init(on: true))
     private var claude: ClaudeMemory?
+    private var fickan = ["rom.plan"]
     private var routines = [
         Routine(id: "r1", title: "Veckans matpriser", text: "Jämför priset på det vi brukar köpa i tre butiker och visa var det är billigast.",
                 kind: "uppdrag", time: "10:00", days: [7], date: nil, on: true, threadId: "allt"),
@@ -72,6 +73,9 @@ final class Demo: Backend {
         threads["bord"]?.status = "Väntar på ditt ja"
 
         add("rom", .text, "Planera fyra dagar i Rom i februari. Max 12 600 kr, och inget stressigt", at: now - 14 * minute, mine: true)
+        var ticket = MessageData()
+        ticket.files = [SentFile(name: "Flygbiljett Rom.pdf", url: "/api/files/biljett.pdf", size: 184_000, sort: "pdf", sidor: 2)]
+        add("rom", .text, "Biljetten är redan köpt", ticket, at: now - 13.5 * minute, mine: true)
         add("rom", .text, "Härligt! Jag kollar flyg, boende och vad som är värt att boka i förväg.", at: now - 13 * minute, reaction: "👍")
         var plan = MessageData()
         plan.docId = "rom.plan"
@@ -281,13 +285,16 @@ final class Demo: Backend {
 
     func state() async throws -> Snapshot {
         Snapshot(threads: Array(threads.values), memory: memory, settings: settings, usage: Usage(fiveHour: 0.34, week: 0.52),
-                 datorer: machine.map { [$0] }, rutiner: routines, claude: claude)
+                 datorer: machine.map { [$0] }, rutiner: routines, claude: claude,
+                 fickan: fickan, fickdokument: fickan.compactMap { docs[$0] })
     }
 
     func open(_ thread: String, before: Double?) async throws -> ThreadPage {
         guard let found = threads[thread] else { throw ServerError.refused(404, "Tråden finns inte.") }
         return ThreadPage(thread: found, messages: messages[thread] ?? [], docs: docs.values.filter { $0.threadId == thread }, more: false)
     }
+
+    func open(_ thread: String, around message: String) async throws -> ThreadPage { try await open(thread, before: nil) }
 
     func create(title: String?, prompt: String?) async throws -> ChatThread {
         count += 1
@@ -324,6 +331,10 @@ final class Demo: Backend {
         let text = body["text"] as? String ?? ""
         var data = MessageData()
         data.images = body["images"] as? [String]
+        data.files = (body["files"] as? [[String: Any]])?.map {
+            let name = $0["name"] as? String ?? "Fil"
+            return SentFile(name: name, url: "/api/files/demo.pdf", size: (($0["data"] as? String)?.count ?? 0) * 3 / 4, sort: SentFile.sort(of: name))
+        }
         data.replyTo = body["replyTo"] as? String
         let message = add(thread, .text, text, data, mine: true, client: body["clientId"] as? String)
         if threads[thread]?.title == "Ny tråd" { threads[thread]?.title = String(text.prefix(32)) }
@@ -375,10 +386,12 @@ final class Demo: Backend {
         }
     }
 
-    func save(doc: String, text: String, version: Int) async throws {
+    func save(doc: String, text: String, version: Int) async throws -> Doc? {
         docs[doc]?.text = text
         docs[doc]?.version = version + 1
+        return docs[doc]
     }
+    func pocket(_ docs: [String]) async throws { fickan = docs }
     func forget(_ id: String) async throws { memory.removeAll { $0.id == id } }
     func change(_ body: [String: Any]) async throws {
         if let name = body["name"] as? String { settings.name = name }
@@ -420,7 +433,7 @@ final class Demo: Backend {
         claude = name.map { ClaudeMemory(at: Clock.now, files: [$0]) }
         return claude
     }
-    func file(_ path: String) async throws -> Data { page.jpeg() }
+    func file(_ path: String) async throws -> Data { path.hasSuffix(".pdf") ? DemoPage.ticket() : page.jpeg() }
 
     // MARK: Webbläsaren
 
@@ -495,6 +508,20 @@ struct DemoPage {
     var focused = false
     var touch: CGPoint?
     var done = false
+
+    /// En påhittad flygbiljett på två sidor.
+    @MainActor static func ticket() -> Data {
+        UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { context in
+            for (city, time) in [("Arlanda till Rom", "07:05"), ("Rom till Arlanda", "19:40")] {
+                context.beginPage()
+                let page = DemoPage()
+                page.write("Flygbiljett", 50, 60, 26, .semibold)
+                page.write(city, 50, 120, 44, .bold)
+                page.write(time, 50, 190, 76, .semibold)
+                page.write("Kim Exempel, plats 12A", 50, 300, 24, .regular)
+            }
+        }
+    }
 
     /// En påhittad datorskärm.
     @MainActor static func desktop() -> Data {

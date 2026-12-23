@@ -23,7 +23,10 @@ struct MenuView: View {
             field
             ScrollView {
                 VStack(spacing: 2) {
-                    if clean.isEmpty { threads } else { results }
+                    if clean.isEmpty {
+                        if !pocket.isEmpty { PocketRow(store: store, docs: pocket) }
+                        threads
+                    } else { results }
                 }
                 .padding(.horizontal, 10)
                 .padding(.bottom, 20)
@@ -53,6 +56,7 @@ struct MenuView: View {
     }
 
     private var clean: String { words.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var pocket: [Doc] { store.pocket.compactMap { store.docs[$0] } }
 
     private var field: some View {
         HStack(spacing: 9) {
@@ -127,6 +131,41 @@ struct MenuView: View {
             _ = await store.newThread()
             adding = false
         }
+    }
+}
+
+/// Dokumenten man vill ha nära till, som resplanen. De ligger överst och öppnas även utan nät.
+private struct PocketRow: View {
+    let store: Store
+    let docs: [Doc]
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(docs) { doc in
+                    Button {
+                        Haptics.tap()
+                        store.menuOpen = false
+                        store.sheet = .doc(doc.id)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: doc.symbol).font(.system(size: 14, weight: .medium)).foregroundStyle(Look.accentText)
+                            Text(doc.title).font(Look.sans(15, .medium, relativeTo: .subheadline)).foregroundStyle(Look.ink).lineLimit(1)
+                        }
+                        .frame(maxWidth: 190)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 42)
+                        .background(Look.selected, in: .capsule)
+                    }
+                    .buttonStyle(Press())
+                    .contextMenu { Button("Ta bort härifrån", systemImage: "pin.slash") { store.pin(doc.id, false) } }
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+        .scrollIndicators(.hidden)
+        .padding(.bottom, 8)
     }
 }
 
@@ -296,8 +335,15 @@ private struct DocSheet: View {
     @State private var asking = false
     @State private var wish = ""
     @State private var sending = false
+    @State private var big = false
+    @State private var paper: SharedPaper?
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
+
+    private struct SharedPaper: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
 
     var body: some View {
         let doc = store.docs[id]
@@ -325,6 +371,8 @@ private struct DocSheet: View {
         .presentationCornerRadius(34)
         .presentationDragIndicator(.visible)
         .animation(Look.spring, value: asking)
+        .fullScreenCover(isPresented: $big) { BigText(lines: BigText.lines(of: doc?.text ?? "")) { big = false } }
+        .sheet(item: $paper) { ShareSheet(items: [$0.url]).presentationDetents([.medium, .large]) }
     }
 
     private func bar(_ doc: Doc?) -> some View {
@@ -332,14 +380,26 @@ private struct DocSheet: View {
             RoundButton(symbol: "xmark", label: "Stäng") { dismiss() }
             Spacer()
             if let doc {
-                ShareLink(item: doc.title + "\n\n" + doc.text) {
-                    Image(systemName: "square.and.arrow.up")
+                Menu {
+                    Button(store.inPocket(id) ? "Ta bort från menyn" : "Lägg överst i menyn", systemImage: store.inPocket(id) ? "pin.slash" : "pin") {
+                        Haptics.tap()
+                        store.pin(id, !store.inPocket(id))
+                    }
+                    Button("Visa stort", systemImage: "textformat.size.larger") { big = true }
+                    Button("Dela som PDF", systemImage: "doc.richtext") {
+                        if let url = Paper.pdf(doc) { paper = SharedPaper(url: url) } else { store.say("Det gick inte att göra en PDF.") }
+                    }
+                    ShareLink(item: doc.title + "\n\n" + doc.text) { Label("Dela texten", systemImage: "square.and.arrow.up") }
+                } label: {
+                    Image(systemName: "ellipsis")
                         .font(.system(size: 18, weight: .medium))
                         .foregroundStyle(Look.ink)
                         .frame(width: 46, height: 46)
+                        .contentShape(.circle)
                 }
                 .glassEffect(.regular.interactive(), in: .circle)
-                .accessibilityLabel("Dela")
+                .accessibilityLabel("Mer")
+                .accessibilityIdentifier("mer")
                 RoundButton(symbol: "pencil", label: "Be om en ändring") {
                     asking = true
                     focused = true
@@ -610,8 +670,14 @@ private struct SettingsSheet: View {
             if let main = store.threads[ChatThread.mainID] { ThinkPicker(store: store, thread: main, title: "I Allt och på klockan") }
             Toggle("Se min kalender", isOn: Binding(get: { store.sharesCalendar }, set: { on in Task { await store.shareCalendar(on) } }))
             Toggle("Arbeta på natten", isOn: Binding(get: { store.settings.night?.on ?? true }, set: { on in store.change { $0.night = .init(on: on) } }))
+            Picker("Hör av sig själv", selection: Binding(get: { store.settings.initiativ ?? "vanlig" }, set: { new in store.change { $0.initiativ = new } })) {
+                Text("Aldrig").tag("av")
+                Text("Ibland").tag("lugn")
+                Text("När det behövs").tag("vanlig")
+            }
+            .pickerStyle(.menu)
         } footer: {
-            Text("På natten förbereder jag morgonen och städar minnet, alltid på nivån Snabb. Från kalendern läser jag titel, tid och plats tre veckor framåt.")
+            Text("På natten förbereder jag morgonen och städar minnet, alltid på nivån Snabb. Från kalendern läser jag titel, tid och plats tre veckor framåt. Klockslagen följer tiden där telefonen är.")
         }
     }
 

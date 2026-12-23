@@ -85,7 +85,7 @@ struct MessageRow: View {
 
     @ViewBuilder private var content: some View {
         switch message.sort {
-        case .text: TextRow(message: message, held: $held)
+        case .text: TextRow(store: store, message: message, held: $held)
         case .suggest: SuggestCard(store: store, message: message)
         case .choice: ChoiceRow(store: store, message: message)
         case .draft: DraftCard(store: store, message: message)
@@ -170,13 +170,15 @@ struct Bubble: View {
 }
 
 private struct TextRow: View {
+    let store: Store
     let message: Message
     @Binding var held: HeldBubble?
     @State private var reveal: Reveal
     @State private var pressed = false
     @State private var frame = FrameBox()
 
-    init(message: Message, held: Binding<HeldBubble?>) {
+    init(store: Store, message: Message, held: Binding<HeldBubble?>) {
+        self.store = store
         self.message = message
         _held = held
         _reveal = State(initialValue: Reveal(streaming: message.streaming))
@@ -186,8 +188,13 @@ private struct TextRow: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            if let images = message.data.images, !images.isEmpty { SentPictures(paths: images) }
+            if let images = message.data.images, !images.isEmpty { SentPictures(store: store, paths: images) }
+            if let files = message.data.files, !files.isEmpty { SentFiles(store: store, message: message, files: files) }
             if !message.text.isEmpty, reveal.shown > 0 { bubble }
+            // Bara det som inte har fått sitt riktiga id kan vara på väg.
+            if message.mine, message.id == message.clientId, let journey = store.journey(message.id) {
+                JourneyLine(store: store, row: message.id, journey: journey)
+            }
         }
         .onChange(of: goal, initial: true) { _, new in reveal.aim(new) }
     }
@@ -205,6 +212,39 @@ private struct TextRow: View {
             .frame(maxWidth: 312, alignment: message.mine ? .trailing : .leading)
             .accessibilityAction(named: "Fler val") { held = HeldBubble(message: message, frame: frame.value) }
     }
+}
+
+/// Under en bubbla som inte har kommit fram: vad den väntar på, och vad man kan göra åt det.
+private struct JourneyLine: View {
+    let store: Store
+    let row: String
+    let journey: Store.Journey
+
+    var body: some View {
+        Menu {
+            Button("Försök igen", systemImage: "arrow.clockwise") { store.tryAgain(row) }
+            Button("Ändra", systemImage: "pencil") { store.takeBack(row) }
+            Button("Ta bort", systemImage: "trash", role: .destructive) { withAnimation(Look.spring) { store.discard(row) } }
+        } label: {
+            Label(text, systemImage: symbol)
+                .font(Look.sans(13, .medium, relativeTo: .footnote))
+                .foregroundStyle(journey == .waiting ? Look.faint : Look.red)
+                .multilineTextAlignment(.trailing)
+                .padding(.vertical, 4)
+                .padding(.horizontal, 6)
+                .contentShape(.rect)
+        }
+        .frame(maxWidth: 300, alignment: .trailing)
+        .transition(.opacity)
+    }
+
+    private var text: String {
+        switch journey {
+        case .waiting: "Skickas när nätet är tillbaka"
+        case .refused(let why): why
+        }
+    }
+    private var symbol: String { journey == .waiting ? "clock" : "exclamationmark.circle" }
 }
 
 /// Hur mycket av texten som syns. Texten kommer i ryck men visas i jämn takt.
@@ -242,19 +282,22 @@ final class Reveal {
 final class FrameBox { var value = CGRect.zero }
 
 private struct SentPictures: View {
+    let store: Store
     let paths: [String]
 
     var body: some View {
         HStack(spacing: 6) {
-            ForEach(Array(paths.enumerated()), id: \.offset) { _, path in
-                RemotePicture(path: path)
-                    .aspectRatio(1, contentMode: .fit)
-                    .frame(maxWidth: paths.count == 1 ? 200 : 118)
-                    .clipShape(.rect(cornerRadius: Look.round))
+            ForEach(Array(paths.enumerated()), id: \.offset) { index, path in
+                Button { Task { await store.peek(paths, first: index) } } label: {
+                    RemotePicture(path: path)
+                        .aspectRatio(1, contentMode: .fit)
+                        .frame(maxWidth: paths.count == 1 ? 200 : 118)
+                        .clipShape(.rect(cornerRadius: Look.round))
+                }
+                .buttonStyle(Press(scale: 0.97))
+                .accessibilityLabel(paths.count == 1 ? "Bild du skickade" : "Bild \(index + 1) av \(paths.count) som du skickade")
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(paths.count == 1 ? "Bild du skickade" : "\(paths.count) bilder du skickade")
     }
 }
 
@@ -287,7 +330,12 @@ struct RemotePicture: View {
         if path.hasPrefix("data:"), let comma = path.firstIndex(of: ",") {
             data = Data(base64Encoded: String(path[path.index(after: comma)...]))
         } else if path.hasPrefix("/api/files/") {
-            data = try? await backend?.file(path)
+            let real = !(backend is Demo)
+            if real { data = await PictureShelf.load(path) }
+            if data == nil {
+                data = try? await backend?.file(path)
+                if real, let data { PictureShelf.save(data, path) }
+            }
         }
         guard let data, let found = await UIImage(data: data)?.byPreparingForDisplay(), !Task.isCancelled else { return }
         if !path.hasPrefix("data:") { Self.cache.setObject(found, forKey: key) }
@@ -792,11 +840,13 @@ struct HoldMenu: View {
     @State private var open = false
 
     private var mine: Bool { held.message.mine }
+    /// Servern har inte fått det än, så det går inte att svara på eller bygga vidare på.
+    private var sent: Bool { !store.outbox.contains { $0.id == held.message.id } }
 
     var body: some View {
         GeometryReader { area in
             let home = area.frame(in: .global)
-            let menuHeight: CGFloat = mine ? 166 : 236
+            let menuHeight: CGFloat = (sent ? 216 : 118) + (mine ? 0 : 70)
             let space = max(0, home.height - menuHeight)
             let bubble = min(held.frame.height, home.height * 0.4, space)
             let y = min(max(60, held.frame.minY - home.minY), space - bubble)
@@ -829,14 +879,20 @@ struct HoldMenu: View {
         VStack(alignment: mine ? .trailing : .leading, spacing: 8) {
             if !mine { faces }
             VStack(spacing: 0) {
-                item("Svara", "arrowshape.turn.up.left") { store.draft.reply = held.message }
-                Rectangle().fill(Look.line).frame(height: 1)
+                if sent {
+                    item("Svara", "arrowshape.turn.up.left") { store.draft.reply = held.message }
+                    Rectangle().fill(Look.line).frame(height: 1)
+                }
                 item("Kopiera", "doc.on.doc") {
                     UIPasteboard.general.string = held.message.text
                     store.say("Kopierat")
                 }
                 Rectangle().fill(Look.line).frame(height: 1)
-                item("Egen tråd", "bubble.left") { Task { await store.branch(held.message) } }
+                item("Visa stort", "textformat.size.larger") { store.big = BigText.lines(of: held.message.text) }
+                if sent {
+                    Rectangle().fill(Look.line).frame(height: 1)
+                    item("Egen tråd", "bubble.left") { Task { await store.branch(held.message) } }
+                }
             }
             .frame(width: 232)
             .background(Look.card)

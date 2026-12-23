@@ -292,6 +292,14 @@ enum Clock {
         return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
     }
 
+    /// För filnamn: 2026-12-25 14.30
+    static var stamp: String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd HH.mm"
+        return format.string(from: Date())
+    }
+
     static func day(_ ms: Double) -> String {
         let day = date(ms)
         if calendar.isDateInToday(day) { return "Idag" }
