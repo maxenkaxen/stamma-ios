@@ -127,7 +127,9 @@ final class Store {
     /// Filer och bilder som är öppna i telefonens visare.
     var peeking: URL?
     private(set) var peeks: [URL] = []
-    var talking = false
+    var talking = false {
+        didSet { if talking { interpreting = false } }
+    }
     /// Tolken, för samtal med någon som pratar ett annat språk.
     var interpreting = false
     /// Duets egen ö med datorn och tv:n, från åtgärdsknappen.
@@ -1272,11 +1274,16 @@ final class Store {
         guard paired else { return }
         sheet = nil
         watching = nil
+        big = nil
+        peeking = nil
+        writing = false
         talking = false
         greeting = false
         menuOpen = false
         island = false
+        banner = nil
         left = nil
+        tappedAway += 1
         interpreting = true
     }
 

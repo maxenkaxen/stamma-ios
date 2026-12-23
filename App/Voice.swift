@@ -90,6 +90,8 @@ struct TurnSilence {
 /// Mikrofonen och taligenkänningen. Används både av dikteringen och samtalet.
 @MainActor @Observable
 final class Ear {
+    enum Use { case dictation, talk, interpreter }
+
     enum Problem: LocalizedError {
         case notAllowed, unavailable, deaf
         var errorDescription: String? {
@@ -107,7 +109,11 @@ final class Ear {
     private(set) var ended = false
     @ObservationIgnored let level = Level()
     @ObservationIgnored private var transcript = Transcript()
-    @ObservationIgnored private var engine: AVAudioEngine?
+    // Motorn rörs bara på ljudkön, även om man släpper medan den startar.
+    private final class Recording: @unchecked Sendable {
+        var engine: AVAudioEngine?
+    }
+    @ObservationIgnored private var recording: Recording?
     @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
     @ObservationIgnored private var task: SFSpeechRecognitionTask?
     @ObservationIgnored private var session = 0
@@ -124,21 +130,20 @@ final class Ear {
 
     var text: String { words.joined(separator: " ") }
 
-    /// `talkback`: svaret läses upp i samma samtal, så ljudet ställs in för båda hållen.
-    func start(talkback: Bool = false, language: String = "sv-SE") async throws {
+    func start(_ use: Use = .dictation, language: String = "sv-SE") async throws {
         try Task.checkCancellation()
         stop(keepSession: true)
-        KeepAwake.shared.borrow(self)
-        session += 1
         let current = session
-        let allowed = await Self.allowed()
-        guard current == session, !Task.isCancelled else { throw CancellationError() }
-        guard allowed else { throw Problem.notAllowed }
-        guard let recognizer = Self.recognizer(language), recognizer.isAvailable else { throw Problem.deaf }
+        defer { if current == session, !on { stop() } }
         transcript = Transcript()
         words = []
         ended = false
         level.reset()
+        let allowed = await Self.allowed()
+        guard current == session, !Task.isCancelled else { throw CancellationError() }
+        guard allowed else { throw Problem.notAllowed }
+        guard let recognizer = Self.recognizer(language), recognizer.isAvailable else { throw Problem.deaf }
+        KeepAwake.shared.borrow(self)
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
@@ -146,19 +151,13 @@ final class Ear {
         // Finns språket i telefonen så lämnar ljudet den aldrig.
         request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
         self.request = request
-        let started: AVAudioEngine
-        do { started = try await Self.startAudio(request: request, level: level, talkback: talkback) } catch {
-            if request === self.request { self.request = nil }
+        let recording = Recording()
+        self.recording = recording
+        do { try await Self.startAudio(recording, request: request, level: level, use: use) } catch {
+            guard current == session, !Task.isCancelled else { throw CancellationError() }
             throw Problem.unavailable
         }
-        guard current == session, request === self.request, !Task.isCancelled else {
-            Self.audioQueue.async {
-                started.inputNode.removeTap(onBus: 0)
-                started.stop()
-            }
-            throw CancellationError()
-        }
-        engine = started
+        guard current == session, !Task.isCancelled else { throw CancellationError() }
         on = true
         task = recognizer.recognitionTask(with: request, resultHandler: Self.results { [weak self] text, first, closes, ended in
             self?.heard(text, first: first, closes: closes, ended: ended, session: current)
@@ -178,7 +177,7 @@ final class Ear {
     func finish() async -> String {
         let current = session
         silence()
-        for _ in 0..<14 where !ended && request != nil {
+        for _ in 0..<14 where current == session && !ended && request != nil {
             do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
         }
         guard current == session else { return "" }
@@ -200,24 +199,28 @@ final class Ear {
     private func silence() {
         level.set(0)
         on = false
-        guard let engine else { return }
-        self.engine = nil
+        guard let recording else { return }
+        self.recording = nil
         Self.audioQueue.async { [request] in
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
+            recording.engine?.inputNode.removeTap(onBus: 0)
+            recording.engine?.stop()
+            recording.engine = nil
             request?.endAudio()
         }
     }
 
     /// Så att en röst hörs även när telefonen står på ljudlöst och mikrofonen inte har varit igång.
-    func readyToSpeak() async {
+    func readyToSpeak() async -> Bool {
+        guard !Task.isCancelled else { return false }
         KeepAwake.shared.borrow(self)
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        return await withCheckedContinuation { done in
             Self.audioQueue.async {
                 let audio = AVAudioSession.sharedInstance()
-                try? audio.setCategory(.playAndRecord, mode: .default, options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP])
-                try? audio.setActive(true)
-                done.resume()
+                do {
+                    try audio.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+                    try audio.setActive(true)
+                    done.resume(returning: true)
+                } catch { done.resume(returning: false) }
             }
         }
     }
@@ -233,14 +236,17 @@ final class Ear {
         level.set(0)
     }
 
-    nonisolated private static func startAudio(request: SFSpeechAudioBufferRecognitionRequest, level: Level, talkback: Bool) async throws -> AVAudioEngine {
-        try await withCheckedThrowingContinuation { done in
+    private static func startAudio(_ recording: Recording, request: SFSpeechAudioBufferRecognitionRequest, level: Level, use: Use) async throws {
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
             audioQueue.async {
                 do {
                     let audio = AVAudioSession.sharedInstance()
-                    if talkback {
+                    switch use {
+                    case .talk:
                         try audio.setCategory(.playAndRecord, mode: .default, options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP])
-                    } else {
+                    case .interpreter:
+                        try audio.setCategory(.playAndRecord, mode: .default, options: [.duckOthers, .allowBluetoothHFP])
+                    case .dictation:
                         try audio.setCategory(.record, mode: .default)
                     }
                     try? audio.setAllowHapticsAndSystemSoundsDuringRecording(true)
@@ -249,9 +255,10 @@ final class Ear {
                     let format = engine.inputNode.outputFormat(forBus: 0)
                     guard format.sampleRate > 0, format.channelCount > 0 else { throw CancellationError() }
                     engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format, block: tap(request, level))
+                    recording.engine = engine
                     engine.prepare()
                     try engine.start()
-                    done.resume(returning: engine)
+                    done.resume()
                 } catch { done.resume(throwing: error) }
             }
         }
@@ -280,7 +287,7 @@ final class Ear {
         let speech = await withCheckedContinuation { done in
             SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0 == .authorized) }
         }
-        guard speech else { return false }
+        guard speech, !Task.isCancelled else { return false }
         return await AVAudioApplication.requestRecordPermission()
     }
 }
@@ -336,6 +343,7 @@ final class Mouth: NSObject, AVSpeechSynthesizerDelegate {
     private var queued = Date.distantPast
     private var beat = Date.distantPast
     var busy: Bool { !waiting.isEmpty && (synthesizer.isSpeaking || Date().timeIntervalSince(queued) < 2) }
+    var stalled: Bool { !waiting.isEmpty && Date().timeIntervalSince(max(queued, beat)) > 30 }
 
     /// Rösten ger ingen ljudstyrka, så varje nytt ord blir en puls som klingar av.
     var level: Double { busy ? 0.18 + 0.72 * exp(-Date().timeIntervalSince(beat) * 4.5) : 0.1 }
@@ -372,16 +380,19 @@ final class Mouth: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.beat = Date() }
+        Task { @MainActor in
+            if self.waiting.contains(ObjectIdentifier(utterance)) { self.beat = Date() }
+        }
     }
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        finished(ObjectIdentifier(utterance))
+        finished(utterance)
     }
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        finished(ObjectIdentifier(utterance))
+        finished(utterance)
     }
-    nonisolated private func finished(_ id: ObjectIdentifier) {
-        Task { @MainActor in self.waiting.remove(id) }
+    nonisolated private func finished(_ utterance: AVSpeechUtterance) {
+        // Behåll objektet tills beskedet nått huvudtråden. Adressen kan annars återanvändas.
+        Task { @MainActor in self.waiting.remove(ObjectIdentifier(utterance)) }
     }
 
     /// Hela meningar från början av texten, och hur många tecken de tog. Resten väntar tills den är färdigskriven.
@@ -468,7 +479,7 @@ final class Talk {
     private func listen() async -> String? {
         caption = ""
         mode = .starting
-        do { try await ear.start(talkback: true) } catch is CancellationError { return nil } catch {
+        do { try await ear.start(.talk) } catch is CancellationError { return nil } catch {
             guard !Task.isCancelled else { return nil }
             pause((error as? LocalizedError)?.errorDescription)
             return nil
