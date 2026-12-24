@@ -468,6 +468,21 @@ import XCTest
         XCTAssert(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
     }
 
+    func testTapAbovePlaces() {
+        for lap in 0..<2 {
+            open()
+            let field = app.descendants(matching: .any).matching(identifier: "skriv").firstMatch
+            let keys = app.keyboards.firstMatch
+            for (x, y) in [(0.985, 0.35), (0.985, 0.35), (0.985, 0.30), (0.985, 0.42), (0.5, 0.24), (0.5, 0.345), (0.03, 0.35)] {
+                if !keys.exists { field.tap() }
+                let up = keys.waitForExistence(timeout: 6)
+                sleep(1)
+                app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
+                print("FELSÖK tryck varv \(lap) (\(x), \(y)) tangentbord före: \(up) åkte ner:", keys.waitForNonExistence(timeout: 3))
+            }
+        }
+    }
+
     func testMenuOpensAndSwitchesThread() {
         open()
         // Menyn har ingen knapp, man sveper från vänsterkanten.
