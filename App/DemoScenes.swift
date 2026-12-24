@@ -27,6 +27,19 @@ enum DemoScenes {
         ]
     }()
 
+    static let spends: [Spend] = {
+        guard !arguments.contains("nyresa") else { return [] }
+        let hour = 3_600_000.0
+        let rows: [(Double, Double, String, String)] = [
+            (1, 185_000, "Bún chả till lunch", "mat"), (3, 45_000, "Kaffe med ägg", "mat"), (4, 62_000, "Grab till marknaden", "resa"),
+            (26, 450_000, "Middag på Hàng Mành", "mat"), (30, 80_000, "Inträde till templet", "kul"), (33, 38_000, "Buss från flygplatsen", "resa"),
+            (50, 720_000, "Båttur", "kul"), (54, 210_000, "Skjorta", "köp"), (75, 330_000, "Middag vid sjön", "mat"), (98, 540_000, "Biljetter till showen", "kul"),
+        ]
+        return rows.reversed().map { ago, cost, text, sort in
+            Spend(id: "s\(Int(ago))", belopp: cost, valuta: "VND", sek: (cost / 2475 * 100).rounded() / 100, text: text, sort: sort, at: Clock.now - ago * hour)
+        }
+    }()
+
     static let cards: [HandCard] = arguments.contains("utankort") ? [] : [
         HandCard(id: HandCard.hotel, kind: "plats", lang: "vi", title: "Hotellet", ask: "Làm ơn chở tôi đến khách sạn này.",
                  mean: "Kör mig till det här hotellet, tack.", name: "Khách sạn Hoa Sen", text: "12 Phố Ví Dụ\nHoàn Kiếm, Hà Nội", phone: "+84 000 000 000"),

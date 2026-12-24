@@ -130,6 +130,13 @@ extension Server {
     func remove(flight id: String) async throws {
         try await load("DELETE", "/api/flyg/" + (id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""))
     }
+    func purse(_ change: PurseChange) async throws -> [Spend] {
+        struct Reply: Decodable { let kassa: Loose<Spend> }
+        let data = if let spend = change.spend { try await load("POST", "/api/kassa", spend.body) } else {
+            try await load("DELETE", "/api/kassa/" + (change.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""))
+        }
+        return try JSONDecoder().decode(Reply.self, from: data).kassa.items
+    }
     func search(_ words: String) async throws -> [SearchHit] {
         struct Reply: Decodable { let hits: [SearchHit] }
         return try JSONDecoder().decode(Reply.self, from: await load("POST", "/api/sok", ["q": words])).hits

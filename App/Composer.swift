@@ -121,6 +121,7 @@ struct Composer: View {
                 Button("Filer", systemImage: "doc") { destination = store.at; picking = true }.disabled(full)
                 if ScanView.works { Button("Skanna", systemImage: "doc.viewfinder") { destination = store.at; scanning = true }.disabled(full) }
             }
+            if store.travelling { travel }
         } label: {
             Glyph(kind: .plus).foregroundStyle(Look.muted).frame(width: 44, height: 44).contentShape(.rect)
         }
@@ -128,6 +129,21 @@ struct Composer: View {
         .padding(.trailing, -7)
         .accessibilityLabel("Lägg till bild eller fil")
         .accessibilityHint("Öppnar också kameran, Tolken, korten och Hitta hem")
+    }
+
+    /// Bara på resan. Den tredje byts när man har kommit fram.
+    private var travel: some View {
+        ControlGroup {
+            Button("Kassan", systemImage: "banknote") { store.sheet = .purse }
+            Button("Papper", systemImage: "wallet.pass") { store.sheet = .papers }
+            if let flight = store.flight(), flight.landar > Clock.now {
+                Button("Flyget", systemImage: "airplane") { store.sheet = .flight(flight.id) }
+            } else if let last = Arrival.stamps.last {
+                Button("På plats", systemImage: "globe.asia.australia") { store.show(.arrival(last, fresh: false)) }
+            } else {
+                Button("Inför resan", systemImage: "suitcase") { store.sheet = .trip }
+            }
+        }
     }
 
     /// Skrivs i fältet i stället för att skickas, så att man kan fråga något om platsen.

@@ -84,6 +84,10 @@ struct StammaApp: App {
             if store.paired { store.sheet = .renewal }
         } else if url.host() == "resan" {
             if store.paired { store.sheet = .trip }
+        } else if url.host() == "framme" {
+            if let last = Arrival.stamps.last { store.show(.arrival(last, fresh: false)) }
+        } else if url.host() == "kassan" {
+            if store.paired { store.sheet = .purse }
         } else if url.host() == "papper" {
             if store.paired { store.sheet = .papers }
         } else if url.host() == "flyg" {
@@ -137,6 +141,14 @@ struct StammaApp: App {
             case "resan": store.sheet = .trip
             case "utannat": (store.backend as? Demo)?.lose()
             case "papper": store.sheet = .papers
+            case "kassan": store.sheet = .purse
+            case "framme":
+                let place = Arrived(city: "Hanoi", land: "Vietnam", zone: "Asia/Ho_Chi_Minh", at: Clock.now)
+                store.show(.arrival(place, fresh: true))
+            case "kvittot":
+                store.go("rom")
+                try? await Task.sleep(for: .milliseconds(900))
+                (store.backend as? Demo)?.noted()
             case "flyget":
                 (store.backend as? Demo)?.ticketed(live: false)
                 store.go("rom")

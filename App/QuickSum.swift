@@ -133,6 +133,42 @@ struct QuickSum: Equatable {
         return rate
     }
 
+    // MARK: Utgifter
+
+    /// "450 000 ₫", som i svaren.
+    static func shown(_ amount: Double, _ code: String) -> String { group(amount, amount < 1000 ? 2 : 0) + "\u{A0}" + sign(code) }
+
+    /// Beloppet i början eller slutet av en rad, och orden bredvid: "450k middag", "taxi 120 kr" och "2 öl 90k".
+    static func cost(_ line: String, local: String?) -> (amount: Double, code: String, words: String)? {
+        guard line.utf8.count <= 400, line.contains(where: digit), !line.contains("\n") else { return nil }
+        let words: [String] = bare(line).split(whereSeparator: space).map(String.init)
+        guard (1...16).contains(words.count) else { return nil }
+        var guess: (amount: Double, code: String, words: String)?
+        for count in stride(from: words.count, through: 1, by: -1) {
+            for start in count == words.count ? [0] : [0, words.count - count] {
+                let end: Int = start + count
+                guard let price = price(words[start..<end].joined(separator: " "), local) else { continue }
+                let rest: String = (words[..<start] + words[end...]).joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: " -–,:;"))
+                if price.sure { return (price.amount, price.code, rest) }
+                // Ett ensamt tal kan vara ett antal, så leta vidare efter något som ser ut som pengar.
+                if guess == nil { guess = (price.amount, price.code, rest) }
+            }
+        }
+        return guess
+    }
+
+    private static func price(_ text: String, _ local: String?) -> (amount: Double, code: String, sure: Bool)? {
+        guard let list = scan(text.precomposedStringWithCanonicalMapping.lowercased()), !list.isEmpty else { return nil }
+        for token in list { if case .word = token { return nil } }
+        guard let sum = Sum(list, money: true, local: local), sum.codes.count < 2, sum.value > 0, sum.value < 1e12 else { return nil }
+        if let code = sum.codes.first { return (sum.value, code, true) }
+        let sure: Bool = sum.factor || sum.price
+        guard let local else { return (sum.value, "SEK", sure) }
+        // "50 kaffe" i Hanoi är femtio tusen dong.
+        if local == "VND", !sure, sum.value < 1000 { return (sum.value * 1000, local, false) }
+        return (sum.value, local, sure)
+    }
+
     // MARK: Läsa
 
     private static func digit(_ c: Character) -> Bool { c >= "0" && c <= "9" }

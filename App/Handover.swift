@@ -56,11 +56,13 @@ enum Extra: Identifiable, Equatable {
     /// Med kortet som ska ligga överst, och bunten i samtalet som det växer fram ur.
     case cards(first: String?, from: String?)
     case home
+    case arrival(Arrived, fresh: Bool)
 
     var id: String {
         switch self {
         case .cards: "kort"
         case .home: "hem"
+        case .arrival: "framme"
         }
     }
 }
@@ -94,6 +96,8 @@ struct Extras: ViewModifier {
                     }
                 case .home:
                     HomewardView(demo: store.isDemo, onCard: hotel) { store.extra = nil }
+                case .arrival(let arrived, let fresh):
+                    ArrivalPage(store: store, arrived: arrived, fresh: fresh)
                 }
             }
     }

@@ -104,6 +104,7 @@ struct Stock: Sendable {
     var memory: [Memory] = []
     var cards: [HandCard] = []
     var flights: [Flight] = []
+    var spends: [Spend] = []
     var routines: [Routine] = []
     var slots: [CalendarLink.Slot] = []
     var rates: Rates?
@@ -152,6 +153,7 @@ struct Stock: Sendable {
             list.append(.init("Kort: " + parts.filter { !$0.isEmpty }.joined(separator: ". "), weight: 1.5))
         }
         for flight in flights { list.append(.init(Self.line(flight), weight: 1.5)) }
+        if !spends.isEmpty { list.append(.init(Self.line(Purse(spends)), weight: 1.4)) }
         for slot in slots { list.append(.init(Self.line(slot), weight: 1.3)) }
         for doc in docs {
             for piece in Recall.pieces(doc.text) { list.append(.init(doc.title + ", " + piece, at: doc.updatedAt, weight: 1.15)) }
@@ -190,6 +192,15 @@ struct Stock: Sendable {
         if !flight.plats.isEmpty { parts.append("plats " + flight.plats) }
         if !flight.text.isEmpty { parts.append(flight.text) }
         return parts.joined(separator: ", ")
+    }
+
+    /// Summorna är redan uträknade, för språkmodellen är dålig på siffror.
+    static func line(_ purse: Purse) -> String {
+        let days = purse.days.prefix(5).map { day in
+            let bought = day.spends.prefix(6).map { $0.name + " " + $0.crowns }.joined(separator: ", ")
+            return Clock.long(day.at) + ": " + Money.text(day.total) + " kr (" + bought + ")"
+        }
+        return "Reskassan, utgifter och pengar som är betalda: " + days.joined(separator: ". ") + ". Hela resan har kostat " + Money.text(purse.total) + " kr"
     }
 
     static func line(_ slot: CalendarLink.Slot) -> String {
@@ -232,6 +243,7 @@ enum Recall {
     private static let kin: [Set<String>] = [
         ["hotell", "hotellet", "boende", "boendet", "bor", "bo", "airbnb", "incheckning", "checka"],
         ["flyg", "flyget", "planet", "avgang", "avgar", "gate", "terminal", "boarding", "lyfter", "landar", "flygplats", "flygplatsen", "bagage"],
+        ["reskassan", "kassan", "utgifter", "pengar", "spenderat", "betalat", "kostat", "gjort", "kopt"],
         ["taxi", "taxin", "transfer", "skjuts", "bussen", "taget"],
         ["adress", "adressen", "gata", "gatan", "hitta"],
         ["telefon", "telefonnummer", "nummer", "numret", "ringa", "ringer"],
