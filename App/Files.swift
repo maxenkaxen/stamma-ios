@@ -113,7 +113,7 @@ extension Store {
     }
 
     /// Allt jag har skickat, det nyaste först. Bilderna får inte tränga undan filerna.
-    var papers: [Paper] {
+    var papers: [SavedFile] {
         var seen: Set<String> = []
         let sent = messages.values.joined().flatMap(\.papers)
         let all = (sent + oldPapers).sorted { $0.at > $1.at }.filter { seen.insert($0.path).inserted }
@@ -136,7 +136,7 @@ extension Store {
         PictureShelf.tidy(paths)
     }
 
-    func open(paper: Paper) async {
+    func open(paper: SavedFile) async {
         guard !paper.isPicture else { return await peek([paper.path], first: 0) }
         let current = session
         let data = await fetch(paper.path)
@@ -147,7 +147,7 @@ extension Store {
 }
 
 /// En biljett, en bokning eller en bild som jag har skickat. Listan sparas i telefonen, så att allt går att hitta utan nät.
-struct Paper: Codable, Equatable, Identifiable {
+struct SavedFile: Codable, Equatable, Identifiable {
     let path: String
     let name: String
     var sort = "bild"
@@ -161,11 +161,11 @@ struct Paper: Codable, Equatable, Identifiable {
 }
 
 extension Message {
-    var papers: [Paper] {
+    var papers: [SavedFile] {
         let files = (data.files ?? []).compactMap { file in
-            file.url.map { Paper(path: $0, name: file.name, sort: file.sort, size: file.size, sidor: file.sidor, at: at, threadId: threadId) }
+            file.url.map { SavedFile(path: $0, name: file.name, sort: file.sort, size: file.size, sidor: file.sidor, at: at, threadId: threadId) }
         }
-        let pictures = mine ? (data.images ?? []).map { Paper(path: $0, name: "Bild", at: at, threadId: threadId) } : []
+        let pictures = mine ? (data.images ?? []).map { SavedFile(path: $0, name: "Bild", at: at, threadId: threadId) } : []
         return (files + pictures).filter { $0.path.hasPrefix("/api/files/") }
     }
 }
@@ -258,7 +258,7 @@ struct PapersPage: View {
         }
     }
 
-    private func row(_ paper: Paper) -> some View {
+    private func row(_ paper: SavedFile) -> some View {
         HStack(spacing: 14) {
             Group {
                 if paper.isPicture { RemotePicture(path: paper.path) } else {
@@ -285,7 +285,7 @@ struct PapersPage: View {
         .accessibilityHint("Öppnar filen")
     }
 
-    private func about(_ paper: Paper) -> String {
+    private func about(_ paper: SavedFile) -> String {
         let thread = store.threads[paper.threadId].map { $0.main ? "" : ", " + $0.title } ?? ""
         return Clock.long(paper.at) + thread
     }
