@@ -6,6 +6,8 @@ import UIKit
 struct Composer: View {
     @Bindable var store: Store
     @FocusState private var focused: Bool
+    /// Om man skriver i fältet just nu, enligt UIKit. Se `Typing`.
+    @State private var typing = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var choosing = false
     @State private var places = PlaceFinder()
@@ -21,15 +23,14 @@ struct Composer: View {
             if let reply = store.draft.reply { replyLine(reply) }
             if store.draft.attached > 0 { attachments }
             HStack(alignment: .bottom, spacing: 0) {
-                if Trial.off("ordning") { plus }
                 field
-                if !Trial.off("ordning") { plus }
+                plus
                 if role == .stop { mic.transition(.scale(scale: 0.4).combined(with: .opacity)) }
                 mainButton
             }
         }
         .padding(4)
-        .modifier(TrialGlass())
+        .glassEffect(.regular, in: .rect(cornerRadius: 26))
         // Kort i vila, hela bredden när man skriver.
         .padding(.horizontal, resting ? 36 : 12)
         .padding(.top, 6)
@@ -45,11 +46,8 @@ struct Composer: View {
         watched
         .onDisappear { stopInput() }
         .onChange(of: store.draft.reply?.id) { if store.draft.reply != nil { focused = true } }
-        .onChange(of: store.menuOpen) { if store.menuOpen { focused = false } }
-        .onChange(of: store.tappedAway) {
-            focused = false
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        }
+        .onChange(of: store.menuOpen) { if store.menuOpen { lower() } }
+        .onChange(of: store.tappedAway) { lower() }
         .onChange(of: store.writing, initial: true) { startWriting() }
     }
 
@@ -59,11 +57,12 @@ struct Composer: View {
         .onChange(of: picked) { load() }
         .modifier(FilePickers(store: store, thread: destination, picking: $picking, scanning: $scanning))
         .onChange(of: store.at) { stopInput() }
-        .onChange(of: focused) { if focused { store.ready() } }
+        .modifier(Typing(on: $typing))
+        .onChange(of: typing) { if typing { store.ready() } else { focused = false } }
         .onChange(of: store.draft.empty) { if !store.draft.empty { store.ready() } }
-        .onChange(of: store.talking) { if store.talking { stopInput(); focused = false } }
-        .onChange(of: store.interpreting) { if store.interpreting { stopInput(); focused = false } }
-        .onChange(of: store.looking) { if store.looking { stopInput(); focused = false } }
+        .onChange(of: store.talking) { if store.talking { stopInput(); lower() } }
+        .onChange(of: store.interpreting) { if store.interpreting { stopInput(); lower() } }
+        .onChange(of: store.looking) { if store.looking { stopInput(); lower() } }
         .onChange(of: Phone.shared.live) { if Phone.shared.live { stopInput() } }
     }
 
@@ -73,14 +72,21 @@ struct Composer: View {
         Task {
             // Tangentbordet kommer inte fram medan ett ark stängs eller appen öppnas. Det provas tills det går.
             for _ in 0..<12 {
-                if store.interpreting || store.talking || store.looking || focused { return }
-                focused = true
+                if store.interpreting || store.talking || store.looking || typing { return }
+                // Står den kvar på sant utan att man skriver händer inget förrän den har växlat.
+                if focused { focused = false } else { focused = true }
                 try? await Task.sleep(for: .milliseconds(60))
             }
         }
     }
 
-    private var resting: Bool { !focused && store.draft.empty && store.draft.reply == nil && !dictation.on }
+    private var resting: Bool { !typing && store.draft.empty && store.draft.reply == nil && !dictation.on }
+    private func lower() {
+        focused = false
+        guard typing else { return }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
     private var full: Bool { store.draft.attached >= FilePick.most }
 
     private func stopInput() {
@@ -132,14 +138,14 @@ struct Composer: View {
 
     private var field: some View {
         let hint: String = store.draft.strike == nil ? "Meddela Duet" : "Vad är rätt?"
-        return TextField("Meddela Duet", text: $store.draft.text, prompt: Trial.off("ledtext") ? nil : Text(hint).foregroundStyle(Look.muted), axis: .vertical)
+        return TextField("Meddela Duet", text: $store.draft.text, prompt: Text(hint).foregroundStyle(Look.muted), axis: .vertical)
             .font(Look.sans(17))
             .foregroundStyle(Look.ink)
             .tint(Look.accent)
             .lineLimit(1...6)
             .focused($focused)
             .padding(.vertical, 11)
-            .padding(.leading, Trial.off("indrag") ? 0 : 15)
+            .padding(.leading, 15)
             .frame(minHeight: 44)
             .accessibilityIdentifier("skriv")
     }
@@ -399,5 +405,31 @@ struct MicGlyph: View {
         Glyph(kind: .mic, full: on)
             .foregroundStyle(on ? Look.accent : Look.muted)
             .phaseAnimator(on && !calm ? [1, 0.45] : [1]) { face, light in face.opacity(light) } animation: { _ in .easeInOut(duration: 0.6) }
+    }
+}
+
+/// Om man skriver i chattens fält. SwiftUI:s FocusState blir aldrig sann när menyn med plus ligger till höger om fältet
+/// (iOS 26), och då varken breddades fältet eller gick ner när man tryckte ovanför. UIKit säger det säkert.
+private struct Typing: ViewModifier {
+    @Binding var on: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)) { note in
+                if Self.inChat(note.object) { on = true }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidEndEditingNotification)) { note in
+                if Self.inChat(note.object) { on = false }
+            }
+    }
+
+    /// Fält i ark och helskärmar ovanpå chatten räknas inte.
+    private static func inChat(_ object: Any?) -> Bool {
+        guard let field = object as? UITextView else { return false }
+        var next: UIResponder? = field
+        while let at = next, !(at is UIViewController) { next = at.next }
+        guard var page = next as? UIViewController else { return true }
+        while let parent = page.parent { page = parent }
+        return page.presentingViewController == nil
     }
 }

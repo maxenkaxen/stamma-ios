@@ -42,7 +42,7 @@ struct RootView: View {
         .fullScreenCover(isPresented: $store.talking) { TalkView(store: store) }
         .modifier(Showing(store: store))
         .modifier(Interpreting(store: store))
-        .modifier(TrialLooking(store: store))
+        .modifier(Looking(store: store))
         .modifier(Calling(store: store))
     }
 
@@ -544,28 +544,5 @@ private struct Banner: View {
         .padding(.horizontal, 10)
         .padding(.top, 4)
         .simultaneousGesture(DragGesture(minimumDistance: 8).onEnded { if $0.translation.height < -10 { close() } })
-    }
-}
-
-/// Tillfälligt: vad som gör att fältet inte vet att man skriver i det.
-enum Trial {
-    static let list: Set<String> = {
-        let words = ProcessInfo.processInfo.arguments
-        guard let at = words.firstIndex(of: "-utan"), at + 1 < words.count else { return [] }
-        return Set(words[at + 1].split(separator: ",").map(String.init))
-    }()
-    static func off(_ name: String) -> Bool { list.contains(name) }
-}
-
-struct TrialGlass: ViewModifier {
-    func body(content: Content) -> some View {
-        if Trial.off("glas") { content } else { content.glassEffect(.regular, in: .rect(cornerRadius: 26)) }
-    }
-}
-
-struct TrialLooking: ViewModifier {
-    let store: Store
-    func body(content: Content) -> some View {
-        if Trial.off("tittar") { content } else { content.modifier(Looking(store: store)) }
     }
 }

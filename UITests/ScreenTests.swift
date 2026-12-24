@@ -460,30 +460,22 @@ import XCTest
 
     func testTapAboveHidesKeyboard() {
         open()
-        app.descendants(matching: .any).matching(identifier: "skriv").firstMatch.tap()
+        let field = app.descendants(matching: .any).matching(identifier: "skriv").firstMatch
+        let resting = field.frame.width
+        field.tap()
         XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 6))
         sleep(1)
+        // Fältet vet att man skriver och tar hela bredden.
+        XCTAssertGreaterThan(field.frame.width, resting + 20)
+        shot("20-tangentbord")
         // Marginalen längst ut till höger, bredvid bubblorna.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.985, dy: 0.35)).tap()
         XCTAssert(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
-    }
-
-    func testFocusParts() {
-        var found: [String] = []
-        for part in ["inget", "ledtext", "ordning", "glas", "tittar", "indrag", "ledtext,ordning,glas,tittar,indrag"] {
-            app.launchArguments = ["-demo", "-utan", part]
-            app.launch()
-            let field = app.descendants(matching: .any).matching(identifier: "skriv").firstMatch
-            _ = field.waitForExistence(timeout: 20)
-            let before = Int(field.frame.width)
-            field.tap()
-            _ = app.keyboards.firstMatch.waitForExistence(timeout: 6)
-            sleep(1)
-            let after = Int(field.frame.width)
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.985, dy: 0.30)).tap()
-            found.append("\(part): \(before) till \(after), ner \(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))")
-        }
-        NSLog("FELSÖK fokus %@", found.joined(separator: " / "))
+        sleep(1)
+        XCTAssertLessThan(field.frame.width, resting + 5)
+        // Och en gång till, så att den inte fastnar.
+        field.tap()
+        XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 6))
     }
 
     func testMenuOpensAndSwitchesThread() {
