@@ -116,7 +116,7 @@ extension Server: Backend {
 @MainActor @Observable
 final class Store {
     enum Sheet: Identifiable, Equatable {
-        case doc(String), settings, thread, routines, widgets, devices, watched, account, calls, renewal, trip, papers, purse, flight(String)
+        case doc(String), settings, thread, routines, widgets, devices, watched, account, calls, renewal, journey, trip, papers, purse, flight(String)
         var id: String {
             switch self {
             case .doc(let id): "doc." + id
@@ -129,6 +129,7 @@ final class Store {
             case .account: "account"
             case .calls: "calls"
             case .renewal: "renewal"
+            case .journey: "journey"
             case .trip: "trip"
             case .papers: "papers"
             case .purse: "purse"
@@ -1956,14 +1957,19 @@ final class Store {
     @ObservationIgnored private var arriving: Task<Void, Never>?
     @ObservationIgnored private var sharedTrip: TripNow?
 
+    /// Var på resan man är, för sidan och widgeten.
+    var journey: TripNow {
+        let away = TimeZone.current.identifier != TripNow.home
+        let last = isDemo ? DemoScenes.arrived : away ? Arrival.stamps.last : nil
+        let recent = Clock.now - 3 * 86_400_000
+        return TripNow(flights: flights.filter { $0.landar > Clock.now - 60 * 86_400_000 }, costs: purse.filter { $0.at > recent }.map { .init(dag: $0.day, sek: $0.sek ?? 0) },
+                       spot: last.map { .init(city: $0.city, zone: $0.zone, at: $0.at) })
+    }
+
     /// Widgeten om resan läser det här, även när nätet är borta.
     private func shareTrip() {
         guard !isDemo, paired else { return }
-        let away = TimeZone.current.identifier != TripNow.home
-        let last = Arrival.stamps.last
-        let recent = Clock.now - 3 * 86_400_000
-        let trip = TripNow(flights: flights.filter { $0.landar > Clock.now - 60 * 86_400_000 }, costs: purse.filter { $0.at > recent }.map { .init(dag: $0.day, sek: $0.sek ?? 0) },
-                           spot: away ? last.map { .init(city: $0.city, zone: $0.zone, at: $0.at) } : nil)
+        let trip = journey
         guard trip != sharedTrip else { return }
         sharedTrip = trip
         if trip != Common.read(TripNow.self, TripNow.file) {
@@ -2008,12 +2014,6 @@ final class Store {
         if let code = QuickSum.currency(in: TimeZone.current.identifier) { return code }
         guard let last = flights.last(where: { $0.landar <= Clock.now }), Clock.now - last.landar < 40 * 86_400_000 else { return nil }
         return QuickSum.currency(in: last.till.zon)
-    }
-
-    /// På resande fot: ett flyg är på gång, kassan används eller så betalar man med något annat där man är.
-    var travelling: Bool {
-        let now = Clock.now, day = 86_400_000.0
-        return flights.contains { $0.lyfter - 14 * day < now && now < $0.landar + 30 * day } || !purse.isEmpty || currency != nil
     }
 
     func pay(_ spend: Spend) { change(PurseChange(id: spend.id, spend: spend)) }

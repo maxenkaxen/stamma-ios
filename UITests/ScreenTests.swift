@@ -192,14 +192,69 @@ import XCTest
         shot("129-kortet")
     }
 
-    func testTravelMenu() {
+    private func row(_ start: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch
+    }
+
+    /// Hela resan ligger på en sida, och den ändrar sig före, i luften och på plats.
+    func testJourney() {
         open()
         app.buttons["Lägg till bild eller fil"].firstMatch.tap()
-        XCTAssert(app.buttons["Kassan"].firstMatch.waitForExistence(timeout: 6))
+        let entry = app.buttons["Resan"].firstMatch
+        XCTAssert(entry.waitForExistence(timeout: 6))
         Thread.sleep(forTimeInterval: 0.8)
         shot("130-meny")
-        app.buttons["Flyget"].firstMatch.tap()
-        XCTAssert(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Lyfter'")).firstMatch.waitForExistence(timeout: 6))
+        entry.tap()
+        XCTAssert(row("Flyget").waitForExistence(timeout: 6))
+        Thread.sleep(forTimeInterval: 1)
+        shot("131-fore")
+        row("Flyget").tap()
+        XCTAssert(app.buttons["Visa biljetten"].firstMatch.waitForExistence(timeout: 6))
+        for (name, view) in [("132-luften", "iluften"), ("133-plats", "paplats")] {
+            app.launchArguments = ["-demo", "-vy", view]
+            app.launch()
+            XCTAssert(row("Kassan").waitForExistence(timeout: 30))
+            Thread.sleep(forTimeInterval: 1.2)
+            shot(name)
+        }
+        XCTAssert(app.staticTexts["Hanoi"].firstMatch.exists)
+        row("Kassan").tap()
+        XCTAssert(app.navigationBars["Reskassan"].firstMatch.waitForExistence(timeout: 6))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssert(row("Räck över").waitForExistence(timeout: 6))
+        row("Räck över").tap()
+        Thread.sleep(forTimeInterval: 1.5)
+        shot("134-kort")
+        XCTAssertFalse(row("Kassan").exists, "Sidan ska stängas när korten visas")
+        app.launchArguments = ["-demo", "-utseende", "morkt", "-vy", "paplats"]
+        app.launch()
+        XCTAssert(row("Kassan").waitForExistence(timeout: 30))
+        Thread.sleep(forTimeInterval: 1.2)
+        shot("135-mork")
+    }
+
+    /// Allt ryms på en sida, och varje rad leder rätt.
+    func testSettings() {
+        app.launchArguments = ["-demo", "-vy", "installningar"]
+        app.launch()
+        XCTAssert(row("Morgon och kväll").waitForExistence(timeout: 30))
+        Thread.sleep(forTimeInterval: 0.8)
+        shot("140-installningar")
+        for (index, name) in ["Morgon och kväll", "Egna initiativ", "Minnet", "Notiser", "Samtal", "Fler enheter", "Claude och servern"].enumerated() {
+            let line = row(name)
+            if !line.isHittable { app.swipeUp() }
+            line.tap()
+            XCTAssert(app.navigationBars[name].firstMatch.waitForExistence(timeout: 6), name)
+            Thread.sleep(forTimeInterval: 0.7)
+            shot("14\(index + 1)-installning")
+            app.navigationBars.buttons.firstMatch.tap()
+            XCTAssert(app.navigationBars["Inställningar"].firstMatch.waitForExistence(timeout: 6))
+        }
+        app.launchArguments = ["-demo", "-utseende", "morkt", "-vy", "installningar"]
+        app.launch()
+        XCTAssert(row("Morgon och kväll").waitForExistence(timeout: 30))
+        Thread.sleep(forTimeInterval: 0.8)
+        shot("148-mork")
     }
 
     func testPapers() {
@@ -309,20 +364,29 @@ import XCTest
         shot("47-tillbaka")
     }
 
+    /// Frågar man efter något i närheten erbjuder fältet platsen, och den skickas inte av sig själv.
+    func testPlaceWhenAsked() {
+        open()
+        let field = app.descendants(matching: .any)["skriv"].firstMatch
+        field.tap()
+        field.typeText("Var kan jag äta")
+        let offer = app.buttons["Lägg till var du är"].firstMatch
+        XCTAssert(offer.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.6)
+        shot("39-plats")
+        offer.tap()
+        XCTAssert(offer.waitForNonExistence(timeout: 5))
+        let words = field.value as? String ?? "tomt"
+        XCTAssert(words.hasPrefix("Var kan jag äta Jag är vid Via Garibaldi 12"), words)
+        shot("38-plats")
+    }
+
     func testInterpreter() {
         open()
         app.buttons["Lägg till bild eller fil"].firstMatch.tap()
         let entry = app.buttons["Tolken"].firstMatch
         XCTAssert(entry.waitForExistence(timeout: 5))
         shot("40-plus")
-        app.buttons["Min plats"].firstMatch.tap()
-        let field = app.descendants(matching: .any)["skriv"].firstMatch
-        XCTAssert(field.waitForExistence(timeout: 5))
-        Thread.sleep(forTimeInterval: 1)
-        XCTAssert((field.value as? String ?? "").hasPrefix("Jag är vid Via Garibaldi 12"), field.value as? String ?? "tomt")
-        shot("39-plats")
-        app.buttons["Lägg till bild eller fil"].firstMatch.tap()
-        XCTAssert(entry.waitForExistence(timeout: 5))
         entry.tap()
         let ask = app.buttons["Vad kostar det?"].firstMatch
         XCTAssert(ask.waitForExistence(timeout: 5))

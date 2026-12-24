@@ -122,6 +122,9 @@ struct DevicesPage: View {
                         Text("Bra som reserv på resan. Tryck på Dela i Safari och välj Lägg till på hemskärmen. Öppna den sedan därifrån en gång och skriv koden som står här då.")
                     }
                 }
+                Section {
+                    NavigationLink { WatchPage() } label: { Label("Klockan", systemImage: "applewatch") }.disabled(store.isDemo)
+                }
             }
             .listRowBackground(Look.card)
         }

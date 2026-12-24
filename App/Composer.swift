@@ -23,13 +23,7 @@ struct Composer: View {
         VStack(spacing: 0) {
             if let reply = store.draft.reply { replyLine(reply) }
             if store.draft.attached > 0 { attachments }
-            if let sum, !fits(sum) {
-                answer(sum)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 15)
-                    .padding(.top, 9)
-                    .transition(.opacity)
-            }
+            above
             HStack(alignment: .bottom, spacing: 0) {
                 field
                 plus
@@ -48,6 +42,18 @@ struct Composer: View {
         .animation(Look.spring, value: store.draft.attached)
         .animation(Look.spring, value: store.draft.reply?.id)
         .animation(Look.spring, value: sum.map(fits))
+        .animation(Look.spring, value: asksPlace)
+    }
+
+    /// Raden ovanför texten: en lång uträkning, eller platsen när man frågar efter något i närheten.
+    @ViewBuilder private var above: some View {
+        Group {
+            if let sum { if !fits(sum) { answer(sum) } } else if asksPlace { offer }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, 15)
+        .padding(.top, 9)
+        .transition(.opacity)
     }
 
     // Delad i två, annars orkar Xcode inte räkna ut typerna.
@@ -114,36 +120,20 @@ struct Composer: View {
             ControlGroup {
                 Button("Räck över", systemImage: "rectangle.portrait.on.rectangle.portrait.angled") { store.show(.cards(first: nil, from: nil)) }
                 Button("Hitta hem", systemImage: "location.north.line") { store.show(.home) }
-                Button("Min plats", systemImage: "mappin.and.ellipse") { place() }.disabled(placing != nil)
+                Button("Resan", systemImage: "airplane") { store.sheet = .journey }
             }
             ControlGroup {
                 Button("Bilder", systemImage: "photo.on.rectangle") { destination = store.at; choosing = true }.disabled(full)
                 Button("Filer", systemImage: "doc") { destination = store.at; picking = true }.disabled(full)
                 if ScanView.works { Button("Skanna", systemImage: "doc.viewfinder") { destination = store.at; scanning = true }.disabled(full) }
             }
-            if store.travelling { travel }
         } label: {
             Glyph(kind: .plus).foregroundStyle(Look.muted).frame(width: 44, height: 44).contentShape(.rect)
         }
         // Plus och mikrofon sitter tätt, 37 punkter mellan mitten och mitten.
         .padding(.trailing, -7)
         .accessibilityLabel("Lägg till bild eller fil")
-        .accessibilityHint("Öppnar också kameran, Tolken, korten och Hitta hem")
-    }
-
-    /// Bara på resan. Den tredje byts när man har kommit fram.
-    private var travel: some View {
-        ControlGroup {
-            Button("Kassan", systemImage: "banknote") { store.sheet = .purse }
-            Button("Papper", systemImage: "wallet.pass") { store.sheet = .papers }
-            if let flight = store.flight(), flight.landar > Clock.now {
-                Button("Flyget", systemImage: "airplane") { store.sheet = .flight(flight.id) }
-            } else if let last = Arrival.stamps.last {
-                Button("På plats", systemImage: "globe.asia.australia") { store.show(.arrival(last, fresh: false)) }
-            } else {
-                Button("Inför resan", systemImage: "suitcase") { store.sheet = .trip }
-            }
-        }
+        .accessibilityHint("Öppnar också kameran, Tolken, korten, Hitta hem och resan")
     }
 
     /// Skrivs i fältet i stället för att skickas, så att man kan fråga något om platsen.
@@ -228,6 +218,26 @@ struct Composer: View {
         .buttonStyle(Press())
         .accessibilityLabel(sum.spoken)
         .accessibilityHint("Lägger in hela raden i meddelandet")
+    }
+
+    // MARK: Platsen när den behövs
+
+    private var asksPlace: Bool { store.draft.strike == nil && Nearby.asked(in: store.draft.text) }
+
+    private var offer: some View {
+        Button {
+            Haptics.tap()
+            place()
+        } label: {
+            Label(placing == nil ? "Lägg till var du är" : "Letar efter dig", systemImage: "mappin.and.ellipse")
+                .font(Look.sans(16, relativeTo: .callout))
+                .foregroundStyle(Look.accentText)
+                .contentTransition(.opacity)
+                .contentShape(.rect)
+        }
+        .buttonStyle(Press())
+        .disabled(placing != nil)
+        .accessibilityHint("Lägger in adressen i meddelandet")
     }
 
     private var mic: some View {

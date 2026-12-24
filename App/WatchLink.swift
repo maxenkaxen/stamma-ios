@@ -506,7 +506,7 @@ final class WatchLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         let digits = String(Int.random(in: 100_000...999_999))
         challenge = (id, digits, Date().addingTimeInterval(90))
         awaitingCode = true
-        status = "Skriv in koden från klockan under Inställningar, Klockan."
+        status = "Skriv in koden från klockan under Inställningar, Fler enheter, Klockan."
         send("V", digits)
         return false
     }
