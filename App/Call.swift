@@ -167,6 +167,8 @@ final class Phone: NSObject {
     @ObservationIgnored private var kept: [String] = []
     /// Repliken i ordning, så att servern känner igen den efter ett linjebrott.
     @ObservationIgnored private var number = 0
+    /// När personens sista ord kom, tills Duet svarar.
+    @ObservationIgnored private var asked: Date?
     @ObservationIgnored private var uuid: UUID?
     @ObservationIgnored private var talk: Task<Void, Never>?
     @ObservationIgnored private var ringing: Task<Void, Never>?
@@ -373,6 +375,7 @@ final class Phone: NSObject {
         loud = false
         pending = nil
         number = 0
+        asked = nil
         echo = Echo()
         overlap = 0
         kept = []
@@ -414,6 +417,9 @@ final class Phone: NSObject {
                 }
                 info = answered
                 mouth.cloud = answered.rost == true ? server : nil
+                // Hälsningen hämtas medan ljudet kommer igång.
+                let greeting = answered.text?.isEmpty == false ? nil : ask(server, answered.id, nil, cut: false)
+                defer { greeting?.reader.cancel() }
                 settle(true)
                 try await waitForAudio()
                 if outgoing { provider.reportOutgoingCall(with: id, connectedAt: nil) }
@@ -428,7 +434,7 @@ final class Phone: NSObject {
                     guard !Task.isCancelled else { return }
                     return over(.failed)
                 }
-                await converse(server, answered)
+                await converse(server, answered, greeting)
             } catch {
                 guard !Task.isCancelled, uuid == id else { return }
                 switch error as? ServerError {
@@ -455,15 +461,14 @@ final class Phone: NSObject {
 
     private enum Turn { case listen, cut, bye, lost }
 
-    private func converse(_ server: Server, _ call: CallInfo) async {
+    private func converse(_ server: Server, _ call: CallInfo, _ greeting: Reply?) async {
         var next: Turn
-        if let text = call.text, !text.isEmpty { next = await say(CallLine(saying: text)) }
-        else { next = await exchange(server, call.id, nil, cut: false) }
+        if let greeting { next = await say(greeting, server, call.id) } else { next = await say(CallLine(saying: call.text ?? "")) }
         while !Task.isCancelled {
             switch next {
             case .listen, .cut:
                 guard let said = await hear() else { return }
-                next = await exchange(server, call.id, said, cut: next == .cut)
+                next = await say(ask(server, call.id, said, cut: next == .cut), server, call.id)
             case .bye:
                 return over(.remoteEnded)
             case .lost:
@@ -476,15 +481,25 @@ final class Phone: NSObject {
         }
     }
 
-    private func exchange(_ server: Server, _ id: String, _ text: String?, cut: Bool) async -> Turn {
+    /// Ett svar som är på väg.
+    private struct Reply {
+        let line: CallLine
+        let nr: Int
+        let reader: Task<Void, Never>
+    }
+
+    private func ask(_ server: Server, _ id: String, _ text: String?, cut: Bool) -> Reply {
         let line = CallLine()
         number += 1
         let nr = number
-        let reader = Task { await line.read(server, id, text, cut: cut, nr: nr) }
-        defer { reader.cancel() }
-        let turn = await say(line)
+        return Reply(line: line, nr: nr, reader: Task { await line.read(server, id, text, cut: cut, nr: nr) })
+    }
+
+    private func say(_ reply: Reply, _ server: Server, _ id: String) async -> Turn {
+        defer { reply.reader.cancel() }
+        let turn = await say(reply.line)
         // Då slutar Duet även på servern.
-        if turn == .cut { Task { _ = try? await server.call(id, "tyst", nr: nr) } }
+        if turn == .cut { Task { _ = try? await server.call(id, "tyst", nr: reply.nr) } }
         return turn
     }
 
@@ -507,6 +522,8 @@ final class Phone: NSObject {
             // Bröts linjen mitt i en mening är halva meningen värre än ingen.
             let next = Mouth.sentences(String(line.text.dropFirst(count)), all: line.done && !line.lost)
             if next.count > 0 {
+                if let asked { Pace.add(.samtal, since: asked) }
+                asked = nil
                 count += next.count
                 speak(next.spoken)
             }
@@ -608,6 +625,7 @@ final class Phone: NSObject {
                 echo = Echo()
                 overlap = 0
                 if !said.isEmpty {
+                    self.asked = Date(timeIntervalSinceNow: start + silence.changed - Self.clock)
                     mine = said
                     return said
                 }

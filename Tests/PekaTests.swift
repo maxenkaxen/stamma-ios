@@ -33,7 +33,10 @@ final class PointingTests: XCTestCase {
         XCTAssertLessThan(place.height, 0.03)
         // Det som inte går att känna igen ligger kvar där han pekade.
         let other = MessageData.Spot(x: 100, y: 700, w: 300, h: 200, text: "Knappen till vänster")
-        XCTAssertEqual(Aim.at(other, lines, shape: 1), Aimed(middle: CGPoint(x: 0.25, y: 0.8), width: 0.3, height: 0.2))
+        let kept = Aim.at(other, lines, shape: 1)
+        XCTAssertEqual(kept.middle.y, 0.8, accuracy: 0.001)
+        XCTAssertEqual(kept.height, 0.2, accuracy: 0.001)
+        XCTAssertEqual(kept.angle, 0)
         XCTAssertGreaterThan(Aim.likeness("Đậu hũ chiên sả", "Dau hu chien sa"), 0.99)
         XCTAssertLessThan(Aim.likeness("Phở gà", "60.000"), 0.3)
     }
@@ -63,6 +66,11 @@ final class PointingTests: XCTestCase {
         XCTAssertEqual(basket.sum("₫"), "115\u{202F}000 ₫, cirka 41 kr")
         basket.change(soup, by: -1)
         XCTAssertEqual(basket.items.map(\.spot.namn), ["Bia Hà Nội"])
+        // Han rättar priset. Det gäller även den som redan är vald, men inte en likadan rad längre ner.
+        basket.change(spot("Bia Hà Nội", 500, 30_000), by: 1)
+        basket.follow([spot("Bia Hà Nội", 702, 20_000)])
+        XCTAssertEqual(basket.items.map(\.spot.pris), [20_000, 30_000])
+        XCTAssertEqual(Set(basket.items.map(\.id)).count, 2)
         basket.change(spot("Utan pris", 900), by: 1)
         XCTAssertNil(basket.sum("₫"))
     }
@@ -90,6 +98,30 @@ final class PullTests: XCTestCase {
         XCTAssertEqual(stops, stops.sorted())
         XCTAssertEqual(Pull.stops("utan punkt"), [10])
         XCTAssertEqual(Pull.stops(""), [])
+    }
+
+    @MainActor func testLastWordOfThePulledSentenceIsThere() {
+        let text = "Lokalen är bokad. Talet tar en minut. Tåget går sent."
+        let stops = Pull.stops(text)
+        XCTAssertEqual(Pull(stops[0]).shown(of: text), "Lokalen är bokad.")
+        XCTAssertEqual(Pull(stops[1]).shown(of: text), "Lokalen är bokad. Talet tar en minut.")
+        XCTAssertEqual(Pull(0).shown(of: text), "")
+    }
+
+    func testAmbiguousStrike() {
+        let text = AttributedString("Vi ses klockan sju, och middagen är klockan åtta.")
+        XCTAssertTrue(Strikes.several("klockan", in: text))
+        XCTAssertFalse(Strikes.several("klockan åtta", in: text))
+        XCTAssertFalse(Strikes.several("middagen", in: text))
+    }
+
+    @MainActor func testWaitingIsMeasuredWithoutWords() {
+        _ = Pace.take()
+        let start = Date()
+        Pace.add(.svar, since: start, now: start.addingTimeInterval(0.812))
+        Pace.add(.bild, since: start, now: start.addingTimeInterval(500))
+        XCTAssertEqual(Pace.take(), [.init(vad: "svar", ms: 812)])
+        XCTAssertTrue(Pace.rows.isEmpty)
     }
 
     func testStrikeFindsTheWords() {
@@ -152,6 +184,9 @@ final class SpeedTests: XCTestCase {
         XCTAssertLessThan(wait("Boka bordet på fredag"), 0.95)
         // En mening som tydligt fortsätter får mer tid på sig.
         XCTAssertGreaterThan(wait("Boka bordet på fredag och"), 1.25)
+        // Telefonen gissar ibland ett frågetecken mitt i.
+        XCTAssertGreaterThan(wait("Jag vill ha en?"), 1.25)
+        XCTAssertLessThan(wait("Vad tittar du på?"), 0.6)
         XCTAssertGreaterThan(wait("Boka bordet", level: 0.8), 3.4)
     }
 

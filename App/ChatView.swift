@@ -29,6 +29,7 @@ struct RootView: View {
             .simultaneousGesture(drag)
             .animation(Look.glide, value: store.menuOpen)
         }
+        .onAppear { if !store.isDemo { Pace.opened() } }
         .overlay { if let held { HoldMenu(store: store, held: held) { self.held = nil } } }
         .onChange(of: store.at) { held = nil }
         .overlay(alignment: .top) { bannerView }
@@ -232,7 +233,9 @@ private struct ChatList: View {
     /// Man har börjat bläddra själv. Då flyttas inget åt en.
     @State private var touched = false
 
-    var body: some View {
+    var body: some View { ScrollViewReader { list($0) } }
+
+    private func list(_ reader: ScrollViewProxy) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if whole, store.hasOlder.contains(store.at) { olderButton }
@@ -269,9 +272,9 @@ private struct ChatList: View {
         // Dagens morgonsida läser man uppifrån.
         .onChange(of: morning, initial: true) {
             touched = false
-            read()
+            read(reader)
         }
-        .onChange(of: whole) { read() }
+        .onChange(of: whole) { read(reader) }
         .onChange(of: store.sent) { withAnimation(Look.glide) { place.scrollTo(edge: .bottom) } }
         .overlay { if store.list?.isEmpty == true { empty.allowsHitTesting(false) } }
         .overlay(alignment: .bottomTrailing) { down }
@@ -289,14 +292,15 @@ private struct ChatList: View {
     }
 
     /// Bilderna får sin höjd först när de har kommit. Tills dess hålls sidan kvar vid rubriken.
-    private func read() {
+    private func read(_ reader: ScrollViewProxy) {
         guard let page = morning, !touched else { return }
         place.scrollTo(id: page, anchor: .top)
         Task {
-            for wait in [60, 200, 400, 700] {
+            // `place` hoppar över en plats den redan tror sig ha. Det gör inte läsaren.
+            for wait in [30, 60, 200, 400, 700] {
                 try? await Task.sleep(for: .milliseconds(wait))
                 guard morning == page, !touched else { return }
-                place.scrollTo(id: page, anchor: .top)
+                reader.scrollTo(page, anchor: .top)
             }
         }
     }

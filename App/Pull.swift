@@ -44,6 +44,9 @@ final class Pull {
         return false
     }
 
+    /// Så mycket av texten som är framme. Halva ord visas inte, men den sista meningen ska vara hel.
+    func shown(of text: String) -> String { drawn == goal ? String(text.prefix(drawn)) : BubbleText.cut(text, drawn) }
+
     /// Var varje mening slutar, räknat i tecken från början.
     nonisolated static func stops(_ text: String) -> [Int] {
         var stops: [Int] = []
@@ -205,6 +208,11 @@ enum Strikes {
         guard all.indices.contains(first), all.indices.contains(last) else { return "" }
         let whole = all[first...last].map { String($0.characters) }.joined()
         return whole.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,;:!?”\"()•")))
+    }
+
+    /// Samma ord på flera ställen. Då går det inte att veta vilket som är fel.
+    static func several(_ phrase: String, in text: AttributedString) -> Bool {
+        phrase.count > 1 && String(text.characters).components(separatedBy: phrase).count > 2
     }
 
     /// Det som har strukits i ett svar, med det rätta efter.

@@ -358,7 +358,7 @@ final class CallEar {
     func take(settled: Bool = false) async -> [String] {
         let current = turn
         audio.hold()
-        for _ in 0..<(settled ? 18 : 80) where current == turn && !ended {
+        for _ in 0..<(settled ? 24 : 80) where current == turn && !ended {
             do { try await Task.sleep(for: .milliseconds(15)) } catch { break }
         }
         guard current == turn else { return [] }

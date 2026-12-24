@@ -73,7 +73,8 @@ final class Level: @unchecked Sendable {
 /// Hur länge det väntar beror på om det man sa låter färdigt.
 struct TurnSilence {
     private var last = ""
-    private var changed: TimeInterval = 0
+    /// När det senaste ordet kom.
+    private(set) var changed: TimeInterval = 0
     private var sound: TimeInterval = 0
     /// Ord som nästan alltid har en fortsättning.
     private static let open: Set<String> = [
@@ -82,11 +83,18 @@ struct TurnSilence {
         "är", "har", "and", "but", "or", "the", "a", "to", "of", "with", "for", "because", "và", "nhưng", "hoặc", "là", "của", "cho", "với",
     ]
 
+    /// De som inte ens kan sluta en fråga. ”Vad tittar du på?” är färdigt, men inte ”Kan du boka ett?”.
+    private static let never: Set<String> = [
+        "och", "men", "eller", "att", "som", "en", "ett", "min", "mitt", "mina", "eftersom", "medan", "typ", "liksom", "alltså", "eh", "öh", "ehm", "hmm",
+        "and", "but", "or", "the", "a", "because", "và", "nhưng", "hoặc", "của",
+    ]
+
     /// Så länge ska det vara stilla.
     static func patience(_ words: String) -> TimeInterval {
-        if let end = words.last(where: { !$0.isWhitespace }), "?!".contains(end) { return 0.5 }
         let parts = words.split(whereSeparator: \.isWhitespace)
         let word = (parts.last ?? "").lowercased().filter { $0.isLetter || $0.isNumber }
+        if never.contains(word) { return 1.35 }
+        if let end = words.last(where: { !$0.isWhitespace }), "?!".contains(end) { return 0.5 }
         if open.contains(word) { return 1.35 }
         // Ett ensamt ord är oftast en början, om det inte är ett svar.
         if parts.count == 1 { return 0.9 }
@@ -200,7 +208,7 @@ final class Ear {
     func finish(settled: Bool = false) async -> String {
         let current = session
         silence()
-        for _ in 0..<(settled ? 16 : 47) where current == session && !ended && request != nil {
+        for _ in 0..<(settled ? 24 : 47) where current == session && !ended && request != nil {
             do { try await Task.sleep(for: .milliseconds(15)) } catch { break }
         }
         guard current == session else { return "" }
@@ -463,6 +471,8 @@ final class Talk {
     @ObservationIgnored private var round: Task<Void, Never>?
     @ObservationIgnored private unowned let store: Store
     @ObservationIgnored private let thread: String
+    /// När personens sista ord kom.
+    @ObservationIgnored private var heard = Date()
 
     init(_ store: Store) {
         self.store = store
@@ -536,6 +546,7 @@ final class Talk {
             if settled || ear.ended || (elapsed > 55 && !text.isEmpty) {
                 let said = await ear.finish(settled: settled)
                 guard !Task.isCancelled else { return nil }
+                heard = Date(timeIntervalSinceNow: start + silence.changed - ProcessInfo.processInfo.systemUptime)
                 if !said.isEmpty { return said }
                 pause("Jag hörde inget.")
                 return nil
@@ -576,6 +587,7 @@ final class Talk {
                 guard text.count > done else { continue }
                 let next = Mouth.sentences(String(text.dropFirst(done)), all: !message.streaming)
                 guard next.count > 0 else { continue }
+                if spoken.isEmpty { Pace.add(.prat, since: heard) }
                 spoken[message.id] = done + next.count
                 caption = next.spoken.trimmingCharacters(in: .whitespacesAndNewlines)
                 mode = .speaking
@@ -588,8 +600,9 @@ final class Talk {
             if Date().timeIntervalSince(lastSound) > (busy ? 600 : 60) { return pause() }
             // Svaret kan vara klart innan servern har sagt att tråden är det.
             quiet = busy || !started ? nil : quiet ?? Date()
-            // En liten stund, så att mikrofonen inte hör slutet av det han själv sa.
-            if let quiet, Date().timeIntervalSince(quiet) > (spoken.isEmpty ? 0.9 : 0.2) { return }
+            // En liten stund, så att mikrofonen inte hör slutet av det han själv sa. I hörlurar kommer ljudet senare.
+            let tail = max(0.3, AVAudioSession.sharedInstance().outputLatency + 0.2)
+            if let quiet, Date().timeIntervalSince(quiet) > (spoken.isEmpty ? 0.9 : tail) { return }
         }
     }
 
