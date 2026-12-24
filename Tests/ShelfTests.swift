@@ -25,6 +25,9 @@ private final class FakeServer: Backend {
     var doc = Doc(id: "a.lista", threadId: "a", title: "Packlista", icon: "lista", text: "- [ ] Pass\n- [ ] Laddare\n- [ ] Pass", updatedAt: 5, editing: false, version: 3)
     var spends: [Spend] = []
     var paid: [PurseChange] = []
+    var purseTries = 0
+    /// Något händer på servern innan svaret hinner fram.
+    var afterPay: ((PurseChange) async throws -> Void)?
     var stored: [Message] = [Message(id: "m1", threadId: "a", role: "ai", at: 1000, text: "Här är listan")]
     private var listeners: [AsyncThrowingStream<ServerEvent, Error>.Continuation] = []
 
@@ -50,12 +53,15 @@ private final class FakeServer: Backend {
                         fickan: hasTrip ? ["a.lista"] : [], fickdokument: hasTrip ? [doc] : [], kassa: Loose(spends))
     }
     func purse(_ change: PurseChange) async throws -> [Spend] {
+        purseTries += 1
         try reach()
         if let refuses { throw ServerError.refused(400, refuses) }
         paid.append(change)
         spends.removeAll { $0.id == change.id }
         if let spend = change.spend { spends.append(spend) }
-        return spends
+        let answer = spends
+        try await afterPay?(change)
+        return answer
     }
     func open(_ thread: String, before: Double?) async throws -> ThreadPage {
         try reach()
@@ -75,7 +81,11 @@ private final class FakeServer: Backend {
         let client = body["clientId"] as? String
         if let old = stored.first(where: { $0.clientId == client }) { return old }
         received.append(body)
-        let message = Message(id: "s\(received.count)", threadId: thread, role: "me", at: Clock.now, text: body["text"] as? String ?? "", clientId: client)
+        var data = MessageData()
+        data.files = (body["files"] as? [[String: Any]])?.enumerated().map { index, file in
+            SentFile(name: file["name"] as? String ?? "", url: "/api/files/\(client ?? "")-\(index).pdf", size: 1, sort: "pdf")
+        }
+        let message = Message(id: "s\(received.count)", threadId: thread, role: "me", at: Clock.now, text: body["text"] as? String ?? "", data: data, clientId: client)
         stored.append(message)
         try await afterSend?(message)
         if losesReply {
@@ -393,6 +403,7 @@ final class ShelfTests: XCTestCase {
         XCTAssertEqual(first.purse.map(\.id), ["ny"])
         XCTAssertEqual(first.spentToday, 40)
         XCTAssertTrue(first.waits("ny"))
+        try await until("första försöket") { server.purseTries > 0 }
         first.sleep()
         shelf.flush()
         let second = Store(backend: server, shelf: shelf)
@@ -409,6 +420,64 @@ final class ShelfTests: XCTestCase {
         second.pay(spend("konstig", 1))
         try await until("nej från servern") { second.toast == "Beloppet gick inte att läsa." }
         XCTAssertEqual(second.purse.map(\.id), ["ny"])
+    }
+
+    /// Duet hann rätta köpet i chatten innan svaret på det jag skrev kom fram. Rättningen ska stå kvar.
+    func testCorrectionBeatsAnOlderAnswer() async throws {
+        func spend(_ kronor: Double) -> Spend { Spend(id: "taxi", belopp: kronor, valuta: "SEK", sek: kronor, text: "Taxi", sort: "resa", at: Clock.now) }
+        let server = FakeServer()
+        let store = Store(backend: server, shelf: shelf)
+        defer { store.sleep() }
+        try await until("trådarna") { store.threads["a"] != nil }
+        server.afterPay = { _ in
+            server.emit(ServerEvent(type: "kassa", kassa: Loose([spend(180)])))
+            server.emit(ServerEvent(type: "kassa", kassa: Loose([spend(18)])))
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        store.pay(spend(180))
+        try await until("framme") { !store.waits("taxi") }
+        XCTAssertEqual(store.purse.map(\.belopp), [18])
+    }
+
+    /// Biljetten jag nyss skickade går att öppna direkt i flygläge, fast den aldrig har hämtats tillbaka.
+    func testSentFileOpensWithoutNetwork() async throws {
+        let server = FakeServer()
+        let store = Store(backend: server, shelf: shelf)
+        defer { store.sleep() }
+        try await until("trådarna") { store.threads["a"] != nil }
+        store.go("a")
+        let bytes = Data("boardingkort".utf8)
+        store.draft.text = "Biljetten"
+        store.draft.files = [PickedFile(name: "Biljett.pdf", blob: Blob(bytes))]
+        store.send()
+        try await until("skickad") { store.outbox.isEmpty && !store.papers.isEmpty }
+        server.drop()
+        let paper = try XCTUnwrap(store.papers.first)
+        XCTAssertEqual(paper.name, "Biljett.pdf")
+        let kept = await store.fetch(paper.path)
+        XCTAssertEqual(kept, bytes)
+        var flight = Flight(id: "ut", fran: .init(kod: "ARN", ort: "Stockholm", zon: "Europe/Stockholm"), till: .init(kod: "HAN", ort: "Hanoi", zon: "Asia/Ho_Chi_Minh"), lyfter: 0, landar: 1)
+        XCTAssertEqual(store.tickets(of: flight), [])
+        flight.biljett = [paper.path, "/api/files/bokning.png", "https://exempel.se/x.pdf"]
+        XCTAssertEqual(store.tickets(of: flight).map(\.name), ["Biljett.pdf", "Biljett.png"])
+        XCTAssertEqual(store.tickets(of: flight).map(\.isPicture), [false, true])
+    }
+
+    /// Byter man plan är det nästa flyg som gäller, annars ligger det som landade kvar en stund.
+    func testWhichFlightIsUp() async throws {
+        let hour = 3_600_000.0, now = 1_800_000_000_000.0
+        func flight(_ id: String, _ from: Double, _ to: Double) -> Flight {
+            Flight(id: id, fran: .init(kod: "AAA", ort: "A", zon: "Europe/Stockholm"), till: .init(kod: "BBB", ort: "B", zon: "Asia/Bangkok"), lyfter: now + from * hour, landar: now + to * hour)
+        }
+        let server = FakeServer()
+        let store = Store(backend: server, shelf: shelf)
+        defer { store.sleep() }
+        try await until("trådarna") { store.threads["a"] != nil }
+        XCTAssertNil(store.flight(at: now))
+        server.emit(ServerEvent(type: "flyg", flyg: Loose([flight("hem", 500, 512), flight("ett", 0, 10), flight("två", 13, 15)])))
+        try await until("flygen") { store.flights.count == 3 }
+        func up(_ hours: Double) -> String? { store.flight(at: now + hours * hour)?.id }
+        XCTAssertEqual([up(-5), up(5), up(10.2), up(14), up(15.5), up(16), up(513)], ["ett", "ett", "två", "två", "två", "hem", "hem"])
     }
 
     /// Ett försök som väntar på wifi löser sig självt. Ett som har fastnat gör det inte.

@@ -138,6 +138,9 @@ struct QuickSum: Equatable {
     /// "450 000 ₫", som i svaren.
     static func shown(_ amount: Double, _ code: String) -> String { group(amount, amount < 1000 ? 2 : 0) + "\u{A0}" + sign(code) }
 
+    /// Med ören, även när summan är stor.
+    static func exact(_ amount: Double, _ code: String) -> String { group(amount, 2) + "\u{A0}" + sign(code) }
+
     /// Beloppet i början eller slutet av en rad, och orden bredvid: "450k middag", "taxi 120 kr" och "2 öl 90k".
     static func cost(_ line: String, local: String?) -> (amount: Double, code: String, words: String)? {
         guard line.utf8.count <= 400, line.contains(where: digit), !line.contains("\n") else { return nil }

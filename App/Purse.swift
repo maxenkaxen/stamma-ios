@@ -10,11 +10,25 @@ struct Spend: Codable, Equatable, Identifiable {
     var text: String
     var sort: String
     var at: Double
+    /// Dagen där köpet gjordes, "2026-12-26". Den ändras inte när man kommer till en annan tidszon.
+    var dag: String?
+
+    var day: String { dag ?? TripNow.day(Clock.date(at)) }
 
     var body: [String: Any] {
-        var all: [String: Any] = ["id": id, "belopp": belopp, "valuta": valuta, "text": text, "sort": sort, "at": at]
+        var all: [String: Any] = ["id": id, "belopp": belopp, "valuta": valuta, "text": text, "sort": sort, "at": at, "dag": day]
         if let sek { all["sek"] = sek }
         return all
+    }
+
+    /// Ändrar man bara orden är det samma köp, med den kurs som gällde då.
+    func replacing(_ old: Spend) -> Spend {
+        var new = self
+        new.id = old.id
+        new.at = old.at
+        new.dag = old.dag
+        if belopp == old.belopp, valuta == old.valuta { new.sek = old.sek }
+        return new
     }
 
     var name: String { text.isEmpty ? "Utgift" : text }
@@ -22,7 +36,7 @@ struct Spend: Codable, Equatable, Identifiable {
     /// Det man betalade, när det inte var i kronor.
     var foreign: String? { valuta == "SEK" ? nil : QuickSum.shown(belopp, valuta) }
     /// Raden som den skrevs, för att kunna ändra den.
-    var line: String { (QuickSum.shown(belopp, valuta) + " " + text).trimmingCharacters(in: .whitespaces) }
+    var line: String { (QuickSum.exact(belopp, valuta) + " " + text).trimmingCharacters(in: .whitespaces) }
 
     var symbol: String {
         switch sort {
@@ -58,7 +72,7 @@ struct Spend: Codable, Equatable, Identifiable {
         guard let cost = QuickSum.cost(line, local: local) else { return nil }
         let sek = cost.code == "SEK" ? cost.amount : rates?.rates[cost.code].flatMap { $0 > 0 ? cost.amount / $0 : nil }
         let text = String(cost.words.prefix(1).uppercased() + cost.words.dropFirst().prefix(79))
-        return Spend(id: id, belopp: cost.amount, valuta: cost.code, sek: sek.map { ($0 * 100).rounded() / 100 }, text: text, sort: sort(of: text), at: at)
+        return Spend(id: id, belopp: cost.amount, valuta: cost.code, sek: sek.map { ($0 * 100).rounded() / 100 }, text: text, sort: sort(of: text), at: at, dag: TripNow.day(Clock.date(at)))
     }
 }
 
@@ -66,42 +80,77 @@ struct Spend: Codable, Equatable, Identifiable {
 struct PurseChange: Codable, Equatable {
     let id: String
     var spend: Spend?
+    /// Servern gör varje ändring en gång, även om svaret försvann och den skickas om.
+    var key = UUID().uuidString.lowercased()
+
+    /// Har servern fått den här? Då kan det den skickade nyss vara nyare än svaret.
+    func done(in list: [Spend]) -> Bool {
+        let there = list.first { $0.id == id }
+        return there?.belopp == spend?.belopp && there?.valuta == spend?.valuta && there?.text == spend?.text
+    }
+}
+
+extension PurseChange {
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        id = try box.decode(String.self, forKey: .id)
+        spend = try box.decodeIfPresent(Spend.self, forKey: .spend)
+        key = try box.decodeIfPresent(String.self, forKey: .key) ?? UUID().uuidString.lowercased()
+    }
 }
 
 /// Utgifterna uppdelade på dagar, den senaste först.
 struct Purse {
     struct Day: Identifiable {
+        /// "2026-12-26"
         let id: String
-        let at: Double
         let spends: [Spend]
+        var at: Double { Purse.noon(id) }
         var total: Double { spends.reduce(0) { $0 + ($1.sek ?? 0) } }
     }
+    /// Efter ett så långt uppehåll är det en ny resa.
+    private static let pause = 21 * 86_400_000.0
+
     let days: [Day]
+    /// Den senaste resan.
     let total: Double
+    private let start: String?
 
     init(_ spends: [Spend]) {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
         let sorted = spends.sorted { $0.at > $1.at }
-        var list: [Day] = []
-        for (day, some) in Dictionary(grouping: sorted, by: { calendar.startOfDay(for: Clock.date($0.at)) }) {
-            list.append(Day(id: String(Int(day.timeIntervalSince1970)), at: day.timeIntervalSince1970 * 1000, spends: some.sorted { $0.at > $1.at }))
+        days = Dictionary(grouping: sorted, by: \.day).map { Day(id: $0.key, spends: $0.value) }.sorted { $0.id > $1.id }
+        var sum = 0.0
+        var first: Spend?
+        for spend in sorted {
+            if let first, first.at - spend.at >= Self.pause { break }
+            sum += spend.sek ?? 0
+            first = spend
         }
-        days = list.sorted { $0.at > $1.at }
-        total = spends.reduce(0) { $0 + ($1.sek ?? 0) }
+        total = sum
+        start = first?.day
     }
 
-    /// Kronor per dag, den sista är i dag. Dagarna före den första utgiften är inte med.
-    func bars(_ most: Int, now: Double = Clock.now) -> [(at: Double, sum: Double)] {
-        guard let first = days.last else { return [] }
+    /// Mitt på dagen, så att den heter likadant var man än är.
+    static func noon(_ day: String) -> Double {
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return 0 }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
-        let today = calendar.startOfDay(for: Clock.date(now))
+        let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12))
+        return (date?.timeIntervalSince1970 ?? 0) * 1000
+    }
+
+    /// Kronor per dag, den sista är i dag. Dagarna före resan är inte med.
+    func bars(_ most: Int, now: Double = Clock.now) -> [(at: Double, sum: Double)] {
+        guard let start else { return [] }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let today = Clock.date(Self.noon(TripNow.day(Clock.date(now))))
         return (0..<most).reversed().compactMap { back in
             guard let day = calendar.date(byAdding: .day, value: -back, to: today) else { return nil }
-            let at = day.timeIntervalSince1970 * 1000
-            guard at >= first.at || back == 0 else { return nil }
-            return (at: at, sum: days.first { $0.at == at }?.total ?? 0)
+            let id = TripNow.day(day)
+            guard id >= start || back == 0 else { return nil }
+            return (at: Self.noon(id), sum: days.first { $0.id == id }?.total ?? 0)
         }
     }
 }
@@ -117,8 +166,6 @@ struct PursePage: View {
     @State private var risen = false
     @FocusState private var writing: Bool
     @Environment(\.accessibilityReduceMotion) private var calm
-
-    private var local: String? { store.isDemo ? "VND" : QuickSum.currency(in: TimeZone.current.identifier) }
 
     var body: some View {
         let purse = Purse(store.purse)
@@ -278,14 +325,15 @@ struct PursePage: View {
     // MARK: Fältet
 
     private var read: Spend? {
-        Spend.read(line, rates: store.rates, local: local, id: changing?.id ?? "nu", at: changing?.at ?? Clock.now)
+        let spend = Spend.read(line, rates: store.rates, local: store.currency)
+        return changing.flatMap { spend?.replacing($0) } ?? spend
     }
 
     private var field: some View {
         let found = read
         return VStack(alignment: .leading, spacing: 0) {
-            if let found, let shown = preview(found) {
-                Text(shown)
+            if let found {
+                Text(preview(found))
                     .font(Look.sans(15.5, relativeTo: .callout))
                     .foregroundStyle(Look.accentText)
                     .contentTransition(.numericText())
@@ -329,20 +377,14 @@ struct PursePage: View {
         .animation(Look.glide, value: changing?.id)
     }
 
-    /// Hur raden har lästs. Kronor är sig själva och behöver ingen förklaring.
-    private func preview(_ spend: Spend) -> String? {
-        guard let foreign = spend.foreign else { return nil }
-        guard spend.sek != nil else { return foreign }
-        return foreign + " ≈ " + spend.crowns
+    /// Hur raden har lästs. Kronor syns också, annars märks det inte om en dong har blivit en krona.
+    private func preview(_ spend: Spend) -> String {
+        guard let foreign = spend.foreign else { return QuickSum.exact(spend.belopp, spend.valuta) }
+        return spend.sek == nil ? foreign : foreign + " ≈ " + spend.crowns
     }
 
     private func add() {
-        guard var spend = read else { return }
-        if let changing {
-            spend.id = changing.id
-        } else {
-            spend.id = "u" + UUID().uuidString.lowercased()
-        }
+        guard let spend = read else { return }
         store.pay(spend)
         stop()
         print()

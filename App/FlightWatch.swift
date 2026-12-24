@@ -23,8 +23,11 @@ final class FlightWatch {
     }
 
     nonisolated private static func state(_ flight: Flight, _ flights: [Flight], _ now: Double) -> FlightActivity.ContentState {
-        let next = flights.filter { $0.id != flight.id && $0.change(after: flight) != nil }.min { $0.lyfter < $1.lyfter }
-        return FlightActivity.ContentState(flight: flight, stage: flight.stage(at: now), next: next)
+        // Det som ligger på låsskärmen får inte vara stort, och filerna behövs inte där.
+        var shown = flight, next = flights.filter { $0.id != flight.id && $0.change(after: flight) != nil }.min { $0.lyfter < $1.lyfter }
+        shown.biljett = []
+        next?.biljett = []
+        return FlightActivity.ContentState(flight: shown, stage: flight.stage(at: now), next: next)
     }
 
     /// Nästa gång något ändras medan appen är framme.

@@ -29,6 +29,23 @@ struct Land {
              embassy: ("Ambassaden i Hanoi", "+84 24 372 604 00")), // hemlighetskoll:ok ambassadens växel
         Land(name: "Thailand", zones: ["Asia/Bangkok"], tongue: "th-TH", police: "191", fire: "199", ambulance: "1669"),
     ]
+    var alarm: String { police == ambulance ? "I \(name): \(police) till ambulans, polis och brandkår." : "I \(name): ambulans \(ambulance), polis \(police), brandkår \(fire)." }
+
+    /// Det Duet kan svara med utan nät.
+    var notes: [Recall.Note] {
+        var list: [Recall.Note] = [.init("UD-jouren svarar svenskar dygnet runt på \(Self.duty).", weight: 1.2)]
+        if let embassy { list.append(.init("\(embassy.name) har telefon \(embassy.number).", weight: 1.3)) }
+        for phrase in phrases { list.append(.init(words(phrase), weight: 1.3)) }
+        return list
+    }
+
+    func words(_ phrase: (own: String, mean: String)) -> String {
+        let mean = phrase.mean.trimmingCharacters(in: .punctuationCharacters)
+        return "\(mean) heter \(phrase.own) på språket i \(name)."
+    }
+
+    static let sweden = Land(name: "Sverige", zones: ["Europe/Stockholm"], tongue: "sv-SE", police: "112", fire: "112", ambulance: "112")
+
     static func of(_ zone: String) -> Land? { all.first { $0.zones.contains(zone) } }
 
     /// UD-jouren svarar dygnet runt när en svensk är i akut nöd utomlands.
@@ -48,9 +65,11 @@ enum Arrival {
     static func due(zone: String, flights: [Flight], stamps: [Arrived], now: Double = Clock.now) -> Arrived? {
         let hour = 3_600_000.0
         if flights.contains(where: { $0.stage(at: now) == .air }) { return nil }
-        if let flight = flights.filter({ $0.landar <= now }).max(by: { $0.landar < $1.landar }), now - flight.landar < 20 * hour {
-            // Byter man plan är man inte framme än.
-            if flight.till.zon == home || flights.contains(where: { $0.lyfter > now && $0.lyfter - flight.landar < 24 * hour }) { return nil }
+        let last = flights.filter { $0.landar <= now }.max { $0.landar < $1.landar }
+        // Byter man plan är man inte framme än, hur långt bytet än är.
+        if let last, flights.contains(where: { $0.lyfter > now && $0.lyfter - last.landar < 24 * hour }) { return nil }
+        if let flight = last, now - flight.landar < 20 * hour {
+            if flight.till.zon == home { return nil }
             if stamps.contains(where: { $0.at > flight.lyfter && ($0.city == flight.till.ort || $0.zone == flight.till.zon) }) { return nil }
             return Arrived(city: flight.till.ort, land: Land.of(flight.till.zon)?.name ?? "", zone: flight.till.zon, at: now)
         }

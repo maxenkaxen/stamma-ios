@@ -57,14 +57,12 @@ private struct TripWidgetView: View {
         }
     }
 
-    private static let home = TimeZone(identifier: TripNow.home) ?? .current
-
     @ViewBuilder private var inline: some View {
         switch phase {
         case .none: Label("Ingen resa på gång", systemImage: "airplane")
         case .before(let flight): Label("Lyfter " + Flight.clock(flight.lyfter, flight.fran), systemImage: "airplane.departure")
         case .air(let flight): Label(flight.till.ort + " " + Flight.clock(flight.landar, flight.till), systemImage: "airplane.arrival")
-        case .there: Label { Text("Hemma \(Text(entry.date, style: .time))").environment(\.timeZone, Self.home) } icon: { Image(systemName: "house") }
+        case .there: Label { HomeClock() } icon: { Image(systemName: "house") }
         }
     }
 
@@ -83,7 +81,7 @@ private struct TripWidgetView: View {
                 Text("om \(flight.landing, style: .relative)").font(.subheadline)
                 ProgressLine(part: flight.progress(at: entry.date.timeIntervalSince1970 * 1000))
             case .there:
-                Text("Hemma \(Text(entry.date, style: .time))").environment(\.timeZone, Self.home).font(.headline).monospacedDigit().widgetAccentable()
+                HomeClock().font(.headline).monospacedDigit().widgetAccentable()
                 Text(entry.trip.spent(on: entry.date).formatted(.number.precision(.fractionLength(0)).locale(Locale(identifier: "sv_SE"))) + " kr i dag").font(.subheadline)
             }
         }

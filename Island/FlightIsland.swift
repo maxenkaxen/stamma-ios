@@ -118,8 +118,8 @@ private struct FlightWords: View {
                 Text("Lyfter om")
                 Countdown(to: flight.takeoff, size: 15).frame(width: 66, alignment: .leading)
             case .air:
-                Text("Landar om")
-                Countdown(to: flight.landing, size: 15).frame(width: 66, alignment: .leading)
+                // Appen sover i luften, så orden måste stämma även efter landningen: "om 3 timmar" blir "för 20 minuter sedan".
+                Text("Landning \(Text(.currentDate, format: .reference(to: flight.landing, allowedFields: [.hour, .minute], maxFieldCount: 1, thresholdField: .day)))")
             case .landed:
                 if let next {
                     Text("Nästa flyg om")
@@ -131,16 +131,16 @@ private struct FlightWords: View {
                 Text(Self.door(flight)).foregroundStyle(soft)
             } else if stage == .landed, let next {
                 Text(Self.door(next)).foregroundStyle(soft)
+            } else if let next {
+                Text("Nästa " + Flight.clock(next.lyfter, next.fran) + (next.gate.isEmpty ? "" : ", gate " + next.gate)).foregroundStyle(soft)
             } else {
-                // Klockan där går av sig själv, i sin egen tidszon.
-                (Text(flight.till.ort + " ") + Text(.currentDate, format: Date.FormatStyle(date: .omitted, time: .shortened, locale: Locale(identifier: "sv_SE"), timeZone: flight.till.zone)))
-                    .foregroundStyle(soft)
-                    .monospacedDigit()
+                PlaceClock(name: flight.till.ort, zone: flight.till.zone).foregroundStyle(soft).monospacedDigit()
             }
         }
         .font(.system(size: 15, weight: .medium))
         .lineLimit(1)
         .minimumScaleFactor(0.8)
+        .environment(\.locale, Locale(identifier: "sv_SE"))
     }
 
     static func door(_ flight: Flight) -> String {

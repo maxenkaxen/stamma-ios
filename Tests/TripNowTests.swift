@@ -14,6 +14,8 @@ final class TripNowTests: XCTestCase {
         let trip = TripNow(flights: [back, second, first])
         func phase(_ hours: Double) -> TripNow.Phase { trip.phase(at: now + hours * hour) }
         XCTAssertEqual(phase(0), .before(first))
+        XCTAssertEqual(phase(10), .air(first), "Lyfter precis nu")
+        XCTAssertEqual(phase(476), .before(back), "Precis ett dygn kvar")
         XCTAssertEqual(phase(12), .air(first))
         XCTAssertEqual(phase(21), .before(second), "Bytet")
         XCTAssertEqual(phase(24), .air(second))
@@ -33,7 +35,7 @@ final class TripNowTests: XCTestCase {
 
     func testMomentsAndSum() {
         let start = Date(timeIntervalSince1970: now / 1000)
-        let trip = TripNow(flights: [flight(1, 3, "Hanoi", "Asia/Ho_Chi_Minh")], costs: [.init(at: now, sek: 40), .init(at: now + 60_000, sek: 2.5), .init(at: now - 48 * hour, sek: 900)])
+        let trip = TripNow(flights: [flight(1, 3, "Hanoi", "Asia/Ho_Chi_Minh")], costs: [.init(dag: TripNow.day(start), sek: 40), .init(dag: TripNow.day(start), sek: 2.5), .init(dag: "2026-12-01", sek: 900)])
         let dates = trip.moments(from: start)
         XCTAssertEqual(dates.first, start)
         XCTAssertEqual(dates, dates.sorted())

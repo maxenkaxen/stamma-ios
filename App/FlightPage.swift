@@ -318,14 +318,14 @@ struct FlightPage: View {
     }
 
     @ViewBuilder private func buttons(_ flight: Flight) -> some View {
-        let ticket = store.ticket(of: flight)
+        let tickets = store.tickets(of: flight)
         HStack(spacing: 10) {
-            if let ticket {
+            if !tickets.isEmpty {
                 Pill(title: opening ? "Öppnar" : "Visa biljetten", kind: .go) {
                     guard !opening else { return }
                     opening = true
                     Task {
-                        await store.open(ticket: ticket)
+                        await store.open(tickets: tickets)
                         opening = false
                     }
                 }

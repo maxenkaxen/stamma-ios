@@ -132,8 +132,8 @@ extension Server {
     }
     func purse(_ change: PurseChange) async throws -> [Spend] {
         struct Reply: Decodable { let kassa: Loose<Spend> }
-        let data = if let spend = change.spend { try await load("POST", "/api/kassa", spend.body) } else {
-            try await load("DELETE", "/api/kassa/" + (change.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""))
+        let data = if let spend = change.spend { try await load("POST", "/api/kassa", spend.body.merging(["nyckel": change.key]) { $1 }) } else {
+            try await load("DELETE", "/api/kassa/" + (change.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "") + "?nyckel=" + change.key)
         }
         return try JSONDecoder().decode(Reply.self, from: data).kassa.items
     }

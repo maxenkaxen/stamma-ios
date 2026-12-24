@@ -22,8 +22,8 @@ enum DemoScenes {
         let up = arguments.contains("flyget") ? Clock.now - 4.4 * hour : Clock.now + 21.3 * hour
         let land = up + 10.7 * hour, again = land + 2.6 * hour
         return [
-            Flight(id: "f1", nr: "DT 417", fran: home, till: change, lyfter: up, landar: land, terminal: "5", gate: "F62", plats: "31A", text: "Bokning EXEMPEL. Väskan checkas in hela vägen.", threadId: "rom"),
-            Flight(id: "f2", nr: "DT 88", fran: change, till: goal, lyfter: again, landar: again + 1.9 * hour, plats: "12C", threadId: "rom"),
+            Flight(id: "f1", nr: "DT 417", fran: home, till: change, lyfter: up, landar: land, terminal: "5", gate: "F62", plats: "31A", text: "Bokning EXEMPEL. Väskan checkas in hela vägen.", threadId: "rom", biljett: ["/api/files/biljett-hanoi.pdf"]),
+            Flight(id: "f2", nr: "DT 88", fran: change, till: goal, lyfter: again, landar: again + 1.9 * hour, plats: "12C", threadId: "rom", biljett: ["/api/files/biljett-hanoi.pdf"]),
         ]
     }()
 

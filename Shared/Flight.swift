@@ -24,6 +24,8 @@ struct Flight: Codable, Hashable, Identifiable, Sendable {
     var text = ""
     /// Tråden där biljetten ligger.
     var threadId: String?
+    /// Filerna och bilderna som den lästes ur, den senaste först.
+    var biljett: [String] = []
 
     var takeoff: Date { Date(timeIntervalSince1970: lyfter / 1000) }
     var landing: Date { Date(timeIntervalSince1970: landar / 1000) }
@@ -89,7 +91,8 @@ extension Flight {
         self.init(id: try box.decode(String.self, forKey: .id), nr: words(.nr), fran: try box.decode(Port.self, forKey: .fran), till: try box.decode(Port.self, forKey: .till),
                   lyfter: try box.decode(Double.self, forKey: .lyfter), landar: try box.decode(Double.self, forKey: .landar),
                   terminal: words(.terminal), gate: words(.gate), plats: words(.plats), text: words(.text),
-                  threadId: try? box.decodeIfPresent(String.self, forKey: .threadId))
+                  threadId: try? box.decodeIfPresent(String.self, forKey: .threadId),
+                  biljett: (try? box.decodeIfPresent([String].self, forKey: .biljett)) ?? [])
     }
 }
 
@@ -139,7 +142,7 @@ extension Flight {
         var lines: [String] = []
         let date = Date(timeIntervalSince1970: now / 1000)
         if stage(at: now) != .landed {
-            let apart = Self.apart((till.zone.secondsFromGMT(for: landing) - here.secondsFromGMT(for: landing)) / 60)
+            let apart = Self.apart((till.zone.secondsFromGMT(for: date) - here.secondsFromGMT(for: date)) / 60)
             if !apart.isEmpty { lines.append("Klockan är \(Self.clock(now, till)) i \(till.ort), \(apart) dig.") }
             if let night, night.upperBound > now + 60 * 60_000, now > lyfter - 48 * 3_600_000 {
                 let own = Port(kod: "", ort: "", zon: here.identifier)

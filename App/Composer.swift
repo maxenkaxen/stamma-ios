@@ -187,8 +187,7 @@ struct Composer: View {
 
     private var sum: QuickSum? {
         guard store.draft.reply == nil, store.draft.attached == 0 else { return nil }
-        let local: String? = store.isDemo ? "VND" : QuickSum.currency(in: TimeZone.current.identifier)
-        return QuickSum.read(store.draft.text, rates: store.rates, local: local)
+        return QuickSum.read(store.draft.text, rates: store.rates, local: store.currency)
     }
 
     /// Svaret står direkt efter det man har skrivit, eller på en egen rad när det inte får plats.
