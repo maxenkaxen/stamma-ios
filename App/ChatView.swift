@@ -185,7 +185,7 @@ struct ChatPage: View {
 
     @ViewBuilder private var offline: some View {
         if store.offline {
-            Text("Ingen kontakt. Det du skriver skickas sen.")
+            Text(store.answersHere ? "Inget nät. Jag svarar från telefonen så länge." : "Ingen kontakt. Det du skriver skickas sen.")
                 .font(Look.sans(13.5, relativeTo: .footnote))
                 .foregroundStyle(Look.muted)
                 .padding(.horizontal, 14)
@@ -404,7 +404,7 @@ private struct TopBar: View {
 extension Store {
     /// Vad figuren gör i toppen just nu.
     var face: Figure.Mode {
-        if here?.busy == true { return .think }
+        if here?.busy == true || !sketches.isEmpty { return .think }
         return settings.night?.on == true && Calendar.current.component(.hour, from: Date()) < 6 ? .sleep : .idle
     }
 }

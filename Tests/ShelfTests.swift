@@ -276,6 +276,37 @@ final class ShelfTests: XCTestCase {
         XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("bilagor").path)) ?? [], [])
     }
 
+    /// Utan nät svarar telefonen ur det som är sparat, och svaret följer med till servern.
+    func testPhoneAnswersWhileOffline() async throws {
+        let server = FakeServer()
+        try await readOnce(server)
+        server.drop()
+        let first = Store(backend: server, shelf: shelf)
+        defer { first.sleep() }
+        first.go("a")
+        try await until("utan nät") { first.offline }
+        first.draft.text = "Vad står det på packlistan?"
+        first.send()
+        first.draft.text = "Tack!"
+        first.send()
+        try await until("telefonens svar") { first.list?.first { $0.text.hasPrefix("Vad står") }?.data.telefon != nil }
+        let answer = try XCTUnwrap(first.outbox.first?.telefon)
+        XCTAssertFalse(answer.isEmpty)
+        XCTAssertNil(first.outbox.last?.telefon)
+        XCTAssertTrue(first.sketches.isEmpty)
+        first.sleep()
+        shelf.flush()
+        // Det finns kvar när appen öppnas igen.
+        let second = Store(backend: server, shelf: shelf)
+        defer { second.sleep() }
+        XCTAssertEqual(second.messages["a"]?.first { $0.text.hasPrefix("Vad står") }?.data.telefon, answer)
+        server.online = true
+        second.wake()
+        try await until("framme") { second.outbox.isEmpty }
+        XCTAssertEqual(server.received.first?["telefon"] as? String, answer)
+        XCTAssertNil(server.received.last?["telefon"])
+    }
+
     func testRefusedMessageStaysAndCanBeChanged() async throws {
         let server = FakeServer()
         server.refuses = "Filen är för stor."

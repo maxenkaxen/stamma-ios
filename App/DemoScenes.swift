@@ -38,6 +38,23 @@ enum DemoScenes {
         .init(x: 145, y: 780, w: 688, h: 59, text: "Iskaffe med söt mjölk", namn: "Cà phê sữa đá", pris: 35000, kr: 13),
     ]
 
+    /// Det språkmodellen i telefonen kunde ha svarat. Den finns inte i simulatorn.
+    @MainActor static func phone(_ question: String, _ write: @MainActor (String) -> Void) async -> String? {
+        let words = question.lowercased()
+        guard words.contains("hotell") || words.contains("bor") || words.contains("kostar") else { return nil }
+        let text = words.contains("kostar") ? "450 000 dong är ungefär 182 kr."
+            : "Khách sạn Hoa Sen, 12 Phố Ví Dụ i Hoàn Kiếm. Adressen ligger på ett kort också, om du ska visa den för chauffören."
+        try? await Task.sleep(for: .milliseconds(2600))
+        var said = ""
+        for word in text.split(separator: " ") {
+            guard !Task.isCancelled else { return nil }
+            said += (said.isEmpty ? "" : " ") + word
+            write(said)
+            try? await Task.sleep(for: .milliseconds(70))
+        }
+        return text
+    }
+
     static let menuText = "En vanlig matbar i Hanoi, och **Bún chả** är det säkra kortet här."
     static let menuMore = "Priserna är i tusental dong. Räkna med ungefär 60 kr för två rätter och varsin öl. Grönsakerna är sköljda i kranvatten, så ta hellre de wokade."
 

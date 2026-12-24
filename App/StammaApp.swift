@@ -80,6 +80,10 @@ struct StammaApp: App {
             store.show(.home)
         } else if url.host() == "inloggning" {
             if store.paired { store.sheet = .account }
+        } else if url.host() == "fornyelse" {
+            if store.paired { store.sheet = .renewal }
+        } else if url.host() == "resan" {
+            if store.paired { store.sheet = .trip }
         } else if url.host() == "koppla" {
             guard !store.paired || store.isDemo else { return store.say("Koppla från i inställningarna först.") }
             if store.isDemo { store.unpair() }
@@ -121,6 +125,9 @@ struct StammaApp: App {
             case "enheter": store.sheet = .devices
             case "koll": store.sheet = .watched
             case "konto": store.sheet = .account
+            case "fornyelse": store.sheet = .renewal
+            case "resan": store.sheet = .trip
+            case "utannat": (store.backend as? Demo)?.lose()
             case "dator":
                 store.go("bord")
                 try? await Task.sleep(for: .milliseconds(500))
