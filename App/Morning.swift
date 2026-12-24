@@ -82,7 +82,7 @@ struct MorningPage: View {
 
     /// Vecklas ut först när man verkligen ser den, och figuren har hälsat klart.
     private var ready: Bool {
-        visible && phase == .active && !store.greeting && !store.menuOpen && !store.talking && !store.interpreting && !store.looking && store.sheet == nil && store.watching == nil
+        visible && phase == .active && !store.greeting && !store.menuOpen && !store.talking && !store.away && store.sheet == nil && store.watching == nil
     }
 
     init(store: Store, message: Message) {

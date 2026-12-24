@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Duets egna ikoner: raka streck med raka ändar, ritade i en ruta som är 48 × 48.
 struct GlyphShape: Shape {
-    enum Kind { case plus, mic, cross, pictures, light }
+    enum Kind { case plus, mic, cross, pictures, light, speaker, stop }
     let kind: Kind
 
     func path(in rect: CGRect) -> Path {
@@ -29,6 +29,20 @@ struct GlyphShape: Shape {
             line((14, 3), (37, 3))
             path.addArc(center: CGPoint(x: 37, y: 11), radius: 8, startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false)
             path.addLine(to: CGPoint(x: 45, y: 34))
+        case .speaker:
+            path.move(to: CGPoint(x: 3, y: 16))
+            path.addLine(to: CGPoint(x: 12, y: 16))
+            path.addLine(to: CGPoint(x: 24, y: 5))
+            path.addLine(to: CGPoint(x: 24, y: 43))
+            path.addLine(to: CGPoint(x: 12, y: 32))
+            path.addLine(to: CGPoint(x: 3, y: 32))
+            path.closeSubpath()
+            for radius in [10.0, 19.0] {
+                path.move(to: CGPoint(x: 26 + radius * cos(-Double.pi / 4), y: 24 + radius * sin(-Double.pi / 4)))
+                path.addArc(center: CGPoint(x: 26, y: 24), radius: radius, startAngle: .degrees(-45), endAngle: .degrees(45), clockwise: false)
+            }
+        case .stop:
+            path.addRect(CGRect(x: 10, y: 10, width: 28, height: 28))
         case .light:
             path.move(to: CGPoint(x: 28, y: 2))
             path.addLine(to: CGPoint(x: 9, y: 28))

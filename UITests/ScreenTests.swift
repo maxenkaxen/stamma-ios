@@ -250,6 +250,86 @@ import XCTest
     }
 
     /// Dagens bilder som teckningar. Ett tryck visar fotot.
+    func testHandover() {
+        app.launchArguments = ["-demo", "-vy", "kort"]
+        app.launch()
+        let pile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '3 kort'")).firstMatch
+        XCTAssert(pile.waitForExistence(timeout: 60))
+        shot("74-bunt")
+        Thread.sleep(forTimeInterval: 1.5)
+        shot("75-bunt")
+        pile.tap()
+        let turn = app.buttons["Vänd mot den som sitter mittemot"].firstMatch
+        XCTAssert(turn.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.8)
+        shot("76-kort")
+        let card = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        card.press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
+        Thread.sleep(forTimeInterval: 0.9)
+        shot("77-vant")
+        // Neråt vänder tillbaka kortet, men stänger inte sidan.
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)))
+        Thread.sleep(forTimeInterval: 0.9)
+        shot("78-tillbaka")
+        XCTAssert(turn.isHittable, "sidan stängdes av ett drag neråt")
+        app.buttons["Läs upp kortet"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 0.5)
+        shot("79-talar")
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)))
+        Thread.sleep(forTimeInterval: 0.8)
+        shot("80-nasta")
+        XCTAssert(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Jordnötter'")).firstMatch.exists)
+        app.buttons["Stäng"].firstMatch.tap()
+        XCTAssert(app.descendants(matching: .any)["skriv"].firstMatch.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.8)
+        XCTAssertFalse(turn.exists)
+    }
+
+    func testNoCards() {
+        app.launchArguments = ["-demo", "-vy", "utankort"]
+        app.launch()
+        let make = app.buttons["Be Duet göra kort till resan"].firstMatch
+        XCTAssert(make.waitForExistence(timeout: 60))
+        Thread.sleep(forTimeInterval: 0.8)
+        shot("81-utankort")
+        make.tap()
+        XCTAssert(app.descendants(matching: .any)["skriv"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testHomeward() {
+        app.launchArguments = ["-demo", "-vy", "hem"]
+        app.launch()
+        let go = app.buttons["Gå dit"].firstMatch
+        XCTAssert(go.waitForExistence(timeout: 60))
+        shot("82-hem")
+        Thread.sleep(forTimeInterval: 1.5)
+        shot("83-hem")
+        // Från vägen hem direkt till kortet för chauffören.
+        app.buttons["Visa för en taxi"].firstMatch.tap()
+        XCTAssert(app.buttons["Läs upp kortet"].firstMatch.waitForExistence(timeout: 6))
+        app.buttons["Stäng"].firstMatch.tap()
+        XCTAssert(app.descendants(matching: .any)["skriv"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testQuickSum() {
+        open()
+        let field = app.descendants(matching: .any)["skriv"].firstMatch
+        field.tap()
+        field.typeText("450k")
+        let answer = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Ungefär'")).firstMatch
+        XCTAssert(answer.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.5)
+        shot("84-rakna")
+        answer.tap()
+        XCTAssert((field.value as? String ?? "").contains("₫ ≈"), field.value as? String ?? "tomt")
+        app.buttons["huvudknapp"].firstMatch.tap()
+        field.tap()
+        field.typeText("vad är (450k + 120k) / 2 i kr")
+        Thread.sleep(forTimeInterval: 0.6)
+        shot("85-rakna")
+        XCTAssert(app.buttons.matching(NSPredicate(format: "label CONTAINS 'ungefär'")).firstMatch.exists)
+    }
+
     func testEvening() {
         app.launchArguments = ["-demo", "-vy", "kvall"]
         app.launch()

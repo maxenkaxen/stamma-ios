@@ -26,6 +26,7 @@ protocol Backend {
     func change(_ settings: [String: Any]) async throws
     func change(routine id: String, _ body: [String: Any]) async throws
     func remove(routine id: String) async throws
+    func remove(card id: String) async throws
     func search(_ words: String) async throws -> [SearchHit]
     func claudeMemory(_ name: String?, _ data: Data?) async throws -> ClaudeMemory?
     func forgetLogins() async throws
@@ -58,6 +59,7 @@ extension Backend {
     func pace(_ rows: [Pace.Row]) async {}
     func interpreter(_ talk: String, on: Bool) async {}
     func watched() async throws -> [Watched] { [] }
+    func remove(card id: String) async throws {}
     func account(_ body: [String: Any]?) async throws -> ClaudeAccount { throw ServerError.unreachable }
     func forget(watched id: String) async throws {}
     func translate(_ talk: String, to language: String, _ text: String) async throws -> String { throw ServerError.unreachable }
@@ -148,6 +150,9 @@ final class Store {
     private(set) var outbox: [Outgoing] = []
     /// Dokumenten jag vill ha nära till, överst i menyn.
     private(set) var pocket: [String] = []
+    /// Kort att räcka över, och dagens kurser. De finns kvar utan nät.
+    private(set) var cards: [HandCard] = []
+    private(set) var rates: Rates?
     var menuOpen = false
     var sheet: Sheet?
     /// Webbläsaren som visas i helskärm.
@@ -158,12 +163,16 @@ final class Store {
     var peeking: URL?
     private(set) var peeks: [URL] = []
     var talking = false {
-        didSet { if talking { interpreting = false; looking = false } }
+        didSet { if talking { interpreting = false; looking = false; extra = nil } }
     }
     /// Tolken, för samtal med någon som pratar ett annat språk.
     var interpreting = false
     /// Kameran är framme.
     var looking = false
+    /// Korten eller vägen hem.
+    var extra: Extra?
+    /// En hel sida ligger över samtalet.
+    var away: Bool { interpreting || looking || extra != nil }
     /// Svaret i samtalet som visas i sin bild.
     var pointed: Message?
     /// Så många meningar som är framdragna ur punkten i varje svar.
@@ -327,6 +336,8 @@ final class Store {
             routines = known.routines
             claude = known.claude
             pocket = known.pocket
+            cards = known.cards ?? []
+            rates = known.rates
             fetched = known.fetched
         }
         restoreMine(mine)
@@ -391,7 +402,7 @@ final class Store {
         let papers = docs.values.map { solid[$0.id] ?? $0 }.filter { !$0.editing && ($0.text.utf8.count < 400_000 || important.contains($0.id)) }
             .sorted { $0.updatedAt > $1.updatedAt }.enumerated().compactMap { $0.offset < 150 || important.contains($0.element.id) ? $0.element : nil }
         return Shelf.Known(threads: recent, messages: kept, older: older, docs: papers,
-                           memory: memory, settings: settings, routines: routines, claude: claude, pocket: pocket,
+                           memory: memory, settings: settings, routines: routines, claude: claude, pocket: pocket, cards: cards, rates: rates,
                            fetched: fetched.filter { kept[$0.key] != nil })
     }
 
@@ -496,6 +507,8 @@ final class Store {
         ticks = []
         solid = [:]
         pocket = []
+        cards = []
+        rates = nil
         parted = []
         fetched = [:]
         threads = [:]
@@ -525,6 +538,7 @@ final class Store {
         talking = false
         interpreting = false
         looking = false
+        extra = nil
         island = false
         menuOpen = false
         pending = [:]
@@ -534,7 +548,7 @@ final class Store {
 
     /// Bara när man möts av Allt, och inte när man är mitt i något.
     func greet() {
-        guard paired, at == ChatThread.mainID, !menuOpen, sheet == nil, watching == nil, !talking, !interpreting, !looking, !island, draft.empty,
+        guard paired, at == ChatThread.mainID, !menuOpen, sheet == nil, watching == nil, !talking, !away, !island, draft.empty,
               !UIAccessibility.isReduceMotionEnabled, !UIAccessibility.isVoiceOverRunning else { return }
         greeting = true
     }
@@ -542,6 +556,7 @@ final class Store {
     func showIsland() {
         guard paired else { return }
         if island { return islandPress += 1 }
+        extra = nil
         sheet = nil
         watching = nil
         talking = false
@@ -691,10 +706,10 @@ final class Store {
     /// Det som fanns när en hämtning började. Det som har ändrats sedan dess har företräde.
     private struct Before {
         let threads: [String: ChatThread], machines: [String: Machine], memory: [Memory], settings: Settings
-        let pocket: [String], routines: [Routine], claude: ClaudeMemory?
+        let pocket: [String], cards: [HandCard], routines: [Routine], claude: ClaudeMemory?
     }
     private var before: Before {
-        Before(threads: threads, machines: machines, memory: memory, settings: settings, pocket: pocket, routines: routines, claude: claude)
+        Before(threads: threads, machines: machines, memory: memory, settings: settings, pocket: pocket, cards: cards, routines: routines, claude: claude)
     }
 
     /// Allt som hälsningen kan ändra, som det var innan den hämtades.
@@ -747,6 +762,8 @@ final class Store {
         figur = state.figur
         if old.claude == claude { claude = state.claude }
         if old.pocket == pocket, let fickan = state.fickan { pocket = fickan }
+        if old.cards == cards, let kort = state.kort { cards = kort }
+        if let kurser = state.kurser { rates = kurser }
         state.fickdokument?.forEach { take($0) }
         barkOn = state.bark == true
         if !isDemo { LocalAlerts.bark(barkOn) }
@@ -947,6 +964,8 @@ final class Store {
         case "rutiner": if let list = event.rutiner { put(list) }
         case "claude": claude = event.claude
         case "fickan": if let list = event.fickan { pocket = list }
+        case "kort": if let list = event.kort { cards = list }
+        case "kurser": if let latest = event.kurser { rates = latest }
         case "dator": if let machine = event.dator { put(machine) }
         case "samtal": if !isDemo { Phone.shared.heard(event.samtal) }
         default: break
@@ -1001,7 +1020,7 @@ final class Store {
     }
 
     private func show(_ thread: ChatThread) {
-        guard active, sheet == nil, !talking, !interpreting, !looking, !island, watching == nil else { return }
+        guard active, sheet == nil, !talking, !away, !island, watching == nil else { return }
         banner = thread
         Haptics.landed()
         bannerTimer?.cancel()
@@ -1116,6 +1135,7 @@ final class Store {
 
     /// Från en notis, klockan eller låsskärmen. Tråden kan vara ny för appen.
     func jump(_ id: String) {
+        extra = nil
         sheet = nil
         watching = nil
         talking = false
@@ -1461,6 +1481,7 @@ final class Store {
 
     func interpret() {
         guard paired else { return }
+        extra = nil
         sheet = nil
         watching = nil
         big = nil
@@ -1481,6 +1502,7 @@ final class Store {
     func look(here: Bool = false) {
         guard paired else { return }
         if !here { jump(ChatThread.mainID) }
+        extra = nil
         sheet = nil
         watching = nil
         big = nil
@@ -1746,6 +1768,48 @@ final class Store {
         if on { pocket.insert(doc, at: 0) }
         let wanted = pocket
         Task { if await attempt({ try await backend.pocket(wanted) }) == nil, pocket == wanted { pocket = old } }
+    }
+
+    // MARK: Korten och vägen hem
+
+    func show(_ page: Extra) {
+        guard paired else { return }
+        sheet = nil
+        watching = nil
+        big = nil
+        peeking = nil
+        writing = false
+        talking = false
+        interpreting = false
+        looking = false
+        greeting = false
+        menuOpen = false
+        island = false
+        banner = nil
+        left = nil
+        tappedAway += 1
+        extra = page
+    }
+
+    func remove(card id: String) {
+        guard let backend, let place = cards.firstIndex(where: { $0.id == id }) else { return }
+        let card = cards.remove(at: place)
+        Task {
+            guard await attempt({ try await backend.remove(card: id) }) == nil, !cards.contains(where: { $0.id == id }) else { return }
+            cards.insert(card, at: min(place, cards.count))
+        }
+    }
+
+    /// Man säger själv vad som ska ändras.
+    func edit(card: HandCard) {
+        write()
+        draft.text += (draft.text.isEmpty ? "" : " ") + "Ändra kortet \(card.title): "
+    }
+
+    func askForCards() {
+        jump(ChatThread.mainID)
+        put(Draft(text: "Gör kort som jag kan räcka över på resan. Fråga om det du saknar, till exempel var jag bor."), doc: nil, in: ChatThread.mainID)
+        deliver()
     }
 
     // MARK: Inställningar
