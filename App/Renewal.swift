@@ -9,9 +9,12 @@ struct Renewal: Codable, Equatable {
     var arbetar: Bool?
     var steg: String?
     var fel: String?
+    var sort: String?
 
     /// Servern klarar det utan datorn.
     var ready: Bool { inloggad == true && parkopplad == true }
+    /// Något som inte löser sig av sig självt. Att telefonen inte är på wifi just nu gör det.
+    var stuck: String? { sort == nil || sort == "borta" || sort == "upptagen" ? nil : fel }
 
     var doing: String {
         switch steg {
@@ -73,6 +76,7 @@ extension Renewal {
         arbetar = try? box.decode(Bool.self, forKey: .arbetar)
         steg = try? box.decode(String.self, forKey: .steg)
         fel = try? box.decode(String.self, forKey: .fel)
+        sort = try? box.decode(String.self, forKey: .sort)
     }
 }
 
@@ -159,7 +163,10 @@ struct RenewalPage: View {
         .onChange(of: state.arbetar == true) { was, now in
             if was, !now, state.fel == nil { Haptics.landed() }
         }
-        .onDisappear { password = "" }
+        .onDisappear {
+            password = ""
+            code = ""
+        }
         .confirmationDialog("Logga ut Apple-ID?", isPresented: $leaving, titleVisibility: .visible) {
             Button("Logga ut", role: .destructive) { Task { await ask(.signOut) } }
         } message: { Text("Då förnyas inte appen, och den slutar öppna när dagarna är slut.") }
@@ -245,7 +252,11 @@ struct RenewalPage: View {
                 .keyboardType(.numberPad)
                 .focused($typing)
                 .onAppear { typing = true }
-            Button(busy ? "Kollar koden" : "Fortsätt") { Task { await ask(.code(code)) } }
+            Button(busy ? "Kollar koden" : "Fortsätt") {
+                let sent = code
+                code = ""
+                Task { await ask(.code(sent)) }
+            }
                 .disabled(busy || code.filter(\.isNumber).count != 6)
             ForEach(step?.nummer ?? []) { number in
                 Button("Skicka sms till numret som slutar på \(number.slut)") { Task { await ask(.sms(number.id)) } }.disabled(busy)

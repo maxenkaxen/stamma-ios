@@ -45,6 +45,8 @@ final class PhoneMindTests: XCTestCase {
         XCTAssertGreaterThan(Recall.likeness("flyget", "flyg"), 0.8)
         XCTAssertEqual(Recall.likeness("bil", "bild"), 0)
         XCTAssertEqual(Recall.likeness("tand", "tandlakare"), 0.6)
+        XCTAssertEqual(Recall.likeness("packa", "packlista"), 0.5)
+        XCTAssertEqual(Recall.likeness("flygbiljett", "flyga"), 0.5)
         XCTAssertFalse(PhoneMind.worth("Tack!"))
         XCTAssertFalse(PhoneMind.worth("ok då"))
         XCTAssertTrue(PhoneMind.worth("Var bor vi?"))

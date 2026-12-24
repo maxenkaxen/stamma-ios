@@ -13,6 +13,20 @@ enum DemoScenes {
     }
 
     static let rates = Rates(at: Clock.now, rates: ["VND": 2475, "EUR": 0.0905, "USD": 0.106])
+    /// I luften på bilderna av flyget, annars i morgon. Flygbolaget finns inte.
+    static let flights: [Flight] = {
+        let hour = 3_600_000.0
+        let home = Flight.Port(kod: "ARN", ort: "Stockholm", zon: "Europe/Stockholm")
+        let change = Flight.Port(kod: "BKK", ort: "Bangkok", zon: "Asia/Bangkok")
+        let goal = Flight.Port(kod: "HAN", ort: "Hanoi", zon: "Asia/Ho_Chi_Minh")
+        let up = arguments.contains("flyget") ? Clock.now - 4.4 * hour : Clock.now + 21.3 * hour
+        let land = up + 10.7 * hour, again = land + 2.6 * hour
+        return [
+            Flight(id: "f1", nr: "DT 417", fran: home, till: change, lyfter: up, landar: land, terminal: "5", gate: "F62", plats: "31A", text: "Bokning EXEMPEL. Väskan checkas in hela vägen.", threadId: "rom"),
+            Flight(id: "f2", nr: "DT 88", fran: change, till: goal, lyfter: again, landar: again + 1.9 * hour, plats: "12C", threadId: "rom"),
+        ]
+    }()
+
     static let cards: [HandCard] = arguments.contains("utankort") ? [] : [
         HandCard(id: HandCard.hotel, kind: "plats", lang: "vi", title: "Hotellet", ask: "Làm ơn chở tôi đến khách sạn này.",
                  mean: "Kör mig till det här hotellet, tack.", name: "Khách sạn Hoa Sen", text: "12 Phố Ví Dụ\nHoàn Kiếm, Hà Nội", phone: "+84 000 000 000"),

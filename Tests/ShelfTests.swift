@@ -285,6 +285,7 @@ final class ShelfTests: XCTestCase {
         defer { first.sleep() }
         first.go("a")
         try await until("utan nät") { first.offline }
+        XCTAssertEqual(first.docs.count, 1)
         first.draft.text = "Vad står det på packlistan?"
         first.send()
         first.draft.text = "Tack!"
@@ -305,6 +306,71 @@ final class ShelfTests: XCTestCase {
         try await until("framme") { second.outbox.isEmpty }
         XCTAssertEqual(server.received.first?["telefon"] as? String, answer)
         XCTAssertNil(server.received.last?["telefon"])
+    }
+
+    /// Tar man bort frågan som telefonen håller på med går den vidare till nästa. En senare fråga hör inte till samtalet före.
+    func testNextQuestionIsAnsweredWhenTheFirstIsRemoved() async throws {
+        let server = FakeServer()
+        try await readOnce(server)
+        server.drop()
+        let store = Store(backend: server, shelf: shelf)
+        defer { store.sleep() }
+        var talks: [String: [String]] = [:]
+        store.mind = { question, stock, _ in
+            talks[question] = stock.talk
+            if question.hasPrefix("Första") { try? await Task.sleep(for: .seconds(30)) }
+            return Task.isCancelled ? nil : "Svar på: " + question
+        }
+        store.go("a")
+        for text in ["Första frågan om passet?", "Andra frågan om packlistan?"] {
+            store.draft.text = text
+            store.send()
+        }
+        try await until("första frågan") { talks["Första frågan om passet?"] != nil }
+        XCTAssertFalse(talks["Första frågan om passet?"]?.contains { $0.contains("Andra") } ?? true)
+        store.discard(try XCTUnwrap(store.outbox.first?.id))
+        try await until("svaret på den andra") { store.outbox.first?.telefon != nil }
+        XCTAssertEqual(store.outbox.first?.telefon, "Svar på: Andra frågan om packlistan?")
+    }
+
+    /// Biljetten ligger kvar bland papperen även när raden har blivit för gammal för att sparas.
+    func testPapersOutliveTheirRows() async throws {
+        let server = FakeServer()
+        var data = MessageData()
+        data.files = [SentFile(name: "Biljett.pdf", url: "/api/files/biljett.pdf", size: 10, sort: "pdf")]
+        server.stored.insert(Message(id: "m0", threadId: "a", role: "me", at: 500, text: "Här är den", data: data), at: 0)
+        try await readOnce(server)
+        server.stored.removeFirst()
+        let next = Store(backend: server, shelf: shelf)
+        defer { next.sleep() }
+        next.go("a")
+        try await until("bara det senaste") { next.messages["a"]?.map(\.id) == ["m1"] }
+        XCTAssertEqual(next.papers.map(\.name), ["Biljett.pdf"])
+        XCTAssertEqual(next.papers.first?.threadId, "a")
+    }
+
+    /// iOS får tömma cachen när som helst. Biljetterna ligger någon annanstans.
+    func testPapersAreKeptOutsideTheCache() async throws {
+        let path = "/api/files/prov-\(UUID().uuidString.lowercased()).pdf"
+        var missing = await PictureShelf.secure([path])
+        XCTAssertEqual(missing, [path])
+        PictureShelf.save(Data("biljett".utf8), path)
+        missing = await PictureShelf.secure([path])
+        XCTAssertEqual(missing, [])
+        try FileManager.default.removeItem(at: PictureShelf.file(path))
+        let kept = await PictureShelf.load(path)
+        XCTAssertEqual(kept, Data("biljett".utf8))
+        PictureShelf.tidy([])
+        missing = await PictureShelf.secure([path])
+        XCTAssertEqual(missing, [path])
+    }
+
+    /// Ett försök som väntar på wifi löser sig självt. Ett som har fastnat gör det inte.
+    func testStuckRenewalIsNotCalledReady() throws {
+        func read(_ text: String) throws -> Renewal { try JSONDecoder().decode(Renewal.self, from: Data(text.utf8)) }
+        XCTAssertNil(try read(#"{"inloggad":true,"parkopplad":true,"fel":"Telefonen är inte på wifi just nu.","sort":"borta"}"#).stuck)
+        XCTAssertNil(try read(#"{"inloggad":true,"parkopplad":true,"fel":null,"sort":null}"#).stuck)
+        XCTAssertEqual(try read(#"{"inloggad":true,"parkopplad":true,"fel":"Telefonen har glömt servern.","sort":"parkoppling"}"#).stuck, "Telefonen har glömt servern.")
     }
 
     func testRefusedMessageStaysAndCanBeChanged() async throws {

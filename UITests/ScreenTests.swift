@@ -83,6 +83,97 @@ import XCTest
         XCTAssert(app.navigationBars["Inloggningen i Claude"].firstMatch.waitForExistence(timeout: 8))
     }
 
+    /// Figuren flyger längs bågen, biljetten går att öppna och hela resan syns.
+    func testFlight() {
+        app.launchArguments = ["-demo", "-vy", "flyget"]
+        app.launch()
+        XCTAssert(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Landar om'")).firstMatch.waitForExistence(timeout: 30))
+        for name in ["90-flyget", "91-flyget", "92-flyget"] {
+            shot(name)
+            Thread.sleep(forTimeInterval: 0.6)
+        }
+        Thread.sleep(forTimeInterval: 1.6)
+        shot("93-flyget")
+        app.swipeUp()
+        Thread.sleep(forTimeInterval: 0.8)
+        shot("94-resan")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Bangkok till Hanoi'")).firstMatch.tap()
+        app.swipeDown()
+        Thread.sleep(forTimeInterval: 1.6)
+        shot("95-nasta")
+        XCTAssert(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Lyfter om'")).firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Visa biljetten"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 2.5)
+        shot("96-biljetten")
+        XCTAssertFalse(app.buttons["Visa biljetten"].firstMatch.isHittable, "Biljetten ska ligga överst")
+    }
+
+    /// Sidorna till resan i mörkt läge.
+    func testTripInDark() {
+        for (index, view) in ["flyget", "resan", "kortsidan", "hem", "fornyelse", "papper", "widgetar", "utannat"].enumerated() {
+            app.launchArguments = ["-demo", "-utseende", "morkt", "-vy", view]
+            app.launch()
+            XCTAssert(app.wait(for: .runningForeground, timeout: 20))
+            Thread.sleep(forTimeInterval: 4.5)
+            shot("11\(index)-mork-\(view)")
+        }
+    }
+
+    /// Flygningarna i samtalet ritas när de kommer. Ett tryck öppnar sidan.
+    func testFlightRow() {
+        app.launchArguments = ["-demo", "-vy", "biljetten"]
+        app.launch()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'ARN'")).firstMatch
+        XCTAssert(row.waitForExistence(timeout: 30))
+        shot("97-rad")
+        Thread.sleep(forTimeInterval: 0.6)
+        shot("98-rad")
+        Thread.sleep(forTimeInterval: 1.6)
+        shot("99-rad")
+        row.tap()
+        XCTAssert(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Lyfter om'")).firstMatch.waitForExistence(timeout: 6))
+        Thread.sleep(forTimeInterval: 1.4)
+        shot("100-fore")
+    }
+
+    func testPapers() {
+        app.launchArguments = ["-demo", "-vy", "papper"]
+        app.launch()
+        let paper = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Flygbiljett Rom.pdf'")).firstMatch
+        XCTAssert(paper.waitForExistence(timeout: 30))
+        shot("101-papper")
+        paper.tap()
+        Thread.sleep(forTimeInterval: 2.5)
+        shot("102-papper")
+        XCTAssertFalse(paper.isHittable, "Filen ska ligga överst")
+    }
+
+    /// Flyget i Dynamic Island och på låsskärmen. Z: sist, för den låser telefonen.
+    func testZFlightIsland() {
+        app.launchArguments = ["-demo", "-vy", "flyget"]
+        app.launch()
+        let show = app.buttons["Visa på låsskärmen"].firstMatch
+        XCTAssert(show.waitForExistence(timeout: 30))
+        Thread.sleep(forTimeInterval: 2.5)
+        if !show.isHittable { app.swipeUp() }
+        show.tap()
+        XCTAssert(app.descendants(matching: .any).matching(NSPredicate(format: "label == 'På låsskärmen'")).firstMatch.waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        sleep(3)
+        shot("103-on")
+        let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.03)).press(forDuration: 1.2)
+        usleep(900_000)
+        shot("104-utfalld")
+        XCUIDevice.shared.press(.home)
+        sleep(1)
+        XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
+        sleep(2)
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        shot("105-last")
+    }
+
     func testRenewalPage() {
         app.launchArguments = ["-demo", "-vy", "fornyelse"]
         app.launch()

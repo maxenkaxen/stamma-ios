@@ -21,13 +21,14 @@ struct StammaWidgets: WidgetBundle {
 /// Ett knippe rymmer tio. Resten ligger i ett eget.
 struct TripControls: WidgetBundle {
     var body: some Widget {
+        FlightIsland()
         IslandControl()
         CardsControl()
         HomewardControl()
     }
 }
 
-private enum Ink {
+enum Ink {
     static let clay = Color(red: 0.855, green: 0.467, blue: 0.337)
     static let dark = Color(red: 0.059, green: 0.059, blue: 0.055)
     static let muted = Color(red: 0.369, green: 0.365, blue: 0.349)
@@ -118,7 +119,7 @@ private struct LockCard: View {
 }
 
 /// Figuren i miniatyr. Ön får inte rita fritt, så varje steg av öglan är en egen bild som visas i sin tur, se `Blink`.
-private struct MiniFigure: View {
+struct MiniFigure: View {
     @Environment(\.isLuminanceReduced) private var dimmed
     @Environment(\.accessibilityReduceMotion) private var calm
     let since: Date

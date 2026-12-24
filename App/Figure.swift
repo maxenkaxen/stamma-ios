@@ -249,6 +249,16 @@ enum FigurePainter {
         }
     }
 
+    /// Där strecket börjar, räknat från mitten.
+    static func end(r: Double, s: FigureMotion) -> CGPoint {
+        let half: Double = r * mix(0.6, 0.74, s.energy)
+        let tall: Double = r * 0.17 * (1 - 0.45 * s.sleep)
+        let angle: Double = -half / (r * 0.92) * 2 * Double.pi - s.phase
+        let rest: Double = r * 0.075 - tall * (1 - cos(angle)) / 2 + r * 0.012 * sin(-half / r * 9 + 1.3)
+        let curl = Curl.point(-half, r: r, half: half, turn: s.turn)
+        return CGPoint(x: mix(-half, Double(curl.x), s.energy), y: mix(rest, Double(curl.y), s.energy))
+    }
+
     private static func bars(in context: inout GraphicsContext, r: Double, s: FigureMotion) {
         let count = 13
         let width: Double = r * 0.052
