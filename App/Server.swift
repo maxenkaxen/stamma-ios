@@ -92,7 +92,12 @@ extension Server {
     func pace(_ rows: [Pace.Row]) async { _ = try? await load("POST", "/api/matt", ["rader": rows.map { ["vad": $0.vad, "ms": $0.ms] }]) }
 
     /// En ensam bild skickas som den är. Som text i JSON blir den en tredjedel större.
+    /// Ren text kvitteras på en gång. Dröjer det är linan troligen död, och samma meddelande kan skickas om utan att det kommer två gånger.
     func send(_ item: Outgoing) async throws -> Message {
+        guard item.draft.attached > 0 else {
+            let data = try await load("POST", "/api/threads/\(item.thread)/messages", item.body, patience: min(60, 10 + Double(item.tries) * 10))
+            return try JSONDecoder().decode(MessageReply.self, from: data).message
+        }
         guard item.draft.photos.count == 1, item.draft.files.isEmpty, let photo = item.draft.photos.first?.data,
               let about = try? JSONSerialization.data(withJSONObject: item.about), about.count < 4000 else { return try await send(item.thread, item.body) }
         var sending = request("POST", "/api/threads/\(item.thread)/messages")
@@ -237,12 +242,12 @@ extension Server {
 
     // MARK: Strömmar
 
-    func stream(_ method: String, _ path: String, _ body: [String: Any]? = nil) async throws -> URLSession.AsyncBytes {
+    /// Servern hör av sig minst var 20:e sekund, och var åttonde på händelserna. Är det tyst längre är linjen död.
+    func stream(_ method: String, _ path: String, _ body: [String: Any]? = nil, patience: TimeInterval = 45) async throws -> URLSession.AsyncBytes {
         let bytes: URLSession.AsyncBytes
         let response: URLResponse
-        // Servern hör av sig var 20:e sekund. Är det tyst längre är linjen död.
         var asking = request(method, path, body)
-        asking.timeoutInterval = 45
+        asking.timeoutInterval = patience
         do {
             (bytes, response) = try await Self.line.bytes(for: asking)
         } catch {
