@@ -319,10 +319,10 @@ final class Store {
     }
 
     /// För testerna: en egen server och en egen hylla.
-    init(backend: Backend, shelf: Shelf?) {
+    init(backend: Backend, shelf: Shelf?, demo: Bool = true) {
         self.shelf = shelf
         self.backend = backend
-        isDemo = true
+        isDemo = demo
         mind = Self.real
         restore(shelf?.known(), shelf?.mine())
         follow()
