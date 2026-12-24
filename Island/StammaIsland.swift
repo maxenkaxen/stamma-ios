@@ -22,6 +22,7 @@ struct StammaWidgets: WidgetBundle {
 struct TripControls: WidgetBundle {
     var body: some Widget {
         FlightIsland()
+        TripWidget()
         IslandControl()
         CardsControl()
         HomewardControl()

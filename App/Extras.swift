@@ -5,6 +5,11 @@ import UIKit
 /// Så ser widgetarna ut, och så kommer de på plats.
 struct WidgetPage: View {
     private let board = Board.demo
+    private static let flying: TripNow = {
+        let now = Date().timeIntervalSince1970 * 1000, hour = 3_600_000.0
+        return TripNow(flights: [Flight(id: "exempel", fran: .init(kod: "ARN", ort: "Stockholm", zon: "Europe/Stockholm"), till: .init(kod: "HAN", ort: "Hanoi", zon: "Asia/Ho_Chi_Minh"),
+                                        lyfter: now - 4 * hour, landar: now + 7 * hour)])
+    }()
 
     var body: some View {
         ScrollView {
@@ -18,7 +23,12 @@ struct WidgetPage: View {
                     horizon.aspectRatio(1, contentMode: .fit)
                 }
                 tile { NowFace(board: board, wide: true) }.aspectRatio(2.12, contentMode: .fit)
-                step("Hemskärmen", "Håll fingret på en tom yta, tryck på Redigera, Lägg till widget och sök på Duet. Svara och bocka av utan att öppna appen. Håll på Horisont och tryck på Redigera för att välja material.", "square.grid.2x2").padding(.top, 14)
+                HStack(spacing: 14) {
+                    tile { TripFace(trip: Self.flying, date: Date()) }.aspectRatio(1, contentMode: .fit)
+                    tile { TripFace(trip: .demo, date: Date()) }.aspectRatio(1, contentMode: .fit)
+                }
+                tile { TripFace(trip: .demo, date: Date(), wide: true) }.aspectRatio(2.12, contentMode: .fit)
+                step("Hemskärmen", "Håll fingret på en tom yta, tryck på Redigera, Lägg till widget och sök på Duet. Svara och bocka av utan att öppna appen. Håll på Horisont och tryck på Redigera för att välja material. Resan visar flyget, och på plats klockan hemma och vad dagen har kostat.", "square.grid.2x2").padding(.top, 14)
                 step("Låsskärmen", "Håll fingret på låsskärmen och tryck på Anpassa. Ta bort knappen i hörnet, tryck på plus och välj Duets kamera. Där går det också att ha Duet bredvid klockan.", "lock.iphone")
                 step("Kontrollcenter", "Svep ner från högra hörnet, håll på en tom yta och lägg till Kamera, Prata, Tolken, Räck över, Hitta hem, Skriv eller Ön. De går också att välja till åtgärdsknappen.", "switch.2")
                 step("Dela till Duet", "Tryck på Dela i en annan app och välj Duet. Sidan, bilden eller filen hamnar i tråden du väljer.", "square.and.arrow.up")
