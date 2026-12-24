@@ -71,6 +71,47 @@ struct MessageData: Codable, Equatable {
     var samtal: String?
     /// Rutinen ringer upp i stället för att skriva.
     var ring: Bool?
+    /// Resten av svaret, några korta meningar. Man drar fram dem i punkten.
+    var mer: String?
+    /// Det Duet pekar på i en bild, och adressen till den bilden.
+    var spots: [Spot]?
+    var bild: String?
+    var order: Order?
+    /// Ord i ett svar som har strukits, och vad som är rätt.
+    var struket: [Strike]?
+    /// Orden jag strök, på mitt eget meddelande.
+    var stryk: String?
+    /// Kvällssidans teckningar.
+    var sidor: [Page]?
+    var kamera: Bool?
+
+    /// En ruta i en bild, i tusendelar av bilden.
+    struct Spot: Codable, Equatable {
+        let x: Double
+        let y: Double
+        let w: Double
+        let h: Double
+        let text: String
+        var namn: String?
+        var pris: Double?
+        var kr: Double?
+        /// Öglan ritar en ring här.
+        var tips: Bool?
+    }
+    /// En mening att visa upp, där {} byts mot det man har valt.
+    struct Order: Codable, Equatable {
+        let text: String
+        let valuta: String
+    }
+    struct Strike: Codable, Equatable {
+        let text: String
+        var ratt: String?
+    }
+    struct Page: Codable, Equatable {
+        let bild: String
+        let at: Double
+        let text: String
+    }
 }
 
 /// En fil i samtalet. Adressen saknas tills servern har fått den.
@@ -107,7 +148,7 @@ struct SentFile: Codable, Equatable {
 }
 
 struct Message: Codable, Identifiable, Equatable {
-    enum Kind: String { case text, suggest, draft, choice, doc, thread, error, dator, approve, rutin, kalender, brief }
+    enum Kind: String { case text, suggest, draft, choice, doc, thread, error, dator, approve, rutin, kalender, brief, kvall }
     let id: String
     let threadId: String
     let role: String
@@ -177,6 +218,8 @@ struct Settings: Codable, Equatable {
     var effort = "low"
     struct Night: Codable, Equatable { var on = true }
     var night: Night?
+    /// Kvällssidan med dagens bilder som teckningar.
+    var kvall: Night?
     /// Hur ofta Duet hör av sig själv: av, lugn eller vanlig.
     var initiativ: String?
     /// Tidszonen som serverns klocka går efter. Telefonen bestämmer.
@@ -285,6 +328,8 @@ struct Snapshot: Decodable {
     var fickan: [String]?
     /// Själva dokumenten, så att de finns även när nätet försvinner.
     var fickdokument: [Doc]?
+    /// Det figuren har på sig i dag.
+    var figur: String?
 }
 
 struct ThreadPage: Decodable {
@@ -320,4 +365,23 @@ struct ServerEvent: Decodable {
     var claude: ClaudeMemory?
     var fickan: [String]?
     var samtal: CallInfo?
+    var figur: String?
+    /// Med linjens första hälsning: hela läget och tråden man står i, packat.
+    var paket: String?
+    var packed: Packed?
+
+    struct Packed: Decodable {
+        let state: Snapshot
+        let sida: ThreadPage
+
+        init?(_ text: String) {
+            guard let data = Data(base64Encoded: text), let whole = try? (data as NSData).decompressed(using: .zlib) as Data,
+                  let packed = try? JSONDecoder().decode(Packed.self, from: whole) else { return nil }
+            self = packed
+        }
+        init(state: Snapshot, sida: ThreadPage) {
+            self.state = state
+            self.sida = sida
+        }
+    }
 }

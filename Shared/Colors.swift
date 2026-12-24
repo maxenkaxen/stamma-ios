@@ -68,6 +68,6 @@ enum Look {
         .system(size: scaled(size, style), weight: weight, design: .serif)
     }
 
-    static let spring = Animation.spring(response: 0.42, dampingFraction: 0.78)
-    static let glide = Animation.spring(response: 0.46, dampingFraction: 0.92)
+    static let spring = Animation.spring(response: 0.34, dampingFraction: 0.8)
+    static let glide = Animation.spring(response: 0.38, dampingFraction: 0.92)
 }

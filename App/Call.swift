@@ -44,7 +44,7 @@ extension Server {
         asking.timeoutInterval = 8
         let data: Data
         let response: URLResponse
-        do { (data, response) = try await URLSession.shared.data(for: asking) } catch {
+        do { (data, response) = try await Server.line.data(for: asking) } catch {
             if Task.isCancelled { throw CancellationError() }
             throw ServerError.unreachable
         }
@@ -448,7 +448,7 @@ final class Phone: NSObject {
 
     /// Bara CallKit får slå på ljudet.
     private func waitForAudio() async throws {
-        for _ in 0..<60 where !audioOn { try await Task.sleep(for: .milliseconds(100)) }
+        for _ in 0..<240 where !audioOn { try await Task.sleep(for: .milliseconds(25)) }
         try Task.checkCancellation()
         guard audioOn else { throw Ear.Problem.unavailable }
     }
@@ -502,7 +502,7 @@ final class Phone: NSObject {
         var sound = Self.clock
         defer { status = nil }
         while !Task.isCancelled {
-            do { try await Task.sleep(for: .milliseconds(80)) } catch { return .lost }
+            do { try await Task.sleep(for: .milliseconds(40)) } catch { return .lost }
             if status != line.status { status = line.status }
             // Bröts linjen mitt i en mening är halva meningen värre än ingen.
             let next = Mouth.sentences(String(line.text.dropFirst(count)), all: line.done && !line.lost)
@@ -512,7 +512,7 @@ final class Phone: NSObject {
             }
             hearSelf()
             sure = echo.isPerson(ear.words, open: loud) ? sure + 1 : 0
-            if sure >= 2 {
+            if sure >= 3 {
                 hush()
                 return line.lost ? .lost : .cut
             }
@@ -591,7 +591,7 @@ final class Phone: NSObject {
         var asked = false
         var falls = 0
         while !Task.isCancelled {
-            do { try await Task.sleep(for: .milliseconds(90)) } catch { return nil }
+            do { try await Task.sleep(for: .milliseconds(40)) } catch { return nil }
             hearSelf()
             let now = Self.clock
             let text = yours
@@ -601,7 +601,7 @@ final class Phone: NSObject {
             let long = began.map { now - $0 > 55 } ?? false
             let paused = silence.ready(text, level: muted ? 0 : audio.ear.value, at: now - start)
             if paused || (!text.isEmpty && (ear.ended || long)) {
-                let heard = await ear.take()
+                let heard = await ear.take(settled: paused)
                 let said = (kept + echo.person(heard, overlap: overlap, open: loud)).joined(separator: " ")
                 guard !Task.isCancelled else { return nil }
                 kept = []

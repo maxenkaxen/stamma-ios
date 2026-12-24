@@ -1,0 +1,58 @@
+import Foundation
+
+/// Påhittat till skärmbilderna: en meny som inte finns, en kväll som inte har hänt.
+enum DemoScenes {
+    static let arguments = ProcessInfo.processInfo.arguments
+    static var points: Bool { arguments.contains("peka") }
+    static var wear: String? { arguments.firstIndex(of: "-figur").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil } }
+
+    static func picture(_ path: String) -> Data? {
+        let name = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+        guard name == "prov-meny" || name.hasPrefix("horisont-") else { return nil }
+        return Bundle.main.url(forResource: name, withExtension: "jpg").flatMap { try? Data(contentsOf: $0) }
+    }
+
+    static let menu: [MessageData.Spot] = [
+        .init(x: 215, y: 163, w: 564, h: 54, text: "Nudelsoppa med tunt skivat nötkött", namn: "Phở bò tái", pris: 65000, kr: 23),
+        .init(x: 210, y: 203, w: 572, h: 52, text: "Mild nudelsoppa med kyckling", namn: "Phở gà", pris: 60000, kr: 22),
+        .init(x: 206, y: 245, w: 580, h: 49, text: "Grillat fläsk, risnudlar och söt lag", namn: "Bún chả Hà Nội", pris: 70000, kr: 25),
+        .init(x: 201, y: 288, w: 588, h: 47, text: "Stark nudelsoppa med nöt och fläsk", namn: "Bún bò Huế (cay)", pris: 75000, kr: 27),
+        .init(x: 196, y: 332, w: 597, h: 45, text: "Wokad kyckling med citrongräs och chili", namn: "Gà xào sả ớt", pris: 95000, kr: 34),
+        .init(x: 191, y: 378, w: 606, h: 42, text: "Fisk kokt i kola i lergryta", namn: "Cá kho tộ", pris: 120000, kr: 43),
+        .init(x: 186, y: 425, w: 615, h: 39, text: "Vattenspenat med vitlök", namn: "Rau muống xào tỏi", pris: 45000, kr: 16),
+        .init(x: 181, y: 474, w: 624, h: 36, text: "Friterad tofu med citrongräs", namn: "Đậu hũ chiên sả", pris: 50000, kr: 18),
+        .init(x: 175, y: 524, w: 634, h: 33, text: "Friterade vårrullar, fyra stycken", namn: "Nem rán (4 cái)", pris: 55000, kr: 20),
+        .init(x: 170, y: 575, w: 644, h: 34, text: "Färska rullar med räkor", namn: "Gỏi cuốn tôm", pris: 60000, kr: 22),
+        .init(x: 164, y: 624, w: 654, h: 39, text: "Kokt ris", namn: "Cơm trắng", pris: 10000, kr: 4),
+        .init(x: 158, y: 674, w: 665, h: 46, text: "Lokal lager", namn: "Bia Hà Nội", pris: 25000, kr: 9),
+        .init(x: 152, y: 726, w: 676, h: 52, text: "Iste", namn: "Trà đá", pris: 5000, kr: 2),
+        .init(x: 145, y: 780, w: 688, h: 59, text: "Iskaffe med söt mjölk", namn: "Cà phê sữa đá", pris: 35000, kr: 13),
+    ]
+
+    static let menuText = "En vanlig matbar i Hanoi, och **Bún chả** är det säkra kortet här."
+    static let menuMore = "Priserna är i tusental dong. Räkna med ungefär 60 kr för två rätter och varsin öl. Grönsakerna är sköljda i kranvatten, så ta hellre de wokade."
+
+    /// Frågar man vad som inte är starkt ringas två rader in.
+    static func mild(_ bild: String?) -> MessageData {
+        var data = MessageData()
+        data.bild = bild
+        data.spots = menu.filter { ["Phở gà", "Bún chả Hà Nội"].contains($0.namn) }.map { spot in
+            var spot = spot
+            spot.tips = true
+            return spot
+        }
+        data.order = .init(text: "Cho tôi xin {}, không cay. Cảm ơn!", valuta: "₫")
+        return data
+    }
+
+    static func evening(_ now: Double) -> MessageData {
+        var data = MessageData()
+        data.title = "Löv, is och en meny"
+        data.sidor = [
+            .init(bild: "/api/files/horisont-lov.jpg", at: now - 9 * 3_600_000, text: "Bladet du hittade vid kaffet. Nätet är vattenledningar, och går en gren av hittar vattnet en annan väg."),
+            .init(bild: "/api/files/horisont-frost.jpg", at: now - 6 * 3_600_000, text: "Is på fönstret till rummet. Den växer i samma mönster som bladet, fast ingen har bett den."),
+            .init(bild: "/api/files/prov-meny.jpg", at: now - 2 * 3_600_000, text: "Middagen. Du tog Bún chả och ångrade ingenting."),
+        ]
+        return data
+    }
+}

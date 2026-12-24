@@ -49,9 +49,25 @@ struct WindowStyle: UIViewRepresentable {
 
 @MainActor
 enum Haptics {
-    static func tap() { UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.7) }
-    static func hold() { UIImpactFeedbackGenerator(style: .medium).impactOccurred(intensity: 0.8) }
-    static func landed() { UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.6) }
+    private static let light = UIImpactFeedbackGenerator(style: .light)
+    private static let medium = UIImpactFeedbackGenerator(style: .medium)
+    private static let soft = UIImpactFeedbackGenerator(style: .soft)
+    private static let notch = UISelectionFeedbackGenerator()
+
+    /// Motorn hålls varm till nästa gång, så att trycket känns i samma stund som fingret.
+    private static func hit(_ motor: UIImpactFeedbackGenerator, _ force: CGFloat) {
+        motor.impactOccurred(intensity: force)
+        motor.prepare()
+    }
+
+    static func tap() { hit(light, 0.7) }
+    static func hold() { hit(medium, 0.8) }
+    /// En hake till, när man drar i något.
+    static func step() {
+        notch.selectionChanged()
+        notch.prepare()
+    }
+    static func landed() { hit(soft, 0.6) }
     /// Ett ja: ett tydligt tryck och ett mjukare efter, som en stämpel.
     static func yes() {
         UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.75)
@@ -69,7 +85,7 @@ struct Press: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1)
-            .animation(Look.spring, value: configuration.isPressed)
+            .animation(configuration.isPressed ? .easeOut(duration: 0.08) : Look.spring, value: configuration.isPressed)
     }
 }
 
@@ -237,10 +253,29 @@ enum Clock {
         if calendar.isDateInToday(day) { return "Idag" }
         if calendar.isDateInYesterday(day) { return "Igår" }
         let days = calendar.dateComponents([.day], from: day, to: Date()).day ?? 0
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "sv_SE")
-        format.dateFormat = days < 6 ? "EEEE" : "d MMMM"
-        let text = format.string(from: day)
+        return written(day, days < 6 ? "EEEE" : "d MMMM")
+    }
+
+    /// Fredag 25 december
+    static func long(_ ms: Double) -> String { written(date(ms), "EEEE d MMMM") }
+
+    /// Att skapa en formaterare är dyrt, och varje rad i samtalet frågar efter en.
+    nonisolated(unsafe) private static var formats: [String: DateFormatter] = [:]
+    private static let lock = NSLock()
+
+    private static func written(_ day: Date, _ pattern: String) -> String {
+        let text = lock.withLock {
+            let format = formats[pattern] ?? {
+                let new = DateFormatter()
+                new.locale = Locale(identifier: "sv_SE")
+                new.dateFormat = pattern
+                formats[pattern] = new
+                return new
+            }()
+            // På resa byter telefonen tidszon.
+            format.timeZone = .current
+            return format.string(from: day)
+        }
         return text.prefix(1).uppercased() + String(text.dropFirst())
     }
 

@@ -23,6 +23,7 @@ final class Demo: Backend {
     private var viewers: [UUID: AsyncThrowingStream<Data, Error>.Continuation] = [:]
     private var running: [String: Task<Void, Never>] = [:]
     private var count = 0
+    private var sentPictures: [String: Data] = [:]
     private var page = DemoPage()
     private var house = HomeState(dator: .init(ip: "192.0.2.10", mac: "02:00:00:00:00:01", vaken: true), tv: .init(ip: "192.0.2.11", mac: "02:00:00:00:00:02"), visar: .dator, finns: true)
 
@@ -194,8 +195,39 @@ final class Demo: Backend {
         summarize(id)
     }
 
-    private func reply(_ id: String, _ text: String) async throws {
-        var message = add(id, .text, "", streaming: true)
+    /// En rad i taget, som när Claude läser menyn uppifrån.
+    private func menu(_ id: String, _ bild: String?) async throws {
+        var data = MessageData()
+        data.bild = bild
+        data.order = .init(text: "Cho tôi xin {}. Cảm ơn!", valuta: "₫")
+        try await reply(id, DemoScenes.menuText)
+        guard var message = messages[id]?.last else { return }
+        for spot in DemoScenes.menu {
+            data.spots = (data.spots ?? []) + [spot]
+            message.data = data
+            change(message)
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        message.data.mer = DemoScenes.menuMore
+        change(message)
+    }
+
+    /// Kvällssidan och punkten, till skärmbilderna.
+    func evening() {
+        let message = add("allt", .kvall, "**Löv, is och en meny**", DemoScenes.evening(Clock.now))
+        listener?.yield(ServerEvent(type: "message", message: message))
+    }
+
+    func short() {
+        add("tal", .text, "När är kalaset?", mine: true)
+        var data = MessageData()
+        data.mer = "Festlokalen är bokad från klockan 16, så ni hinner duka. Talet tar en minut, håll det före tårtan. Farmors syster kommer med tåget 17:40."
+        let message = add("tal", .text, "Kalaset är på torsdag klockan 18, och jag påminner dig dagen innan.", data)
+        listener?.yield(ServerEvent(type: "message", message: message))
+    }
+
+    private func reply(_ id: String, _ text: String, _ data: MessageData = MessageData()) async throws {
+        var message = add(id, .text, "", data, streaming: true)
         listener?.yield(ServerEvent(type: "message", message: message))
         for part in Self.parts(text, 14) {
             message.text += part
@@ -311,7 +343,7 @@ final class Demo: Backend {
     func state() async throws -> Snapshot {
         Snapshot(threads: Array(threads.values), memory: memory, settings: settings, usage: Usage(fiveHour: 0.34, week: 0.52),
                  datorer: machine.map { [$0] }, rutiner: routines, claude: claude,
-                 fickan: fickan, fickdokument: fickan.compactMap { docs[$0] })
+                 fickan: fickan, fickdokument: fickan.compactMap { docs[$0] }, figur: DemoScenes.wear)
     }
 
     func open(_ thread: String, before: Double?) async throws -> ThreadPage {
@@ -355,7 +387,14 @@ final class Demo: Backend {
     func send(_ thread: String, _ body: [String: Any]) async throws -> Message {
         let text = body["text"] as? String ?? ""
         var data = MessageData()
-        data.images = body["images"] as? [String]
+        data.images = (body["images"] as? [String])?.map { image in
+            count += 1
+            let path = "/api/files/visad\(count).jpeg"
+            sentPictures[path] = image.firstIndex(of: ",").flatMap { Data(base64Encoded: String(image[image.index(after: $0)...])) }
+            return path
+        }
+        data.kamera = body["kamera"] as? Bool
+        data.stryk = body["stryk"] as? String
         data.files = (body["files"] as? [[String: Any]])?.map {
             let name = $0["name"] as? String ?? "Fil"
             return SentFile(name: name, url: "/api/files/demo.pdf", size: (($0["data"] as? String)?.count ?? 0) * 3 / 4, sort: SentFile.sort(of: name))
@@ -365,6 +404,25 @@ final class Demo: Backend {
         if threads[thread]?.title == "Ny tråd" { threads[thread]?.title = String(text.prefix(32)) }
         threads[thread]?.updatedAt = message.at
         listener?.yield(ServerEvent(type: "message", message: message))
+        if let wrong = data.stryk {
+            if var old = messages[thread]?.first(where: { $0.id == data.replyTo }) {
+                old.data.struket = (old.data.struket ?? []) + [.init(text: wrong, ratt: text)]
+                change(old)
+            }
+            run(thread) { [self] in
+                try await reply(thread, text.isEmpty ? "Struket. Då räknar jag inte med det." : "Då är det \(text). Jag har flyttat påminnelsen också.")
+            }
+            return message
+        }
+        if body["kamera"] as? Bool == true, DemoScenes.points {
+            let bild = data.images?.first ?? messages[thread]?.first { $0.id == data.replyTo }?.data.images?.first
+            run(thread) { [self] in
+                if text.isEmpty { try await menu(thread, bild) } else {
+                    try await reply(thread, "Soppan med kyckling och det grillade fläsket är milda. Jag har skrivit att det inte ska vara starkt.", DemoScenes.mild(bild))
+                }
+            }
+            return message
+        }
         if body["kamera"] as? Bool == true {
             run(thread) { [self] in
                 try await reply(thread, "**Ett blad i närbild.** Det vita nätet är bladets vattenledningar. Går en gren av, hittar vattnet en annan väg, precis som i ett vägnät. Färgen är påhittad, blad är nästan aldrig så här blå.")
@@ -464,7 +522,10 @@ final class Demo: Backend {
         claude = name.map { ClaudeMemory(at: Clock.now, files: [$0]) }
         return claude
     }
-    func file(_ path: String) async throws -> Data { path.hasSuffix(".pdf") ? DemoPage.ticket() : page.jpeg() }
+    func file(_ path: String) async throws -> Data {
+        if let own = sentPictures[path] ?? DemoScenes.picture(path) { return own }
+        return path.hasSuffix(".pdf") ? DemoPage.ticket() : page.jpeg()
+    }
 
     // MARK: Webbläsaren
 

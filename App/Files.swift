@@ -104,9 +104,7 @@ extension Store {
     /// En bild eller fil från servern. Det som har hämtats en gång finns kvar i telefonen.
     func fetch(_ path: String) async -> Data? {
         let current = session
-        if path.hasPrefix("data:"), let comma = path.firstIndex(of: ",") {
-            return Data(base64Encoded: String(path[path.index(after: comma)...]))
-        }
+        if path.hasPrefix(OwnPictures.mark) { return OwnPictures.data(path) }
         guard path.hasPrefix("/api/files/") else { return nil }
         if !isDemo, let kept = await PictureShelf.load(path) { return kept }
         guard current == session, let data = try? await backend?.file(path), current == session else { return nil }

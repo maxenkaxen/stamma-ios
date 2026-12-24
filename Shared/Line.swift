@@ -19,6 +19,32 @@ struct Server: Codable, Equatable {
     let base: URL
     let token: String
 
+    /// En enda linje för allt. Servern pratar HTTP/2, så ett meddelande åker på linjen som redan är öppen för händelserna
+    /// i stället för att vänta på en ny. På långt håll är det en halv sekund.
+    static var line: URLSession { lock.withLock { open } }
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var open = make()
+
+    /// Efter ett nätbyte eller en stund i bakgrunden kan den gamla linjen vara död utan att det märks.
+    /// Då är det snabbare att börja på en ny än att vänta på att den gamla ger upp.
+    static func renew() {
+        let old = lock.withLock {
+            let old = open
+            open = make()
+            return old
+        }
+        old.finishTasksAndInvalidate()
+    }
+
+    private static func make() -> URLSession {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 60
+        config.httpMaximumConnectionsPerHost = 8
+        config.urlCache = nil
+        config.networkServiceType = .responsiveData
+        return URLSession(configuration: config)
+    }
+
     func request(_ method: String, _ path: String, _ body: [String: Any]? = nil) -> URLRequest {
         var request = URLRequest(url: URL(string: path, relativeTo: base) ?? base, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method
@@ -43,7 +69,7 @@ struct Server: Codable, Equatable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request(method, path, body))
+            (data, response) = try await Server.line.data(for: request(method, path, body))
         } catch {
             if Task.isCancelled { throw CancellationError() }
             throw ServerError.unreachable
@@ -59,7 +85,7 @@ struct Server: Codable, Equatable {
         asking.timeoutInterval = patience
         let data: Data
         let response: URLResponse
-        do { (data, response) = try await URLSession.shared.data(for: asking) } catch { throw ServerError.unreachable }
+        do { (data, response) = try await Server.line.data(for: asking) } catch { throw ServerError.unreachable }
         try Self.check(response, data)
         return try JSONDecoder().decode(RightNow.self, from: data)
     }

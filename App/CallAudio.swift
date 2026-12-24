@@ -354,12 +354,12 @@ final class CallEar {
         })
     }
 
-    /// Väntar in de sista orden och börjar sedan på nästa replik.
-    func take() async -> [String] {
+    /// Väntar in de sista orden och börjar sedan på nästa replik. Har de redan stått stilla går det fort.
+    func take(settled: Bool = false) async -> [String] {
         let current = turn
         audio.hold()
-        for _ in 0..<24 where current == turn && !ended {
-            do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
+        for _ in 0..<(settled ? 18 : 80) where current == turn && !ended {
+            do { try await Task.sleep(for: .milliseconds(15)) } catch { break }
         }
         guard current == turn else { return [] }
         let said = words
@@ -532,10 +532,7 @@ final class CallMouth {
             var space: Int?
             for index in 0..<limit {
                 if rest[index].isWhitespace { space = index }
-                guard ".!?".contains(rest[index]), rest[index + 1].isWhitespace else { continue }
-                // ”kl. 9” är inte slutet på en mening.
-                if rest[index] == ".", rest[..<index].reversed().prefix(while: { !$0.isWhitespace }).count < 4 { continue }
-                end = index
+                if Mouth.stops(rest, index) { end = index }
             }
             let cut = end ?? space ?? limit - 1
             out.append(String(rest[...cut]))
@@ -654,7 +651,7 @@ final class CallMouth {
         guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: cloudRate, channels: 1, interleaved: false) else { return false }
         // Lite extra i början, så att ett ryckigt nät inte hörs. Sedan en tjugondels sekund i taget.
         let step = 1_200
-        var lead = 3_600
+        var lead = 1_920
         var need = lead
         var part: [UInt8] = []
         var begun = false

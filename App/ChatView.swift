@@ -34,7 +34,7 @@ struct RootView: View {
         .overlay(alignment: .top) { bannerView }
         .overlay { if store.island, let backend = store.backend { HomeIsland(store: store, backend: backend) } }
         .animation(Look.spring, value: store.banner?.id)
-        .sheet(item: $store.sheet) { sheet in SheetView(store: store, sheet: sheet) }
+        .sheet(item: $store.sheet, onDismiss: { store.closed() }) { sheet in SheetView(store: store, sheet: sheet) }
         .fullScreenCover(isPresented: watching) {
             if let id = store.watching { MachineView(store: store, thread: id) }
         }
@@ -226,11 +226,14 @@ private struct ChatList: View {
     @Binding var held: HeldBubble?
     @State private var place = ScrollPosition(edge: .bottom)
     @State private var far = false
+    /// Först ritas bara det som syns, så att tråden öppnas direkt. Resten kommer strax efter.
+    @State private var whole = false
+    private static let first = 22
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if store.hasOlder.contains(store.at) { olderButton }
+                if whole, store.hasOlder.contains(store.at) { olderButton }
                 rows
                 if store.parted.contains(store.at) { newerButton }
                 if waiting { Quill().padding(.top, 14).transition(.opacity) }
@@ -252,7 +255,12 @@ private struct ChatList: View {
         } action: { _, now in
             far = now
         }
-        .onChange(of: store.spot) { if let row = store.spot { withAnimation(Look.glide) { place.scrollTo(id: row, anchor: .center) } } }
+        .task {
+            // Inte mitt i hälsningen, för då skulle figuren hacka.
+            try? await Task.sleep(for: .milliseconds(store.greeting ? 1500 : 400))
+            whole = true
+        }
+        .onChange(of: store.spot) { if let row = store.spot { find(row) } }
         // Dagens morgonsida läser man uppifrån.
         .onChange(of: morning, initial: true) { if let morning { place.scrollTo(id: morning, anchor: .top) } }
         .onChange(of: store.sent) { withAnimation(Look.glide) { place.scrollTo(edge: .bottom) } }
@@ -263,15 +271,26 @@ private struct ChatList: View {
 
     @ViewBuilder private var rows: some View {
         let list = store.list ?? []
-        ForEach(Array(list.enumerated()), id: \.element.row) { index, message in
+        let start = whole ? 0 : max(0, list.count - Self.first)
+        ForEach(Array(list.enumerated())[start...], id: \.element.row) { index, message in
             let before = index > 0 ? list[index - 1] : nil
-            MessageRow(store: store, message: message, before: before, held: $held)
+            // Bara raden som ändras ritas om, även när ett svar växer fram ord för ord.
+            MessageRow(store: store, message: message, before: before, held: $held).equatable()
+        }
+    }
+
+    private func find(_ row: String) {
+        guard !whole else { return withAnimation(Look.glide) { place.scrollTo(id: row, anchor: .center) } }
+        whole = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(50))
+            withAnimation(Look.glide) { place.scrollTo(id: row, anchor: .center) }
         }
     }
 
     /// Raden med dagens morgonsida, så länge inget har hänt efter den.
     private var morning: String? {
-        guard let list = store.list, let index = list.lastIndex(where: { $0.sort == .brief }) else { return nil }
+        guard let list = store.list, let index = list.lastIndex(where: { $0.sort == .brief || $0.sort == .kvall }) else { return nil }
         let page = list[index]
         guard Calendar.current.isDateInToday(Clock.date(page.at)), list[(index + 1)...].allSatisfy({ $0.sort == .suggest }) else { return nil }
         return page.row
@@ -376,7 +395,7 @@ private struct MainFace: View {
                 store.talking = true
             } label: {
                 // Under hälsningen, och när ön är framme, är den stora figuren den enda.
-                ZStack { if !store.greeting, !store.island { Figure(mode: store.face, size: Greeting.small, shared: motion) } }
+                ZStack { if !store.greeting, !store.island { Figure(mode: store.face, size: Greeting.small, shared: motion, wear: store.figur) } }
                     .frame(width: 64, height: 64)
                     .contentShape(.circle)
             }
@@ -387,6 +406,17 @@ private struct MainFace: View {
             .accessibilityValue(news)
             .accessibilityAction(named: "Öppna menyn") { store.menuOpen = true }
             .accessibilityAction(named: "Inställningar") { store.sheet = .settings }
+            // Puttar man på hatten glider den ner över solen.
+            .overlay(alignment: .top) {
+                if store.figur != nil, !store.greeting {
+                    Color.clear.frame(width: 44, height: 24).contentShape(.rect)
+                        .onTapGesture {
+                            Haptics.tap()
+                            motion.poke()
+                        }
+                        .accessibilityHidden(true)
+                }
+            }
             if busy {
                 Text(store.here?.status ?? "Tänker")
                     .font(Look.sans(13, .medium, relativeTo: .footnote))

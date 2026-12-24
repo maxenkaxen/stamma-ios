@@ -2,7 +2,9 @@ import SwiftUI
 import UIKit
 
 /// En rad i samtalet: tid, citat, bilder, bubbla eller kort, och reaktion.
-struct MessageRow: View {
+struct MessageRow: View, Equatable {
+    nonisolated static func == (a: MessageRow, b: MessageRow) -> Bool { a.message == b.message && a.before == b.before }
+
     let store: Store
     let message: Message
     let before: Message?
@@ -27,7 +29,7 @@ struct MessageRow: View {
                 .accessibilityLabel("Rutinen " + routine)
         } else if !hidden {
             VStack(alignment: message.mine ? .trailing : .leading, spacing: 0) {
-                if gap, message.sort != .brief { stamp }
+                if gap, message.sort != .brief, message.sort != .kvall { stamp }
                 if message.data.samtal != nil, message.data.samtal != before?.data.samtal { CallDivider(store: store, message: message) }
                 quote
                 content
@@ -44,7 +46,7 @@ struct MessageRow: View {
     }
 
     private var top: CGFloat {
-        if gap { return message.sort == .brief ? 16 : 0 }
+        if gap { return message.sort == .brief || message.sort == .kvall ? 16 : 0 }
         return before?.role == message.role ? 8 : 18
     }
 
@@ -58,8 +60,9 @@ struct MessageRow: View {
     }
 
     @ViewBuilder private var quote: some View {
-        if let id = message.data.replyTo, let old = store.messages[message.threadId]?.first(where: { $0.id == id }) {
-            Label(DocText.plain(old.text, limit: 60), systemImage: "arrowshape.turn.up.left")
+        // Under bilden och efter ett streck syns det redan vad det gäller.
+        if message.data.stryk == nil, !store.looking, let id = message.data.replyTo, let old = store.messages[message.threadId]?.first(where: { $0.id == id }) {
+            Label(old.short(60), systemImage: "arrowshape.turn.up.left")
                 .font(Look.sans(13.5, relativeTo: .footnote))
                 .foregroundStyle(Look.faint)
                 .lineLimit(1)
@@ -98,6 +101,7 @@ struct MessageRow: View {
         case .rutin: RoutineCard(store: store, message: message)
         case .kalender: CalendarCard(store: store, message: message)
         case .brief: MorningPage(store: store, message: message)
+        case .kvall: EveningPage(store: store, message: message)
         }
     }
 }
@@ -126,7 +130,32 @@ private struct Entrance: ViewModifier {
 
 // MARK: Bubblor
 
+extension Message {
+    /// Vad meddelandet handlar om, på en rad.
+    func short(_ limit: Int) -> String {
+        let plain = DocText.plain(text, limit: limit)
+        if !plain.isEmpty { return plain }
+        if let images = data.images, !images.isEmpty { return images.count == 1 ? "Bilden" : "Bilderna" }
+        return data.files?.first?.name ?? data.stryk ?? ""
+    }
+}
+
 enum BubbleText {
+    private final class Kept { let text: AttributedString; init(_ text: AttributedString) { self.text = text } }
+    nonisolated(unsafe) private static let kept: NSCache<NSString, Kept> = {
+        let cache = NSCache<NSString, Kept>()
+        cache.countLimit = 400
+        return cache
+    }()
+
+    /// Färdiga svar ritas om ofta men ändras aldrig, så de tolkas bara en gång.
+    static func whole(_ text: String) -> AttributedString {
+        if let known = kept.object(forKey: text as NSString) { return known.text }
+        let made = make(text)
+        kept.setObject(Kept(made), forKey: text as NSString)
+        return made
+    }
+
     /// Fet, länkar och enkla listor. Listorna får punkter och ett litet avstånd.
     static func make(_ text: String) -> AttributedString {
         let lines = text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
@@ -172,25 +201,66 @@ struct Bubble: View {
     let mine: Bool
     /// Fjädern står vid sista ordet.
     var writing = false
+    var dot: Dot?
+    /// Strecket man drar just nu, och var orden ligger.
+    var trail: StrikeTrail?
+    var words: WordBox?
+
+    /// Punkten sist i ett svar som det finns mer av.
+    struct Dot {
+        let full: Bool
+        let finger: CGPoint?
+        let moved: (_ from: CGPoint, _ to: CGPoint, _ screen: CGPoint) -> Void
+        let ended: (_ whole: Bool) -> Void
+    }
+
+    /// Punkten får plats som om den vore ett sista ord.
+    private static let room: AttributedString = {
+        var room = AttributedString("\u{00A0}m")
+        room.swiftUI.foregroundColor = .clear
+        return room
+    }()
+
+    private var shown: Text {
+        let whole = dot == nil ? text : text + Self.room
+        return trail == nil ? Text(whole) : Strikes.marked(whole)
+    }
 
     var body: some View {
-        Text(text)
+        shown
             .font(Look.sans(17))
             .lineSpacing(2)
             .foregroundStyle(Look.ink)
             .tint(Look.blue)
             .fixedSize(horizontal: false, vertical: true)
+            .accessibilityLabel(dot == nil && trail == nil ? shown : Text(text))
             .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
                 GeometryReader { area in
+                    if let trail, let words {
+                        let _ = words.keep(Strikes.find(layouts, area))
+                        StrikeLine(words: words.under(trail), trail: trail)
+                            .stroke(Look.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                            .allowsHitTesting(false)
+                    }
+                    if let dot, let end = Self.end(layouts, area) {
+                        let home = CGPoint(x: end.x - 7.4, y: end.y - 5.4)
+                        // Platsen på skärmen behövs bara när någon drar. Annars räknas den om vid varje rullning.
+                        let corner: CGPoint = dot.finger == nil ? .zero : area.frame(in: .global).origin
+                        PullDot(full: dot.full, home: CGPoint(x: corner.x + home.x, y: corner.y + home.y), finger: dot.finger)
+                            .contentShape(.circle)
+                            .gesture(FingerDrag(kind: .hold, moved: dot.moved, ended: dot.ended))
+                            .position(home)
+                            .accessibilityHidden(true)
+                    }
                     if writing, let end = Self.end(layouts, area) {
                         QuillTip()
                             .offset(x: end.x - QuillTip.nib.x + 3, y: end.y - QuillTip.nib.y + 1)
                             .animation(.spring(response: 0.13, dampingFraction: 0.9), value: end)
                             // Den lyfter från pappret när allt är skrivet.
                             .transition(.asymmetric(insertion: .opacity, removal: .offset(x: 14, y: -20).combined(with: .opacity)))
+                            .allowsHitTesting(false)
                     }
                 }
-                .allowsHitTesting(false)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -213,12 +283,23 @@ private struct TextRow: View {
     @State private var reveal: Reveal
     @State private var pressed = false
     @State private var frame = FrameBox()
+    @State private var pull: Pull
+    /// Fingret på punkten, och hur många meningar som var framme när det kom dit.
+    @State private var finger: CGPoint?
+    @State private var base = 0
+    @State private var moved = false
+    @State private var trail: StrikeTrail?
+    @State private var words = WordBox()
+    @Environment(\.accessibilityReduceMotion) private var calm
 
     init(store: Store, message: Message, held: Binding<HeldBubble?>) {
         self.store = store
         self.message = message
         _held = held
         _reveal = State(initialValue: Reveal(streaming: message.streaming))
+        let out = store.pulled[message.id] ?? 0
+        let stops = out > 0 ? message.data.mer.map(Pull.stops) ?? [] : []
+        _pull = State(initialValue: Pull(out > 0 && !stops.isEmpty ? stops[min(out, stops.count) - 1] : 0))
     }
 
     private var goal: Reveal.Goal { Reveal.Goal(count: message.text.count, streaming: message.streaming) }
@@ -228,7 +309,8 @@ private struct TextRow: View {
         VStack(alignment: .trailing, spacing: 6) {
             if let images = message.data.images, !images.isEmpty { SentPictures(store: store, paths: images) }
             if let files = message.data.files, !files.isEmpty { SentFiles(store: store, message: message, files: files) }
-            if !message.text.isEmpty, reveal.shown > 0 { bubble }
+            if !message.text.isEmpty || message.data.stryk != nil, reveal.shown > 0 { bubble }
+            if let spots = message.data.spots, !spots.isEmpty, message.data.bild != nil, !message.streaming, !store.looking { shower }
             // Bara det som inte har fått sitt riktiga id kan vara på väg.
             if message.mine, message.id == message.clientId, let journey = store.journey(message.id) {
                 JourneyLine(store: store, row: message.id, journey: journey)
@@ -241,20 +323,110 @@ private struct TextRow: View {
     /// Fjädern hinner fram till sista ordet innan den lyfter.
     private var writing: Bool { !message.mine && reveal.shown != Int.max && reveal.wet > Reveal.damp - 8 }
 
+    private var ink: AttributedString {
+        if message.mine { return Strikes.mine(message) }
+        guard reveal.shown == Int.max else { return BubbleText.wet(BubbleText.make(BubbleText.cut(message.text, reveal.shown)), reveal.wet) }
+        let extra = message.data.mer.map { BubbleText.cut($0, pull.drawn) } ?? ""
+        let text = BubbleText.whole(message.text + (extra.isEmpty ? "" : " " + extra))
+        return Strikes.mark(pull.wet > 0 ? BubbleText.wet(text, pull.wet) : text, message.data.struket)
+    }
+
+    // MARK: Punkten
+
+    private var dot: Bubble.Dot? {
+        guard !message.mine, reveal.shown == Int.max, let mer = message.data.mer, !mer.isEmpty else { return nil }
+        let count = Pull.stops(mer).count
+        return Bubble.Dot(full: (store.pulled[message.id] ?? 0) >= count, finger: finger) { from, to, screen in
+            if finger == nil {
+                base = store.pulled[message.id] ?? 0
+                moved = false
+            }
+            finger = screen
+            let way: CGFloat = (to.x - from.x) + (to.y - from.y)
+            if abs(way) > 8 { moved = true }
+            if moved { draw(min(count, max(0, base + Int((way / 30).rounded())))) }
+        } ended: { whole in
+            // Ett tryck utan att dra tar fram allt, eller viker undan det.
+            if whole, !moved { draw(base == count ? 0 : count) }
+            finger = nil
+        }
+    }
+
+    private func draw(_ count: Int) {
+        guard let mer = message.data.mer, count != store.pulled[message.id] ?? 0 else { return }
+        Haptics.step()
+        store.pulled[message.id] = count
+        let stops = Pull.stops(mer)
+        pull.go(to: count == 0 ? 0 : stops[min(count, stops.count) - 1], calm: calm)
+    }
+
+    // MARK: Strecket
+
+    /// Bara det Duet har skrivit klart går att stryka i.
+    private var stroke: FingerDrag {
+        FingerDrag(kind: .across, on: !message.mine && !message.streaming && reveal.shown == Int.max && !store.looking) { from, to, _ in
+            if trail == nil { Haptics.tap() }
+            trail = StrikeTrail(from: from, to: to)
+        } ended: { whole in
+            if whole, let trail {
+                let phrase = Strikes.phrase(ink, words.under(trail).map(\.index))
+                if phrase.count > 1 {
+                    Haptics.yes()
+                    store.strike(phrase, in: message)
+                }
+            }
+            trail = nil
+        }
+    }
+
+    private var shower: some View {
+        Button {
+            Haptics.tap()
+            store.point(at: message)
+        } label: {
+            Label("Visa i bilden", systemImage: "viewfinder")
+                .font(Look.sans(14.5, .medium, relativeTo: .subheadline))
+                .foregroundStyle(Look.accentText)
+                .padding(.horizontal, 6)
+                .frame(maxWidth: 312, minHeight: 36, alignment: .leading)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Meddelandet så som det syns, med det som är framdraget.
+    private var seen: Message {
+        guard let mer = message.data.mer, pull.drawn > 0 else { return message }
+        var seen = message
+        seen.text += " " + mer.prefix(pull.drawn)
+        return seen
+    }
+
     private var bubble: some View {
-        let text = reveal.shown == Int.max ? message.text : BubbleText.cut(message.text, reveal.shown)
-        let ink = BubbleText.make(text)
-        return Bubble(text: message.mine || reveal.shown == Int.max ? ink : BubbleText.wet(ink, reveal.wet), mine: message.mine, writing: writing)
+        Bubble(text: ink, mine: message.mine, writing: writing, dot: dot, trail: trail, words: words)
             .scaleEffect(pressed ? 0.97 : 1)
             .animation(Look.spring, value: pressed)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame.value = $0 }
+            // Mäts bara medan man håller. Annars räknas varje bubbla om vid varje rullning.
+            .background { if pressed { Color.clear.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame.value = $0 } } }
             .onLongPressGesture(minimumDuration: 0.38, maximumDistance: 10) {
+                guard finger == nil, trail == nil else { return }
                 Haptics.hold()
-                held = HeldBubble(message: message, frame: frame.value)
+                held = HeldBubble(message: seen, frame: frame.value)
             } onPressingChanged: { pressed = $0 }
+            .gesture(stroke)
             .animation(Look.spring, value: writing)
             .frame(maxWidth: 312, alignment: message.mine ? .trailing : .leading)
-            .accessibilityAction(named: "Fler val") { held = HeldBubble(message: message, frame: frame.value) }
+            .accessibilityAction(named: "Fler val") {
+                pressed = true
+                Task {
+                    try? await Task.sleep(for: .milliseconds(80))
+                    pressed = false
+                    held = HeldBubble(message: seen, frame: frame.value)
+                }
+            }
+            .accessibilityActions {
+                if let mer = message.data.mer, (store.pulled[message.id] ?? 0) == 0 { Button("Visa mer") { draw(Pull.stops(mer).count) } }
+            }
     }
 }
 
@@ -314,14 +486,15 @@ final class Reveal {
         guard shown != Int.max, !running else { return }
         running = true
         Task { [weak self] in
-            while let self, self.step(live()) { try? await Task.sleep(for: .milliseconds(42)) }
+            while let self, self.step(live()) { try? await Task.sleep(for: .milliseconds(33)) }
         }
     }
 
     private func step(_ goal: Goal?) -> Bool {
         let left = (goal?.count ?? 0) - shown
         if left > 0 {
-            shown += min(left, max(3, Int(Double(left) * 0.13)))
+            // De första orden står där direkt. Sedan skrivs resten, fortare ju mer som väntar.
+            shown += shown == 0 ? min(left, 14) : min(left, max(4, Int(Double(left) * 0.17)))
             return true
         }
         if goal?.streaming == true { return true }
@@ -368,7 +541,21 @@ struct RemotePicture: View {
         return cache
     }()
 
-    static func clearCache() { cache.removeAllObjects() }
+    static func clearCache() {
+        cache.removeAllObjects()
+        OwnPictures.clear()
+    }
+
+    /// Servern har fått bilden och gett den ett namn. Den finns redan här, så den ska inte hämtas tillbaka.
+    static func move(_ local: String, to path: String, keep: Bool) {
+        if let image = cache.object(forKey: local as NSString) { put(image, path) }
+        guard let data = OwnPictures.data(local) else { return }
+        if keep { PictureShelf.save(data, path) }
+    }
+
+    private static func put(_ image: UIImage, _ path: String) {
+        cache.setObject(image, forKey: path as NSString, cost: Int(image.size.width * image.scale * image.size.height * image.scale) * 4)
+    }
 
     var body: some View {
         Rectangle()
@@ -379,17 +566,19 @@ struct RemotePicture: View {
             .task(id: path) { await load() }
     }
 
+    init(path: String) {
+        self.path = path
+        // Finns den redan ska den synas från första bildrutan.
+        _image = State(initialValue: Self.cache.object(forKey: path as NSString))
+    }
+
     private func load() async {
-        let key = path as NSString
-        if let known = Self.cache.object(forKey: key) {
-            image = known
+        if let known = Self.cache.object(forKey: path as NSString) {
+            if image !== known { image = known }
             return
         }
-        image = nil
         var data: Data?
-        if path.hasPrefix("data:"), let comma = path.firstIndex(of: ",") {
-            data = Data(base64Encoded: String(path[path.index(after: comma)...]))
-        } else if path.hasPrefix("/api/files/") {
+        if path.hasPrefix(OwnPictures.mark) { data = OwnPictures.data(path) } else if path.hasPrefix("/api/files/") {
             let real = !(backend is Demo)
             if real { data = await PictureShelf.load(path) }
             if data == nil {
@@ -400,7 +589,7 @@ struct RemotePicture: View {
         guard let data, !Task.isCancelled,
               let found = await Task.detached(priority: .userInitiated, operation: { FilePick.thumbnail(data, size: 960) }).value,
               !Task.isCancelled else { return }
-        if !path.hasPrefix("data:") { Self.cache.setObject(found, forKey: key, cost: Int(found.size.width * found.size.height) * 4) }
+        Self.put(found, path)
         image = found
     }
 }

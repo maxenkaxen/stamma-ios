@@ -4,19 +4,29 @@ import SwiftUI
 import UIKit
 
 /// Visa Duet något. Man tar en bild, öglan sveper över hela skärmen medan han tittar,
-/// drar ihop sig till figuren och fjädern skriver svaret under.
+/// drar ihop sig till figuren och fjädern skriver svaret under. Sedan kan man trycka i bilden och fråga vidare om den.
 struct LensView: View {
     @Bindable var store: Store
     @State private var lens = Lens()
-    @State private var step = Step.aiming
+    @State private var step: Step
     @State private var shot: Shot?
     @State private var thread = ChatThread.mainID
+    /// Meddelandet med bilden, och den senaste frågan om den.
+    @State private var photoRow: String?
     @State private var row: String?
     @State private var began = Date()
     @State private var landing: Date?
     /// Öglan har blivit figuren på bildens kant.
-    @State private var settled = false
+    @State private var settled: Bool
     @State private var asking = true
+    @State private var basket = Basket()
+    /// Raden man tryckte på senast, när det inte finns något att beställa.
+    @State private var told: Spot?
+    @State private var showing: [String]?
+    @State private var words = ""
+    @State private var keyboard: CGFloat = 0
+    @State private var dictation = Dictation()
+    @FocusState private var typing: Bool
     @State private var ring: Ring?
     @State private var picked: PhotosPickerItem?
     @State private var held: HeldBubble?
@@ -29,18 +39,41 @@ struct LensView: View {
 
     private enum Step { case aiming, looking, answered }
     private struct Ring: Equatable { let id = UUID(); let place: CGPoint }
-    /// Så stor del av skärmen bilden tar när svaret kommer.
-    private static let share: CGFloat = 0.36
 
-    var body: some View {
+    init(store: Store) {
+        self.store = store
+        // Från samtalet: bilden och svaret står redan där.
+        _step = State(initialValue: store.pointed == nil ? .aiming : .answered)
+        _settled = State(initialValue: store.pointed != nil)
+    }
+
+    /// Så stor del av skärmen bilden tar när svaret kommer. Pekar han i den blir den större.
+    private var share: CGFloat { pointing.spots.isEmpty || keyboard > 0 ? 0.36 : 0.5 }
+
+    // Delad i två, så att Xcode hinner typkontrollera den.
+    private var whole: some View {
         GeometryReader { outer in
             let safe = outer.safeAreaInsets
             GeometryReader { inner in stage(inner.size, safe) }.ignoresSafeArea()
         }
+        // Tangentbordet mäts för sig, så att bilden inte hoppar.
+        .ignoresSafeArea(.keyboard)
         .background { Color.black.ignoresSafeArea() }
         .statusBarHidden(step != .answered)
         .onCameraCaptureEvent { event in if event.phase == .ended { shoot() } }
-        .task { await lens.start() }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            let screen: CGFloat = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen.bounds.height }.first ?? frame.maxY
+            withAnimation(Look.glide) { keyboard = max(0, screen - frame.minY) }
+        }
+        .fullScreenCover(isPresented: Binding(get: { showing != nil }, set: { if !$0 { showing = nil } })) {
+            BigText(lines: showing ?? []) { showing = nil }
+        }
+    }
+
+    var body: some View {
+        whole
+        .task { if let message = store.pointed { await open(message) } else { await lens.start() } }
         .task {
             try? await Task.sleep(for: .seconds(2.4))
             withAnimation(.easeOut(duration: 0.7)) { asking = false }
@@ -52,15 +85,17 @@ struct LensView: View {
         .onChange(of: store.watching) { if store.watching != nil { store.looking = false } }
         .onDisappear {
             work?.cancel()
+            dictation.stop()
             lens.stop()
+            store.pointed = nil
         }
     }
 
     private func stage(_ size: CGSize, _ safe: EdgeInsets) -> some View {
         ZStack(alignment: .top) {
             Look.page.opacity(step == .answered ? 1 : 0)
-            // Fjädern börjar skriva när figuren har landat.
-            if settled { answer(size, safe) }
+            // Svaret börjar skrivas medan öglan drar ihop sig, så att man aldrig väntar på en rörelse.
+            if step == .answered { answer(size, safe) }
             picture(size, safe)
             if step != .aiming, !settled { ink(size, safe) }
             if settled { badge.position(home(size, safe)) }
@@ -84,6 +119,9 @@ struct LensView: View {
             } else if !small, lens.phase == .missing, store.isDemo, let sample = Lens.sample { photo(sample) }
             if let ring, step == .aiming { FocusRing().position(ring.place).id(ring.id).allowsHitTesting(false) }
             if let shot { photo(shot.shown).saturation(looking ? 0.6 : 1).transition(.opacity) }
+            if small, let shot, !pointing.spots.isEmpty {
+                PointedPicture(image: shot.upright, pointing: pointing, basket: basket) { choose($0) }.transition(.opacity)
+            }
             Color.black.opacity(looking ? 0.46 : 0).allowsHitTesting(false)
             // Det öglan passerar lyses upp.
             if looking, let shot {
@@ -100,11 +138,31 @@ struct LensView: View {
                 .allowsHitTesting(false)
             }
         }
-        .frame(width: small ? size.width - 32 : size.width, height: small ? size.height * Self.share : size.height)
+        .overlay(alignment: .bottom) { if small { caption } }
+        .frame(width: small ? size.width - 32 : size.width, height: small ? size.height * share : size.height)
         .clipShape(.rect(cornerRadius: small ? 30 : 48))
         .padding(.top, small ? safe.top + 6 : 0)
         .animation(.easeOut(duration: 0.3), value: lens.phase)
+        .animation(Look.glide, value: pointing.spots.isEmpty)
+        .accessibilityElement(children: pointing.spots.isEmpty ? .ignore : .contain)
         .accessibilityLabel(shot == nil ? "Kameran" : "Bilden du tog")
+    }
+
+    /// Vad det är man tryckte på.
+    @ViewBuilder private var caption: some View {
+        if let told {
+            Text(told.story)
+                .font(Look.sans(15, .medium, relativeTo: .callout))
+                .foregroundStyle(Look.ink)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: .rect(cornerRadius: 20))
+                .padding(.horizontal, 18)
+                .padding(.bottom, 40)
+                .id(told.name)
+                .transition(.scale(scale: 0.9).combined(with: .opacity))
+        }
     }
 
     private func photo(_ image: UIImage) -> some View {
@@ -116,7 +174,7 @@ struct LensView: View {
     private func age(_ now: Date) -> Double { calm ? 1.3 : max(0, now.timeIntervalSince(began)) }
 
     private func home(_ size: CGSize, _ safe: EdgeInsets) -> CGPoint {
-        CGPoint(x: size.width / 2, y: safe.top + 6 + size.height * Self.share)
+        CGPoint(x: size.width / 2, y: safe.top + 6 + size.height * share)
     }
 
     private func ink(_ size: CGSize, _ safe: EdgeInsets) -> some View {
@@ -144,23 +202,33 @@ struct LensView: View {
         return talk[(index + 1)...].filter { !$0.mine }
     }
     private var ready: Bool { step == .looking && replies.contains { $0.sort != .text || !$0.text.isEmpty } }
+    private var photo: Message? { photoRow.flatMap { row in talk.last { $0.row == row } } }
+    private var pointing: Pointing {
+        guard let photo, let index = talk.lastIndex(where: { $0.row == photo.row }) else { return Pointing() }
+        return Pointing(talk[(index + 1)...].filter { !$0.mine }, in: photo.data.images)
+    }
 
     private func answer(_ size: CGSize, _ safe: EdgeInsets) -> some View {
-        let rows = replies
         let mine = talk.last { $0.row == row }
+        // Frågar man vidare syns frågan. Första gången är bilden frågan.
+        let rows = (row == photoRow ? [] : [mine].compactMap { $0 }) + replies
+        let panel: CGFloat = pointing.order == nil || basket.items.isEmpty ? 0 : 176
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.row) { index, message in
                     MessageRow(store: store, message: message, before: index > 0 ? rows[index - 1] : mine, held: $held)
                 }
+                if replies.isEmpty, store.threads[thread]?.busy == true { Quill().padding(.top, 14) }
             }
             .padding(.horizontal, 15)
-            .padding(.top, 30)
-            .padding(.bottom, safe.bottom + 96)
+            .padding(.top, 34)
+            .padding(.bottom, max(safe.bottom, keyboard) + 96 + panel)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollIndicators(.hidden)
-        .padding(.top, safe.top + 6 + size.height * Self.share)
+        .scrollDismissesKeyboard(.interactively)
+        .id(row)
+        .padding(.top, safe.top + 6 + size.height * share)
         .transition(.opacity)
     }
 
@@ -187,7 +255,7 @@ struct LensView: View {
             case .answered: after
             }
         }
-        .padding(.bottom, max(safe.bottom, 16) + 8)
+        .padding(.bottom, keyboard > 0 ? keyboard + 8 : max(safe.bottom, 16) + 8)
         // Över kameran är glaset mörkt. När svaret står på sidan följer det appens läge igen.
         .environment(\.colorScheme, step == .answered ? scheme : .dark)
     }
@@ -245,30 +313,58 @@ struct LensView: View {
     }
 
     private var after: some View {
-        HStack(spacing: 12) {
+        VStack(spacing: 10) {
+            if let order = pointing.order, !basket.items.isEmpty, keyboard == 0 {
+                OrderPanel(order: order, basket: basket) { spot, step in
+                    withAnimation(Look.spring) { basket.change(spot, by: step) }
+                } show: {
+                    showing = [basket.sentence(order)]
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            HStack(alignment: .bottom, spacing: 10) {
+                question
+                if keyboard == 0, !dictation.on {
+                    Button { again() } label: {
+                        Figure(mode: .idle, size: 78).frame(width: 52, height: 52).contentShape(.circle)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .accessibilityLabel("Ta en ny bild")
+                    .transition(.scale.combined(with: .opacity))
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    /// Samma fält som i samtalet, men frågan gäller bilden.
+    private var question: some View {
+        let empty = words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let role: MorphKey.Role = dictation.on || empty ? .mic : .send
+        return HStack(alignment: .bottom, spacing: 0) {
+            TextField("Fråga om bilden", text: $words, prompt: Text("Fråga om bilden").foregroundStyle(Look.muted), axis: .vertical)
+                .font(Look.sans(17))
+                .foregroundStyle(Look.ink)
+                .tint(Look.accent)
+                .lineLimit(1...4)
+                .focused($typing)
+                .padding(.vertical, 11)
+                .padding(.leading, 15)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("fraga")
             Button {
                 Haptics.tap()
-                store.looking = false
-                store.writing = true
-            } label: {
-                Text("Fråga mer")
-                    .font(Look.sans(17))
-                    .foregroundStyle(Look.muted)
-                    .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-                    .padding(.leading, 19)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 26))
-            Button { again() } label: {
-                Figure(mode: .idle, size: 78).frame(width: 52, height: 52).contentShape(.circle)
-            }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .circle)
-            .accessibilityLabel("Ta en ny bild")
+                if role == .send { ask() } else { dictate() }
+            } label: { MorphKey(role: role, listening: dictation.on) }
+                .buttonStyle(Press(scale: 0.88))
+                .accessibilityLabel(role == .send ? "Skicka" : dictation.on ? "Sluta diktera" : "Diktera")
+                .accessibilityIdentifier("skicka-fraga")
         }
-        .padding(.horizontal, 24)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .padding(4)
+        .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        .animation(MorphKey.motion, value: role)
     }
 
     private func round(_ kind: GlyphShape.Kind, _ label: String, icon: CGFloat, full: Bool = false, action: @escaping () -> Void) -> some View {
@@ -284,6 +380,53 @@ struct LensView: View {
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .circle)
         .accessibilityLabel(label)
+    }
+
+    // MARK: Peka och fråga vidare
+
+    private func choose(_ spot: Spot) {
+        Haptics.tap()
+        typing = false
+        withAnimation(Look.spring) {
+            if pointing.order != nil, spot.namn != nil {
+                basket.change(spot, by: 1)
+                told = spot
+            } else { told = told == spot ? nil : spot }
+        }
+    }
+
+    private func dictate() {
+        if dictation.on { return dictation.stop() }
+        let start = words
+        store.ready(camera: true)
+        dictation.start { heard in words = (start.isEmpty ? "" : start + " ") + heard } problem: { store.say($0) }
+    }
+
+    private func ask() {
+        let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let photo else { return }
+        guard photo.id != photo.clientId else { return store.say("Bilden är på väg. Fråga om en liten stund.") }
+        dictation.stop()
+        words = ""
+        typing = false
+        withAnimation(Look.glide) {
+            told = nil
+            row = store.ask(text, about: photo, in: thread)
+        }
+    }
+
+    /// Ett svar i samtalet som pekar i en bild.
+    private func open(_ message: Message) async {
+        thread = message.threadId
+        let before = talk.prefix { $0.row != message.row }
+        let pictures = before.last { $0.mine && $0.data.images?.contains(message.data.bild ?? "") == true }
+        photoRow = pictures?.row
+        row = before.last { $0.mine }?.row
+        guard photoRow != nil, let path = message.data.bild, let data = await store.fetch(path), let image = UIImage(data: data) else {
+            store.looking = false
+            return store.say("Bilden finns inte kvar i samtalet.")
+        }
+        withAnimation(.easeOut(duration: 0.2)) { shot = Shot(image) }
     }
 
     // MARK: Gången
@@ -321,7 +464,8 @@ struct LensView: View {
             let small = await Task.detached(priority: .userInitiated) { Composer.shrink(upright).map { Blob($0) } }.value
             guard !Task.isCancelled else { return }
             guard let small else { return fail("Den bilden går inte att läsa.") }
-            row = store.present(small, in: thread)
+            photoRow = store.present(small, in: thread)
+            row = photoRow
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
             withAnimation(Look.spring) { late = true }
@@ -333,17 +477,17 @@ struct LensView: View {
         again()
     }
 
-    /// Svaret har börjat komma. Öglan får alltid svepa färdigt första varvet.
+    /// Svaret har börjat komma. Öglan får bara svepa fram över bilden en gång innan den ger plats.
     private func land() {
         work = Task {
-            let left = 1.5 - Date().timeIntervalSince(began)
+            let left = 0.95 - Date().timeIntervalSince(began)
             if left > 0 { try? await Task.sleep(for: .seconds(left)) }
             guard !Task.isCancelled, step == .looking else { return }
             lens.stop()
             // Figuren tar över öglan där den är, så att bytet inte syns.
             motion.take(over: Sweep.turn(age(Date()) + Sweep.gathering))
             landing = Date()
-            withAnimation(.spring(response: 0.62, dampingFraction: 0.86)) { step = .answered }
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) { step = .answered }
             try? await Task.sleep(for: .seconds(Sweep.gathering))
             guard !Task.isCancelled else { return }
             Haptics.landed()
@@ -358,10 +502,17 @@ struct LensView: View {
         withAnimation(.spring(response: 0.5, dampingFraction: 0.88)) {
             step = .aiming
             shot = nil
+            photoRow = nil
             row = nil
             landing = nil
             settled = false
+            told = nil
+            basket = Basket()
         }
+        dictation.stop()
+        typing = false
+        words = ""
+        store.pointed = nil
         Task { await lens.start() }
     }
 
@@ -369,11 +520,8 @@ struct LensView: View {
     private func leave(for sheet: Store.Sheet?) {
         guard let sheet, store.looking else { return }
         store.sheet = nil
+        store.afterClosing = { store.sheet = sheet }
         store.looking = false
-        Task {
-            try? await Task.sleep(for: .milliseconds(550))
-            store.sheet = sheet
-        }
     }
 }
 
@@ -400,7 +548,7 @@ private struct FocusRing: View {
 /// Figurens linje, fast över hela skärmen. Med `gather` 0–1 dras den ihop till figuren.
 enum Sweep {
     static let badge: CGFloat = 62
-    static let gathering = 0.72
+    static let gathering = 0.55
 
     private static func clamp(_ x: Double) -> Double { min(1, max(0, x)) }
     private static func mix(_ a: Double, _ b: Double, _ t: Double) -> Double { a + (b - a) * t }
@@ -469,6 +617,6 @@ struct Looking: ViewModifier {
     @Bindable var store: Store
 
     func body(content: Content) -> some View {
-        content.fullScreenCover(isPresented: $store.looking) { LensView(store: store) }
+        content.fullScreenCover(isPresented: $store.looking, onDismiss: { store.closed() }) { LensView(store: store) }
     }
 }

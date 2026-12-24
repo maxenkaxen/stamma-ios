@@ -99,7 +99,11 @@ struct StammaApp: App {
             case "samtalssidan": store.sheet = .calls
             case "hemma": store.showIsland()
             case "tolken": store.interpret()
-            case "kamera": store.look()
+            case "kamera", "peka": store.look()
+            case "kvall": (store.backend as? Demo)?.evening()
+            case "punkten":
+                (store.backend as? Demo)?.short()
+                store.go("tal")
             case "on": LockScreen.shared.demo()
             case "justnu": UserDefaults.standard.set(true, forKey: Glance.demoKey)
             case "svar": LockScreen.shared.demoAnswer()

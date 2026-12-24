@@ -43,9 +43,13 @@ struct MenuView: View {
                 hits = nil
                 return
             }
-            do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
+            // Det som finns i telefonen visas direkt. Sedan kommer allt från servern.
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+            let near = store.searchHere(clean)
+            if !near.isEmpty { hits = near }
+            do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
             let found = await store.search(clean)
-            if !Task.isCancelled { hits = found ?? [] }
+            if !Task.isCancelled { hits = found ?? near }
         }
         .onChange(of: store.menuOpen) {
             guard !store.menuOpen else { return }
@@ -497,12 +501,8 @@ private struct ThreadSheet: View {
                     if let thread {
                         Section {
                             Button {
+                                store.afterClosing = { if store.at == thread.id, store.sheet == nil { store.talking = true } }
                                 store.sheet = nil
-                                Task {
-                                    // Arket måste hinna stängas innan samtalet kan öppnas.
-                                    try? await Task.sleep(for: .milliseconds(500))
-                                    if store.at == thread.id, store.sheet == nil { store.talking = true }
-                                }
                             } label: { Label("Prata här", systemImage: "waveform").foregroundStyle(Look.ink) }
                             ThinkPicker(store: store, thread: thread, title: "Hur mycket den tänker")
                         }
@@ -678,6 +678,7 @@ private struct SettingsSheet: View {
             if let main = store.threads[ChatThread.mainID] { ThinkPicker(store: store, thread: main, title: "I Allt och på klockan") }
             Toggle("Se min kalender", isOn: Binding(get: { store.sharesCalendar }, set: { on in Task { await store.shareCalendar(on) } }))
             Toggle("Arbeta på natten", isOn: Binding(get: { store.settings.night?.on ?? true }, set: { on in store.change { $0.night = .init(on: on) } }))
+            Toggle("Kvällssidan", isOn: Binding(get: { store.settings.kvall?.on ?? true }, set: { on in store.change { $0.kvall = .init(on: on) } }))
             Picker("Hör av sig själv", selection: Binding(get: { store.settings.initiativ ?? "vanlig" }, set: { new in store.change { $0.initiativ = new } })) {
                 Text("Aldrig").tag("av")
                 Text("Ibland").tag("lugn")
@@ -686,7 +687,7 @@ private struct SettingsSheet: View {
             .pickerStyle(.menu)
             NavigationLink { WatchedPage(store: store) } label: { Text("Det här håller Duet koll på") }
         } footer: {
-            Text("På natten förbereder jag morgonen och städar minnet, alltid på nivån Snabb. Från kalendern läser jag titel, tid och plats tre veckor framåt. Klockslagen följer tiden där telefonen är.")
+            Text("På natten förbereder jag morgonen och städar minnet, alltid på nivån Snabb. Kvällssidan gör teckningar av dagens bilder när du har tagit minst två. Från kalendern läser jag titel, tid och plats tre veckor framåt. Klockslagen följer tiden där telefonen är.")
         }
     }
 

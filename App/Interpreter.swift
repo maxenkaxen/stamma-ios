@@ -54,7 +54,7 @@ enum PocketTranslator {
     }
 
     /// Ett sent nätfel ska inte starta en andra översättning i telefonen.
-    static func first(delay: Duration = .seconds(6), limit: Duration = .seconds(22),
+    static func first(delay: Duration = .seconds(3.5), limit: Duration = .seconds(22),
                       server: @escaping @MainActor () async throws -> String,
                       phone: @escaping @MainActor () async -> String?) async throws -> (text: String, own: Bool) {
         try Task.checkCancellation()
@@ -313,13 +313,14 @@ final class Interpreter {
         let start = ProcessInfo.processInfo.systemUptime
         var silence = TurnSilence()
         while !Task.isCancelled {
-            do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
             guard !Task.isCancelled else { return }
             let elapsed = ProcessInfo.processInfo.systemUptime - start
             let text = ear.text
-            let done = silence.ready(text, level: ear.level.value, at: elapsed) && holding == nil
+            let settled = silence.ready(text, level: ear.level.value, at: elapsed)
+            let done = settled && holding == nil
             guard done || closing || ear.ended || elapsed > (text.isEmpty ? 15 : 55) else { continue }
-            let said = await ear.finish()
+            let said = await ear.finish(settled: settled)
             guard !Task.isCancelled else { return }
             guard !said.isEmpty else { return rest("Jag hörde inget. Prova igen lite närmare telefonen.") }
             return await carry(said, from: side)
@@ -363,7 +364,7 @@ final class Interpreter {
             let text = line.text(for: side)
             mouth.say(text, language: language)
             while mouth.busy {
-                do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
                 guard !Task.isCancelled else { return }
                 if mouth.stalled {
                     mouth.stop()

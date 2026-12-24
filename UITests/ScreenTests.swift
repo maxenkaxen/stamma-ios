@@ -170,6 +170,120 @@ import XCTest
         shot("56-chatten")
     }
 
+    /// Han pekar i menyn, man frågar i bilden, trycker på två rader och visar upp beställningen.
+    func testPointing() {
+        app.launchArguments = ["-demo", "-vy", "peka"]
+        app.launch()
+        let shutter = app.descendants(matching: .any)["avtryckare"].firstMatch
+        XCTAssert(shutter.waitForExistence(timeout: 60))
+        Thread.sleep(forTimeInterval: 0.6)
+        shutter.tap()
+        let soup = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Phở gà'")).firstMatch
+        let came = soup.waitForExistence(timeout: 14)
+        Thread.sleep(forTimeInterval: 1.6)
+        shot("60-meny")
+        if !came { print("FELSÖK menyn", app.debugDescription.prefix(6000)) }
+        XCTAssert(came)
+        let ask = app.descendants(matching: .any)["fraga"].firstMatch
+        XCTAssert(ask.waitForExistence(timeout: 4))
+        ask.tap()
+        _ = app.keyboards.firstMatch.waitForExistence(timeout: 6)
+        app.typeText("Vad är inte starkt?")
+        shot("61-fraga")
+        app.buttons["skicka-fraga"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 4)
+        shot("62-ringar")
+        soup.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Bún chả'")).firstMatch.tap()
+        Thread.sleep(forTimeInterval: 0.8)
+        shot("63-bestallning")
+        app.buttons["Visa upp"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1.2)
+        shot("64-visa-upp")
+    }
+
+    /// Man drar i punkten och resten kommer. Sedan drar man ett streck över det som är fel.
+    func testPullAndStrike() {
+        app.launchArguments = ["-demo", "-vy", "punkten"]
+        app.launch()
+        let short = app.staticTexts["Kalaset är på torsdag klockan 18, och jag påminner dig dagen innan."].firstMatch
+        let came = short.waitForExistence(timeout: 60)
+        Thread.sleep(forTimeInterval: 1.5)
+        shot("65-punkten")
+        if !came { print("FELSÖK punkten", app.debugDescription.prefix(6000)) }
+        XCTAssert(came)
+        let box = short.frame
+        func at(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        }
+        // Strecket: över ”på torsdag” på första raden.
+        at(box.minX + 84, box.minY + 11).press(forDuration: 0.03, thenDragTo: at(box.minX + 186, box.minY + 13), withVelocity: 160, thenHoldForDuration: 0.5)
+        Thread.sleep(forTimeInterval: 1)
+        shot("66-streck")
+        app.typeText("fredag")
+        app.buttons["huvudknapp"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 4)
+        shot("67-struket")
+    }
+
+    func testDotOpensTheRest() {
+        app.launchArguments = ["-demo", "-vy", "punkten"]
+        app.launch()
+        let short = app.staticTexts["Kalaset är på torsdag klockan 18, och jag påminner dig dagen innan."].firstMatch
+        XCTAssert(short.waitForExistence(timeout: 60))
+        Thread.sleep(forTimeInterval: 1)
+        let box = short.frame
+        let dot = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: box.maxX - 8, dy: box.maxY - 8))
+        // Hela sista raden provas, för var punkten hamnar beror på hur orden bryts.
+        let line = app.coordinate(withNormalizedOffset: .zero)
+        let more = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Festlokalen'")).firstMatch
+        dot.press(forDuration: 0.05, thenDragTo: dot.withOffset(CGVector(dx: 60, dy: 60)), withVelocity: 200, thenHoldForDuration: 0.6)
+        var x: CGFloat = box.minX + 20
+        while !more.exists, x < box.maxX {
+            line.withOffset(CGVector(dx: x, dy: box.maxY - 10)).tap()
+            Thread.sleep(forTimeInterval: 0.3)
+            x += 22
+        }
+        Thread.sleep(forTimeInterval: 1.4)
+        shot("68-framdraget")
+        XCTAssert(more.exists)
+    }
+
+    /// Dagens bilder som teckningar. Ett tryck visar fotot.
+    func testEvening() {
+        app.launchArguments = ["-demo", "-vy", "kvall"]
+        app.launch()
+        let first = app.buttons["Teckningen"].firstMatch
+        let came = first.waitForExistence(timeout: 60)
+        Thread.sleep(forTimeInterval: 1)
+        shot("70-kvall")
+        Thread.sleep(forTimeInterval: 2.5)
+        shot("71-kvall")
+        if !came { print("FELSÖK kvällen", app.debugDescription.prefix(6000)) }
+        XCTAssert(came)
+        app.swipeUp(velocity: .slow)
+        Thread.sleep(forTimeInterval: 2.5)
+        shot("72-kvall")
+        app.buttons["Teckningen"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 0.8)
+        shot("73-foto")
+    }
+
+    /// Något på huvudet, och en putt så att det glider ner.
+    func testHat() {
+        app.launchArguments = ["-demo", "-vy", "entre", "-figur", "konhatt"]
+        app.launch()
+        XCTAssert(app.buttons["figur"].firstMatch.waitForExistence(timeout: 60))
+        Thread.sleep(forTimeInterval: 2.5)
+        shot("74-hatt")
+        let face = app.buttons["figur"].firstMatch.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: face.midX, dy: face.minY + 8)).tap()
+        shot("75-putt")
+        Thread.sleep(forTimeInterval: 1.6)
+        shot("76-hatt")
+        XCTAssert(app.buttons["figur"].firstMatch.exists)
+    }
+
     /// Korta svar kommer på en gång. Hela meningen ska fram varje gång.
     func testQuickAnswersAreWhole() {
         open()

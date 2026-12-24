@@ -106,7 +106,7 @@ struct MorningPage: View {
         let points: [MessageData.Point] = message.data.points ?? []
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(Self.date(message.at))
+                Text(Clock.long(message.at))
                     .font(Look.sans(14, relativeTo: .footnote))
                     .foregroundStyle(Look.muted)
                 Text((message.data.hello ?? "God morgon") + ".")
@@ -196,17 +196,10 @@ struct MorningPage: View {
         .overlay(alignment: .top) { rule }
     }
 
-    private static func date(_ ms: Double) -> String {
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "sv_SE")
-        format.dateFormat = "EEEE d MMMM"
-        let text = format.string(from: Clock.date(ms))
-        return text.prefix(1).uppercased() + String(text.dropFirst())
-    }
 }
 
 /// Raderna kommer en i taget, uppifrån och ner.
-private struct Rise: ViewModifier {
+struct Rise: ViewModifier {
     let out: Bool
     let step: Int
     @Environment(\.accessibilityReduceMotion) private var calm

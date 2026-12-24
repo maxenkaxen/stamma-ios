@@ -14,6 +14,9 @@ protocol Backend {
     func remove(_ thread: String) async throws
     func stop(_ thread: String) async throws
     func send(_ thread: String, _ body: [String: Any]) async throws -> Message
+    func send(_ item: Outgoing) async throws -> Message
+    /// En fråga är på väg. Servern ställer Claude i ordning, så att svaret börjar direkt.
+    func awaken(_ thread: String, camera: Bool) async
     func act(_ message: String, _ body: [String: Any]) async throws -> (message: Message, thread: ChatThread?)
     /// Svarar med dokumentet som det blev på servern.
     func save(doc: String, text: String, version: Int) async throws -> Doc?
@@ -33,6 +36,8 @@ protocol Backend {
     func picture(_ thread: String) async throws -> Data
     func frames(_ thread: String) async -> AsyncThrowingStream<Data, Error>
     func events() async throws -> AsyncThrowingStream<ServerEvent, Error>
+    /// Hälsningen har med sig läget och tråden.
+    func events(in thread: String) async throws -> AsyncThrowingStream<ServerEvent, Error>
     func rightNow() async throws -> RightNow
     func home() async throws -> HomeState
     func home(do command: String) async throws -> HomeState
@@ -46,6 +51,9 @@ protocol Backend {
 }
 
 extension Backend {
+    func send(_ item: Outgoing) async throws -> Message { try await send(item.thread, item.body) }
+    func awaken(_ thread: String, camera: Bool) async {}
+    func events(in thread: String) async throws -> AsyncThrowingStream<ServerEvent, Error> { try await events() }
     func interpreter(_ talk: String, on: Bool) async {}
     func watched() async throws -> [Watched] { [] }
     func account(_ body: [String: Any]?) async throws -> ClaudeAccount { throw ServerError.unreachable }
@@ -56,8 +64,18 @@ extension Backend {
 extension Server: Backend {
     func frames(_ thread: String) async -> AsyncThrowingStream<Data, Error> { live(thread) }
 
-    func events() async throws -> AsyncThrowingStream<ServerEvent, Error> {
-        let bytes = try await stream("GET", "/api/events")
+    func events() async throws -> AsyncThrowingStream<ServerEvent, Error> { try await events(from: "/api/events") }
+
+    func events(in thread: String) async throws -> AsyncThrowingStream<ServerEvent, Error> {
+        try await events(from: "/api/events?trad=" + (thread.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""))
+    }
+
+    func awaken(_ thread: String, camera: Bool) async {
+        _ = try? await load("POST", "/api/vakna", camera ? ["trad": thread, "kamera": true] : ["trad": thread])
+    }
+
+    private func events(from path: String) async throws -> AsyncThrowingStream<ServerEvent, Error> {
+        let bytes = try await stream("GET", path)
         return AsyncThrowingStream { continuation in
             let reading = Task.detached {
                 do {
@@ -65,7 +83,12 @@ extension Server: Backend {
                     for try await line in bytes.lines where line.hasPrefix("data: ") {
                         let data = Data(line.dropFirst(6).utf8)
                         // En händelse som appen inte förstår får inte stoppa resten.
-                        if let event = try? decoder.decode(ServerEvent.self, from: data) { continuation.yield(event) }
+                        guard var event = try? decoder.decode(ServerEvent.self, from: data) else { continue }
+                        if let paket = event.paket {
+                            event.packed = ServerEvent.Packed(paket)
+                            event.paket = nil
+                        }
+                        continuation.yield(event)
                     }
                     continuation.finish()
                 } catch {
@@ -139,6 +162,22 @@ final class Store {
     var interpreting = false
     /// Kameran är framme.
     var looking = false
+    /// Svaret i samtalet som visas i sin bild.
+    var pointed: Message?
+    /// Så många meningar som är framdragna ur punkten i varje svar.
+    var pulled: [String: Int] = [:]
+    /// Det figuren har på sig i dag.
+    private(set) var figur = Store.worn { didSet { if figur != oldValue, !isDemo { Store.worn = figur } } }
+    /// Sparas till nästa dag, så att hatten sitter på redan när appen öppnas.
+    private static var worn: String? {
+        get {
+            let parts = UserDefaults.standard.string(forKey: "figur")?.split(separator: " ")
+            return parts?.count == 2 && String(parts![0]) == Clock.stamp.prefix(10) ? String(parts![1]) : nil
+        }
+        set { UserDefaults.standard.set(newValue.map { Clock.stamp.prefix(10) + " " + $0 }, forKey: "figur") }
+    }
+    @ObservationIgnored var afterClosing: (() -> Void)?
+    @ObservationIgnored private var woken: (key: String, at: Date)?
     /// Duets egen ö med datorn och tv:n, från åtgärdsknappen.
     var island = false
     /// Tangentbordet ska fram, från ett reglage eller en genväg.
@@ -226,6 +265,7 @@ final class Store {
         KeepAwake.shared.onContact = { [weak self] in self?.deliver() }
         KeepAwake.shared.onNetwork = { [weak self] in
             guard let self, self.active else { return }
+            Server.renew()
             self.follow()
         }
     }
@@ -405,6 +445,7 @@ final class Store {
             if keeping { shelf?.forgetKnown() } else { shelf?.clear() }
             if keeping { Common.write(nil as [ThreadTag]?, ThreadTag.file) } else { Common.clear() }
             PictureShelf.clear()
+            Sketch.clear()
             Keychain.save(nil)
             KeepAwake.shared.rest()
             NewsLog.shared.clear()
@@ -460,6 +501,11 @@ final class Store {
         settings = Settings()
         usage = nil
         claude = nil
+        figur = nil
+        pointed = nil
+        pulled = [:]
+        woken = nil
+        afterClosing = nil
         barkOn = false
         spot = nil
         if !isDemo { LocalAlerts.schedule([]) }
@@ -509,7 +555,12 @@ final class Store {
         unlock()
         guard paired else { return }
         NSTimeZone.resetSystemTimeZone()
-        if let left, Date().timeIntervalSince(left) > 20 * 60 { greet() }
+        if let left {
+            let away = Date().timeIntervalSince(left)
+            if away > 20 * 60 { greet() }
+            // iOS stänger linjen när appen sover.
+            if away > 15, !isDemo { Server.renew() }
+        }
         left = nil
         follow()
         seen()
@@ -551,13 +602,16 @@ final class Store {
         refreshing += 1
         guard let backend else { return }
         following = Task { [weak self] in
-            var pause = 1.0
-            while self != nil, !Task.isCancelled {
+            // Första gången görs det om genast, sedan glesare och glesare.
+            let pauses: [Double] = [0, 0.25, 0.75, 1.5, 3, 6, 10, 15]
+            var tries = 0
+            while let thread = self?.at, !Task.isCancelled {
                 do {
-                    let events = try await backend.events()
+                    let events = try await backend.events(in: thread)
+                    let began = Date()
                     for try await event in events {
                         guard !Task.isCancelled else { return }
-                        pause = 1
+                        if tries > 0, Date().timeIntervalSince(began) > 5 { tries = 0 }
                         self?.contact(true)
                         self?.take(event)
                     }
@@ -568,8 +622,10 @@ final class Store {
                 } catch {}
                 guard !Task.isCancelled else { return }
                 self?.contact(false)
-                do { try await Task.sleep(for: .seconds(pause)) } catch { return }
-                pause = min(15, pause * 1.7)
+                if backend is Server { Server.renew() }
+                let pause = pauses[min(tries, pauses.count - 1)]
+                tries += 1
+                if pause > 0 { do { try await Task.sleep(for: .seconds(pause)) } catch { return } }
             }
         }
     }
@@ -622,25 +678,61 @@ final class Store {
         }
     }
 
+    /// Det som fanns när en hämtning började. Det som har ändrats sedan dess har företräde.
+    private struct Before {
+        let threads: [String: ChatThread], machines: [String: Machine], memory: [Memory], settings: Settings
+        let pocket: [String], routines: [Routine], claude: ClaudeMemory?
+    }
+    private var before: Before {
+        Before(threads: threads, machines: machines, memory: memory, settings: settings, pocket: pocket, routines: routines, claude: claude)
+    }
+
     private func refresh() async {
         guard active, !Task.isCancelled, let backend else { return }
         refreshing += 1
         let number = refreshing
         let request = reading
-        let oldThreads = threads, oldMachines = machines, oldMemory = memory, oldSettings = settings
-        let oldPocket = pocket, oldRoutines = routines, oldClaude = claude
+        let before = before
         guard let state = await attempt(quiet: true, { try await backend.state() }), number == refreshing, !Task.isCancelled else { return }
+        settle(state, before)
+        if request == reading { await read() }
+        guard active, number == refreshing else { return }
+        keepKnown()
+        await fetchAhead()
+    }
+
+    /// Läget och tråden kom med hälsningen, så allt står rätt utan en enda fråga till.
+    private func greeted(_ packed: ServerEvent.Packed) {
+        guard active else { return }
+        refreshing += 1
+        settle(packed.state, before)
+        if at == packed.sida.thread.id {
+            reading += 1
+            incoming = nil
+            for doc in packed.sida.docs { take(doc) }
+            parted.remove(at)
+            fetched[at] = packed.sida.thread.updatedAt
+            load(packed.sida, before: Dictionary((messages[at] ?? []).map { ($0.row, $0) }, uniquingKeysWith: { $1 }))
+            seen()
+        } else { Task { await read() } }
+        syncing = Task { [weak self] in await self?.fetchAhead() }
+    }
+
+    private func settle(_ state: Snapshot, _ old: Before) {
+        guard let backend else { return }
+        let oldThreads = old.threads
         threads = merged(state.threads, by: \.id, before: oldThreads, now: threads)
-        machines = merged(state.datorer ?? [], by: \.threadId, before: oldMachines, now: machines)
-        if oldMemory == memory { memory = state.memory }
-        if oldSettings == settings { settings = state.settings }
+        machines = merged(state.datorer ?? [], by: \.threadId, before: old.machines, now: machines)
+        if old.memory == memory { memory = state.memory }
+        if old.settings == settings { settings = state.settings }
         usage = state.usage
-        if oldClaude == claude { claude = state.claude }
-        if oldPocket == pocket, let fickan = state.fickan { pocket = fickan }
+        figur = state.figur
+        if old.claude == claude { claude = state.claude }
+        if old.pocket == pocket, let fickan = state.fickan { pocket = fickan }
         state.fickdokument?.forEach { take($0) }
         barkOn = state.bark == true
         if !isDemo { LocalAlerts.bark(barkOn) }
-        if oldRoutines == routines { put(state.rutiner ?? [], again: true) }
+        if old.routines == routines { put(state.rutiner ?? [], again: true) }
         if !isDemo {
             LockScreen.shared.sync(threads)
             LocalAlerts.signing()
@@ -655,10 +747,6 @@ final class Store {
         messages = messages.filter { threads[$0.key] != nil }
         docs = docs.filter { threads[$0.value.threadId] != nil }
         hasOlder = hasOlder.filter { threads[$0] != nil }
-        if request == reading { await read() }
-        guard active, number == refreshing else { return }
-        keepKnown()
-        await fetchAhead()
     }
 
     /// De senaste trådarna hämtas i förväg, så att de finns även när nätet försvinner.
@@ -822,9 +910,10 @@ final class Store {
     private func take(_ event: ServerEvent) {
         switch event.type {
         case "hello":
-            deliver()
             syncing?.cancel()
-            syncing = Task { [weak self] in await self?.refresh() }
+            if let packed = event.packed { greeted(packed) } else { syncing = Task { [weak self] in await self?.refresh() } }
+            deliver()
+        case "figur": figur = event.figur
         case "thread": if let thread = event.thread { put(thread) }
         case "thread-gone": if let id = event.id { gone(id) }
         case "message": if let message = event.message { put(message) }
@@ -958,6 +1047,10 @@ final class Store {
 
     /// Servern ger meddelandet ett eget id. Det kan komma både som svar och som händelse, i valfri ordning.
     private func adopt(_ client: String, _ real: Message) {
+        // Bilderna finns redan i telefonen. De ska varken blinka till eller hämtas tillbaka.
+        if let own = messages[real.threadId]?.last(where: { $0.id == client })?.data.images, let sent = real.data.images, own.count == sent.count {
+            for (local, path) in zip(own, sent) { RemotePicture.move(local, to: path, keep: !isDemo) }
+        }
         arrived(real)
         guard var list = messages[real.threadId], let index = list.firstIndex(where: { $0.id == client }) else { return put(real) }
         if real.id != client, list.contains(where: { $0.id == real.id }) { list.remove(at: index) } else { list[index] = real }
@@ -1092,8 +1185,33 @@ final class Store {
         draft.text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         drafts[thread] = nil
         put(draft, doc: nil, in: thread)
-        if parted.contains(thread) { Task { if thread == at { await catchUp() } } }
         deliver()
+    }
+
+    /// Två saker kan inte ligga framme samtidigt. Det här görs så fort den första är borta.
+    func closed() {
+        let next = afterClosing
+        afterClosing = nil
+        next?()
+    }
+
+    /// Orden jag drog ett streck över är fel. Det rätta skrivs i fältet, eller lämnas tomt.
+    func strike(_ words: String, in message: Message) {
+        guard message.threadId == at else { return }
+        var draft = self.draft
+        draft.reply = message
+        draft.strike = String(words.prefix(400))
+        self.draft = draft
+    }
+
+    /// Man har börjat skriva, tala eller tagit fram kameran.
+    func ready(camera: Bool = false) {
+        guard let backend, !offline else { return }
+        let key = at + (camera ? " kamera" : "")
+        if let woken, woken.key == key, Date().timeIntervalSince(woken.at) < 45 { return }
+        woken = (key, Date())
+        let thread = at
+        Task { await backend.awaken(thread, camera: camera) }
     }
 
     /// Lägger det i utkorgen. Rösten väntar bara medan samtalet pågår.
@@ -1108,6 +1226,8 @@ final class Store {
         fresh.insert(item.id)
         messages[thread, default: []].append(message)
         sent += 1
+        // Efter en sökträff långt bak ska samtalet tillbaka till nu, annars syns aldrig svaret.
+        if parted.contains(thread) { Task { if thread == at { await catchUp() } } }
         if !isDemo { LocalAlerts.prepare() }
         return item
     }
@@ -1115,6 +1235,9 @@ final class Store {
     @discardableResult
     func post(_ text: String, doc: String? = nil, to thread: String, now: Bool = false) async -> Message? {
         guard paired, !Task.isCancelled else { return nil }
+        // Det som redan är på väg får komma fram först.
+        for _ in 0..<60 where now && !offline && sending != nil { try? await Task.sleep(for: .milliseconds(50)) }
+        guard !Task.isCancelled else { return nil }
         if now, offline || sending != nil || next != nil || outbox.contains(where: { $0.thread == thread }) { return nil }
         let item = put(Draft(text: text), doc: doc, in: thread, now: now)
         guard now else {
@@ -1237,7 +1360,7 @@ final class Store {
             }
             sending = item.id
             do {
-                var real = try await backend.send(item.thread, item.body)
+                var real = try await backend.send(item)
                 guard current == session, !Task.isCancelled else { return }
                 sending = nil
                 guard real.mine, real.threadId == item.thread, real.clientId == nil || real.clientId == item.id else { throw ServerError.unreachable }
@@ -1322,7 +1445,24 @@ final class Store {
         banner = nil
         left = nil
         tappedAway += 1
+        pointed = nil
         looking = true
+        ready(camera: true)
+    }
+
+    /// Visar svaret i sin bild, med öglan där han pekar.
+    func point(at message: Message) {
+        guard message.data.bild != nil, !looking else { return }
+        tappedAway += 1
+        pointed = message
+        looking = true
+    }
+
+    /// En fråga till om bilden man har framme.
+    func ask(_ text: String, about photo: Message, in thread: String) -> String {
+        let item = put(Draft(text: text, reply: photo, camera: true), doc: nil, in: thread)
+        deliver()
+        return item.id
     }
 
     /// Skickar en bild från kameran. Svarar med raden, så att kameran kan följa vad som händer.
@@ -1343,7 +1483,7 @@ final class Store {
         left = nil
         Task {
             // Appen kan ha öppnats just nu.
-            for _ in 0..<60 where docs[id] == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            for _ in 0..<200 where docs[id] == nil { try? await Task.sleep(for: .milliseconds(30)) }
             guard docs[id] != nil else { return say("Dokumentet går inte att öppna just nu.") }
             sheet = .doc(id)
         }
@@ -1569,6 +1709,7 @@ final class Store {
         if settings.name != old.name { body["name"] = settings.name }
         if !isDemo, settings.brief != old.brief { LocalAlerts.brief(settings.brief) }
         if settings.night != old.night { body["night"] = ["on": settings.night?.on ?? true] }
+        if settings.kvall != old.kvall { body["kvall"] = ["on": settings.kvall?.on ?? true] }
         if settings.effort != old.effort { body["effort"] = settings.effort }
         if settings.initiativ != old.initiativ, let new = settings.initiativ { body["initiativ"] = new }
         if settings.brief != old.brief { body["brief"] = ["on": settings.brief.on, "time": settings.brief.time] }
@@ -1639,7 +1780,7 @@ final class Store {
     }
 
     /// Utan nät söks det som finns i telefonen.
-    private func searchHere(_ words: String) -> [SearchHit] {
+    func searchHere(_ words: String) -> [SearchHit] {
         let wanted = words.split(separator: " ").map(String.init)
         func fits(_ text: String) -> Bool { wanted.allSatisfy { text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil } }
         func around(_ text: String) -> String {
