@@ -192,8 +192,15 @@ final class ShelfTests: XCTestCase {
         var data = MessageData()
         data.images = ["/api/files/aa.jpeg"]
         server.stored.append(Message(id: "s9", threadId: "a", role: "me", at: Clock.now, text: "", data: data, clientId: sent))
-        await store.catchUp()
-        XCTAssertTrue(store.outbox.isEmpty)
+        let now = ServerEvent.Packed(state: try await server.state(), sida: ThreadPage(thread: server.threads[1], messages: server.stored, docs: [server.doc], more: false))
+        server.hello = {
+            var event = ServerEvent(type: "hello")
+            event.packed = now
+            return event
+        }
+        server.drop()
+        server.online = true
+        try await until("kvitteringen") { store.outbox.isEmpty }
         XCTAssertEqual(store.messages["a"]?.last?.data.images, ["/api/files/aa.jpeg"])
         XCTAssertNil(OwnPictures.data(local))
     }
