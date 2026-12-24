@@ -22,7 +22,10 @@ enum PhoneMind {
     /// `write` får hela svaret så långt det har kommit. Nil när telefonen inte har något vettigt att säga.
     @MainActor
     static func answer(_ question: String, _ stock: Stock, write: @escaping @MainActor (String) -> Void) async -> String? {
-        let notes = await Task.detached(priority: .userInitiated) { stock.notes(for: question) }.value
+        // En inklistrad roman behöver inte jämföras ord för ord med allt som är sparat.
+        let question = String(question.prefix(600))
+        var stock = stock
+        let notes = await Task.detached(priority: .userInitiated) { [stock] in stock.notes(for: question) }.value
         guard !Task.isCancelled else { return nil }
         guard status == .ready else { return Recall.quote(notes) }
         for room in [4_600, 1_900] {
@@ -32,6 +35,7 @@ enum PhoneMind {
                 // Oftast fick inte allt plats. Då räcker det viktigaste.
             }
             if Task.isCancelled { return nil }
+            stock.talk = []
         }
         return Recall.quote(notes)
     }
@@ -69,7 +73,7 @@ enum PhoneMind {
         var parts = ["Nu är det \(Clock.long(stock.now)) kl. \(Clock.time(stock.now))\(home(stock.now))."]
         parts.append(notes.isEmpty ? "Anteckningar: inga som hör till frågan." : "Anteckningar:\n" + notes.map { "- " + $0.text }.joined(separator: "\n"))
         if !stock.talk.isEmpty { parts.append("Samtalet nyss:\n" + stock.talk.joined(separator: "\n")) }
-        parts.append("Fråga: " + String(question.prefix(600)))
+        parts.append("Fråga: " + question)
         return parts.joined(separator: "\n\n")
     }
 
@@ -99,6 +103,7 @@ struct Stock: Sendable {
     var messages: [Message] = []
     var memory: [Memory] = []
     var cards: [HandCard] = []
+    var flights: [Flight] = []
     var routines: [Routine] = []
     var slots: [CalendarLink.Slot] = []
     var rates: Rates?
@@ -146,6 +151,7 @@ struct Stock: Sendable {
             let parts = [card.title, card.name, card.text.replacingOccurrences(of: "\n", with: ", "), card.phone.map { "Telefon " + $0 } ?? "", card.mean]
             list.append(.init("Kort: " + parts.filter { !$0.isEmpty }.joined(separator: ". "), weight: 1.5))
         }
+        for flight in flights { list.append(.init(Self.line(flight), weight: 1.5)) }
         for slot in slots { list.append(.init(Self.line(slot), weight: 1.3)) }
         for doc in docs {
             for piece in Recall.pieces(doc.text) { list.append(.init(doc.title + ", " + piece, at: doc.updatedAt, weight: 1.15)) }
@@ -172,6 +178,18 @@ struct Stock: Sendable {
             }
         }
         return list
+    }
+
+    /// Tiderna är alltid de som gäller på flygplatsen.
+    static func line(_ flight: Flight) -> String {
+        var parts = ["Flyg " + (flight.nr.isEmpty ? "" : flight.nr + " ") + "från \(flight.fran.ort) till \(flight.till.ort)",
+                     "lyfter \(Flight.day(flight.lyfter, flight.fran)) kl. \(Flight.clock(flight.lyfter, flight.fran))",
+                     "landar \(Flight.day(flight.landar, flight.till)) kl. \(Flight.clock(flight.landar, flight.till))"]
+        if !flight.terminal.isEmpty { parts.append("terminal " + flight.terminal) }
+        if !flight.gate.isEmpty { parts.append("gate " + flight.gate) }
+        if !flight.plats.isEmpty { parts.append("plats " + flight.plats) }
+        if !flight.text.isEmpty { parts.append(flight.text) }
+        return parts.joined(separator: ", ")
     }
 
     static func line(_ slot: CalendarLink.Slot) -> String {
@@ -250,6 +268,8 @@ enum Recall {
         while same < short, one[same] == two[same] { same += 1 }
         if same == short { return long - short <= 4 ? 0.85 : 0.6 }
         if same >= 6 { return 0.7 }
+        // "packa" och "packlista", "flyga" och "flygbiljett".
+        if same >= 4, same >= short - 1 { return 0.5 }
         if same >= 4, same * 3 >= long * 2 { return 0.5 }
         // "hotelladress" och "adress".
         if short >= 5, a.hasSuffix(b) || b.hasSuffix(a) { return 0.6 }

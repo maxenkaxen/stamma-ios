@@ -27,6 +27,7 @@ protocol Backend {
     func change(routine id: String, _ body: [String: Any]) async throws
     func remove(routine id: String) async throws
     func remove(card id: String) async throws
+    func remove(flight id: String) async throws
     func search(_ words: String) async throws -> [SearchHit]
     func claudeMemory(_ name: String?, _ data: Data?) async throws -> ClaudeMemory?
     func forgetLogins() async throws
@@ -61,6 +62,7 @@ extension Backend {
     func interpreter(_ talk: String, on: Bool) async {}
     func watched() async throws -> [Watched] { [] }
     func remove(card id: String) async throws {}
+    func remove(flight id: String) async throws {}
     func account(_ body: [String: Any]?) async throws -> ClaudeAccount { throw ServerError.unreachable }
     func renewal(_ ask: Renewal.Ask) async throws -> Renewal.Reply { throw ServerError.unreachable }
     func forget(watched id: String) async throws {}
@@ -112,7 +114,7 @@ extension Server: Backend {
 @MainActor @Observable
 final class Store {
     enum Sheet: Identifiable, Equatable {
-        case doc(String), settings, thread, routines, widgets, devices, watched, account, calls, renewal, trip
+        case doc(String), settings, thread, routines, widgets, devices, watched, account, calls, renewal, trip, papers, flight(String)
         var id: String {
             switch self {
             case .doc(let id): "doc." + id
@@ -126,6 +128,9 @@ final class Store {
             case .calls: "calls"
             case .renewal: "renewal"
             case .trip: "trip"
+            case .papers: "papers"
+            // Ett annat flyg byts på samma sida.
+            case .flight: "flight"
             }
         }
     }
@@ -157,6 +162,9 @@ final class Store {
     private(set) var pocket: [String] = []
     /// Kort att räcka över, och dagens kurser. De finns kvar utan nät.
     private(set) var cards: [HandCard] = []
+    private(set) var flights: [Flight] = []
+    /// Papperen från förr, även de vars rader har blivit för gamla för att sparas i telefonen.
+    @ObservationIgnored private(set) var oldPapers: [Paper] = []
     private(set) var rates: Rates?
     var menuOpen = false
     var sheet: Sheet?
@@ -223,6 +231,12 @@ final class Store {
     private(set) var sketches: [String: String] = [:]
     private(set) var answersHere = false
     @ObservationIgnored private var sketching: Task<Void, Never>?
+    /// Den som svarar när nätet är borta. Testerna kan byta ut den.
+    typealias Mind = @MainActor (String, Stock, @escaping @MainActor (String) -> Void) async -> String?
+    @ObservationIgnored var mind: Mind?
+    private static let real: Mind = { await PhoneMind.answer($0, $1, write: $2) }
+    /// Det påhittade har ingen språkmodell, så det svarar ur ett manus.
+    private static let script: Mind = { question, _, write in await DemoScenes.phone(question, write) }
     /// Dem hade telefonen inget att säga om.
     @ObservationIgnored private var unknown: Set<String> = []
     @ObservationIgnored private var toastTimer: Task<Void, Never>?
@@ -300,6 +314,7 @@ final class Store {
         self.shelf = shelf
         self.backend = backend
         isDemo = true
+        mind = Self.real
         restore(shelf?.known(), shelf?.mine())
         follow()
     }
@@ -348,6 +363,8 @@ final class Store {
             claude = known.claude
             pocket = known.pocket
             cards = known.cards ?? []
+            flights = known.flights ?? []
+            oldPapers = known.papers ?? []
             rates = known.rates
             fetched = known.fetched
         }
@@ -388,6 +405,7 @@ final class Store {
         if now {
             keepingKnown?.cancel()
             keepingKnown = nil
+            oldPapers = papers
             return shelf.save(knownNow)
         }
         guard keepingKnown == nil else { return }
@@ -395,6 +413,7 @@ final class Store {
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
             guard let self else { return }
             self.keepingKnown = nil
+            self.oldPapers = self.papers
             shelf.save(self.knownNow)
         }
     }
@@ -413,7 +432,7 @@ final class Store {
         let papers = docs.values.map { solid[$0.id] ?? $0 }.filter { !$0.editing && ($0.text.utf8.count < 400_000 || important.contains($0.id)) }
             .sorted { $0.updatedAt > $1.updatedAt }.enumerated().compactMap { $0.offset < 150 || important.contains($0.element.id) ? $0.element : nil }
         return Shelf.Known(threads: recent, messages: kept, older: older, docs: papers,
-                           memory: memory, settings: settings, routines: routines, claude: claude, pocket: pocket, cards: cards, rates: rates,
+                           memory: memory, settings: settings, routines: routines, claude: claude, pocket: pocket, cards: cards, rates: rates, flights: flights, papers: oldPapers,
                            fetched: fetched.filter { kept[$0.key] != nil })
     }
 
@@ -478,6 +497,7 @@ final class Store {
             NewsLog.shared.clear()
             WatchLink.shared.unpair()
             LockScreen.shared.clear()
+            FlightWatch.shared.clear()
             CalendarLink.shared.stop()
             LocalAlerts.bark(false)
             LocalAlerts.brief(Settings.Brief())
@@ -520,6 +540,8 @@ final class Store {
         solid = [:]
         pocket = []
         cards = []
+        flights = []
+        oldPapers = []
         rates = nil
         parted = []
         fetched = [:]
@@ -598,6 +620,7 @@ final class Store {
         left = nil
         follow()
         seen()
+        followFlights()
         if !isDemo { LockScreen.shared.clearAnswered() }
         resetRetries()
         collect()
@@ -724,10 +747,11 @@ final class Store {
     /// Det som fanns när en hämtning började. Det som har ändrats sedan dess har företräde.
     private struct Before {
         let threads: [String: ChatThread], machines: [String: Machine], memory: [Memory], settings: Settings
-        let pocket: [String], cards: [HandCard], routines: [Routine], claude: ClaudeMemory?
+        let pocket: [String], cards: [HandCard], routines: [Routine], claude: ClaudeMemory?, renewal: Renewal?, flights: [Flight]
     }
     private var before: Before {
-        Before(threads: threads, machines: machines, memory: memory, settings: settings, pocket: pocket, cards: cards, routines: routines, claude: claude)
+        Before(threads: threads, machines: machines, memory: memory, settings: settings, pocket: pocket, cards: cards, routines: routines, claude: claude,
+               renewal: renewal, flights: flights)
     }
 
     /// Allt som hälsningen kan ändra, som det var innan den hämtades.
@@ -782,7 +806,8 @@ final class Store {
         if old.pocket == pocket, let fickan = state.fickan { pocket = fickan }
         if old.cards == cards, let kort = state.kort { cards = kort }
         if let kurser = state.kurser { rates = kurser }
-        take(state.fornyelse)
+        if old.flights == flights, let flyg = state.flyg { put(flyg.items) }
+        take(old.renewal == renewal ? state.fornyelse : nil)
         state.fickdokument?.forEach { take($0) }
         barkOn = state.bark == true
         if !isDemo { LocalAlerts.bark(barkOn) }
@@ -984,6 +1009,7 @@ final class Store {
         case "claude": claude = event.claude
         case "fickan": if let list = event.fickan { pocket = list }
         case "kort": if let list = event.kort { cards = list }
+        case "flyg": if let list = event.flyg { put(list.items) }
         case "kurser": if let latest = event.kurser { rates = latest }
         case "fornyelse": if let latest = event.fornyelse { take(latest) }
         case "dator": if let machine = event.dator { put(machine) }
@@ -1021,15 +1047,17 @@ final class Store {
         if let latest { renewal = latest }
         guard !isDemo else { return }
         if let till = latest?.till { UserDefaults.standard.set(till, forKey: Signing.key) }
-        LocalAlerts.signing(served: renewal?.ready == true)
+        LocalAlerts.signing(renewal)
     }
 
     func arrange(_ ask: Renewal.Ask) async throws -> Renewal.Reply {
         guard let backend else { throw ServerError.unreachable }
         let current = session
+        let before = renewal
         let reply = try await backend.renewal(ask)
         guard current == session else { throw CancellationError() }
-        if case .state(let latest) = reply { take(latest) }
+        // Händelserna går en annan väg och kan ha hunnit före. Då gäller de.
+        if case .state(let latest) = reply, renewal == before { take(latest) }
         return reply
     }
 
@@ -1070,6 +1098,7 @@ final class Store {
         guard id != ChatThread.mainID else { return }
         threads[id] = nil
         messages[id] = nil
+        oldPapers.removeAll { $0.threadId == id }
         fetched[id] = nil
         hasOlder.remove(id)
         // Rädda det oskickade i Allt. Bara användaren får välja att skicka det där.
@@ -1395,6 +1424,7 @@ final class Store {
         impatient.removeValue(forKey: row)?.resume(returning: nil)
         keepMine()
         deliver()
+        answerHere()
     }
 
     /// Ett nej eller en paus i en tråd får inte stoppa en annan.
@@ -1445,7 +1475,8 @@ final class Store {
             if keeps, impatient[item.id] == nil, let shelf {
                 // Skicka aldrig innan samma id och alla bilagor finns i telefonen.
                 let saved = await shelf.written()
-                guard current == session, next?.id == item.id else { continue }
+                // Telefonen kan ha hunnit svara under tiden. Då ska det svaret med.
+                guard current == session, next == item else { continue }
                 if !saved {
                     if let index = outbox.firstIndex(where: { $0.id == item.id }) {
                         outbox[index].problem = "Kunde inte spara i telefonen. Försök igen."
@@ -1494,8 +1525,9 @@ final class Store {
         let write: @MainActor (String) -> Void = { [weak self] in
             if self?.sketching != nil { self?.sketches[item.id] = $0 }
         }
-        sketching = Task { [weak self, isDemo] in
-            let text = isDemo ? await DemoScenes.phone(item.draft.text, write) : await PhoneMind.answer(item.draft.text, stock, write: write)
+        let mind = self.mind ?? (isDemo ? Self.script : Self.real)
+        sketching = Task { [weak self] in
+            let text = await mind(item.draft.text, stock, write)
             guard let self, !Task.isCancelled else { return }
             self.sketching = nil
             self.sketched(item.id, text)
@@ -1539,13 +1571,15 @@ final class Store {
         stock.messages = messages.values.joined().filter { pending[$0.row] == nil && !$0.streaming && !odd.contains($0.sort) }
         stock.memory = memory
         stock.cards = cards
+        stock.flights = flights
         stock.routines = routines
         stock.rates = rates
         stock.slots = isDemo ? [] : CalendarLink.shared.upcoming()
-        for message in (messages[item.thread] ?? []).filter({ $0.row != item.id && !$0.streaming }).suffix(4) {
+        // Bara det som sades före frågan. Nästa fråga kan redan ligga under den.
+        for message in (messages[item.thread] ?? []).prefix(while: { $0.row != item.id }).filter({ !$0.streaming }).suffix(4) {
             let said = message.short(240)
             if !said.isEmpty { stock.talk.append((message.mine ? "Personen: " : "Duet: ") + said) }
-            if let own = message.data.telefon { stock.talk.append("Duet: " + own) }
+            if let own = message.data.telefon { stock.talk.append("Duet: " + own.prefix(240)) }
         }
         return stock
     }
@@ -1567,6 +1601,7 @@ final class Store {
         impatient.removeValue(forKey: client)?.resume(returning: message)
         keepMine()
         deliver()
+        answerHere()
     }
 
     /// Egna bilder som inget väntande meddelande visar längre behöver inte ligga kvar i minnet.
@@ -1910,6 +1945,45 @@ final class Store {
     func edit(card: HandCard) {
         write()
         draft.text += (draft.text.isEmpty ? "" : " ") + "Ändra kortet \(card.title): "
+    }
+
+    // MARK: Flygningarna
+
+    private func put(_ list: [Flight]) {
+        flights = list.sorted { $0.lyfter < $1.lyfter }
+        followFlights()
+    }
+
+    /// Låsskärmen får bara ändras medan appen är framme. I flygläge finns inget läge att hämta, så det görs varje gång appen öppnas.
+    private func followFlights() {
+        guard !isDemo, active else { return }
+        Task {
+            for _ in 0..<20 where UIApplication.shared.applicationState != .active { try? await Task.sleep(for: .milliseconds(100)) }
+            if active, paired { FlightWatch.shared.sync(flights) }
+        }
+    }
+
+    /// Den som är på gång: i luften, eller nästa som lyfter. När allt är flyget den som landade sist.
+    func flight(at now: Double = Clock.now) -> Flight? { flights.first { $0.landar > now - 45 * 60_000 } ?? flights.last }
+
+    func remove(flight id: String) {
+        guard let backend, let flight = flights.first(where: { $0.id == id }) else { return }
+        put(flights.filter { $0.id != id })
+        Task {
+            guard await attempt({ try await backend.remove(flight: id) }) == nil, !flights.contains(where: { $0.id == id }) else { return }
+            put(flights + [flight])
+        }
+    }
+
+    /// Filen eller bilden som flygningen lästes ur: det sista jag skickade före den.
+    func ticket(of flight: Flight) -> Message? {
+        guard let list = flight.threadId.flatMap({ messages[$0] }) else { return nil }
+        guard let place = list.lastIndex(where: { $0.data.flyg?.contains(flight.id) == true }) else { return nil }
+        return list[..<place].last { $0.mine && ($0.data.files?.isEmpty == false || $0.data.images?.isEmpty == false) }
+    }
+
+    func open(ticket message: Message) async {
+        if let file = message.data.files?.first { await peek(file, of: message, index: 0) } else if let images = message.data.images { await peek(images, first: 0) }
     }
 
     func askForCards() {

@@ -127,6 +127,9 @@ extension Server {
     func remove(card id: String) async throws {
         try await load("DELETE", "/api/kort/" + (id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""))
     }
+    func remove(flight id: String) async throws {
+        try await load("DELETE", "/api/flyg/" + (id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""))
+    }
     func search(_ words: String) async throws -> [SearchHit] {
         struct Reply: Decodable { let hits: [SearchHit] }
         return try JSONDecoder().decode(Reply.self, from: await load("POST", "/api/sok", ["q": words])).hits

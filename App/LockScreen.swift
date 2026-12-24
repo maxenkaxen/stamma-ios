@@ -235,17 +235,17 @@ enum LocalAlerts {
     }
 
     /// Säger till dagen innan appen slutar öppnas. `served`: servern förnyar den så fort den når telefonen.
-    static func signing(served: Bool) {
+    static func signing(_ renewal: Renewal?) {
         guard let expires = Signing.expires else { return }
         let delay = expires.addingTimeInterval(-24 * 3600).timeIntervalSinceNow
         guard delay > 1 else { return }
         prepare()
         let content = UNMutableNotificationContent()
         content.title = "Duet behöver förnyas i dag"
-        content.body = served ? "Koppla upp telefonen på ett wifi med Tailscale på och öppna Duet, så sköter jag resten."
-            : "Installera om appen från datorn, annars går den inte att öppna i morgon."
+        content.body = renewal?.stuck ?? (renewal?.ready == true ? "Koppla upp telefonen på ett wifi med Tailscale på och öppna Duet, så sköter jag resten."
+            : "Installera om appen från datorn, annars går den inte att öppna i morgon.")
         content.sound = .default
-        if served { content.userInfo = ["link": "stamma://fornyelse"] }
+        content.userInfo = ["link": "stamma://fornyelse"]
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "signering", content: content, trigger: trigger))
     }

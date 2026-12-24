@@ -84,6 +84,12 @@ struct StammaApp: App {
             if store.paired { store.sheet = .renewal }
         } else if url.host() == "resan" {
             if store.paired { store.sheet = .trip }
+        } else if url.host() == "papper" {
+            if store.paired { store.sheet = .papers }
+        } else if url.host() == "flyg" {
+            // Utan id, eller om flyget är borttaget: det som är på gång.
+            let id = url.lastPathComponent
+            if store.paired, let flight = store.flights.first(where: { $0.id == id }) ?? store.flight() { store.sheet = .flight(flight.id) }
         } else if url.host() == "koppla" {
             guard !store.paired || store.isDemo else { return store.say("Koppla från i inställningarna först.") }
             if store.isDemo { store.unpair() }
@@ -110,7 +116,9 @@ struct StammaApp: App {
             case "tolken": store.interpret()
             case "kamera", "peka": store.look()
             case "kvall": (store.backend as? Demo)?.evening()
-            case "kort": (store.backend as? Demo)?.handover()
+            case "kort":
+                (store.backend as? Demo)?.handover()
+                store.go("rom")
             case "kortsidan", "utankort": store.show(.cards(first: nil, from: nil))
             case "hem": store.show(.home)
             case "punkten":
@@ -128,6 +136,16 @@ struct StammaApp: App {
             case "fornyelse": store.sheet = .renewal
             case "resan": store.sheet = .trip
             case "utannat": (store.backend as? Demo)?.lose()
+            case "papper": store.sheet = .papers
+            case "flyget":
+                (store.backend as? Demo)?.ticketed(live: false)
+                store.go("rom")
+                try? await Task.sleep(for: .milliseconds(500))
+                store.sheet = .flight("f1")
+            case "biljetten":
+                store.go("rom")
+                try? await Task.sleep(for: .milliseconds(1200))
+                (store.backend as? Demo)?.ticketed(live: true)
             case "dator":
                 store.go("bord")
                 try? await Task.sleep(for: .milliseconds(500))

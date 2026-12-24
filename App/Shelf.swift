@@ -144,6 +144,8 @@ final class Shelf: @unchecked Sendable {
         // Saknas i det som en äldre version av appen har sparat.
         var cards: [HandCard]?
         var rates: Rates?
+        var flights: [Flight]?
+        var papers: [Paper]?
         /// `updatedAt` för varje tråd när den hämtades.
         var fetched: [String: Double] = [:]
     }
@@ -293,6 +295,8 @@ extension Shelf.Known {
         pocket = try box.decodeIfPresent([String].self, forKey: .pocket) ?? []
         cards = try box.decodeIfPresent([HandCard].self, forKey: .cards)
         rates = try box.decodeIfPresent(Rates.self, forKey: .rates)
+        flights = try? box.decodeIfPresent([Flight].self, forKey: .flights)
+        papers = try? box.decodeIfPresent([Paper].self, forKey: .papers)
         fetched = try box.decodeIfPresent([String: Double].self, forKey: .fetched) ?? [:]
     }
 }
@@ -346,7 +350,10 @@ enum PictureShelf {
 
     static func load(_ path: String) async -> Data? {
         await withCheckedContinuation { done in
-            line.async { done.resume(returning: try? Data(contentsOf: file(path), options: .mappedIfSafe)) }
+            line.async {
+                let found = [file(path), kept(path)].lazy.compactMap { try? Data(contentsOf: $0, options: .mappedIfSafe) }.first
+                done.resume(returning: found)
+            }
         }
     }
 
@@ -357,12 +364,48 @@ enum PictureShelf {
         }
     }
 
-    static func clear() { line.async { try? FileManager.default.removeItem(at: folder) } }
+    static func clear() {
+        line.async {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: papers)
+        }
+    }
 
-    /// De av filerna som inte finns i telefonen.
-    static func missing(_ paths: [String]) async -> [String] {
+    // MARK: Papperen
+
+    /// Biljetter och annat jag har skickat. Cachen får iOS tömma när det är ont om plats, men inte den här mappen.
+    private static let papers = URL.applicationSupportDirectory.appendingPathComponent("Papper", isDirectory: true)
+    private static func kept(_ path: String) -> URL { papers.appendingPathComponent(file(path).lastPathComponent) }
+
+    /// Lägger det som redan är hämtat i säkerhet och svarar med det som inte finns i telefonen.
+    static func secure(_ paths: [String]) async -> [String] {
         await withCheckedContinuation { done in
-            line.async { done.resume(returning: paths.filter { !FileManager.default.fileExists(atPath: file($0).path) }) }
+            line.async {
+                let files = FileManager.default
+                if !files.fileExists(atPath: papers.path) {
+                    try? files.createDirectory(at: papers, withIntermediateDirectories: true)
+                    // De ska inte följa med i telefonens säkerhetskopia.
+                    var values = URLResourceValues()
+                    values.isExcludedFromBackup = true
+                    var place = papers
+                    try? place.setResourceValues(values)
+                }
+                done.resume(returning: paths.filter { path in
+                    let goal = kept(path)
+                    if files.fileExists(atPath: goal.path) { return false }
+                    return (try? files.copyItem(at: file(path), to: goal)) == nil
+                })
+            }
+        }
+    }
+
+    /// Det som inte längre hör till något samtal tas bort.
+    static func tidy(_ paths: [String]) {
+        let wanted = Set(paths.map { kept($0).lastPathComponent })
+        line.async {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: papers.path)) ?? [] where !wanted.contains(name) {
+                try? FileManager.default.removeItem(at: papers.appendingPathComponent(name))
+            }
         }
     }
 }

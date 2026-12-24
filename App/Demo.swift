@@ -13,6 +13,7 @@ final class Demo: Backend {
     private var claude: ClaudeMemory?
     private var fickan = ["rom.plan"]
     private var cards = DemoScenes.cards
+    private var flights = DemoScenes.flights
     private var routines = [
         Routine(id: "r1", title: "Veckans matpriser", text: "Jämför priset på det vi brukar köpa i tre butiker och visa var det är billigast.",
                 kind: "uppdrag", time: "10:00", days: [7], date: nil, on: true, threadId: "allt"),
@@ -222,11 +223,29 @@ final class Demo: Backend {
     }
 
     func handover() {
-        add("allt", .text, "Gör kort till resan. Vi bor på Hoa Sen, och jag tål inte jordnötter.", mine: true)
+        // Tråden öppnas efteråt, så att allt redan ligger där.
+        add("rom", .text, "Gör kort till resan. Vi bor på Hoa Sen, och jag tål inte jordnötter.", mine: true)
         var data = MessageData()
         data.kort = cards.map(\.id)
-        let message = add("allt", .kort, cards.map(\.title).joined(separator: ", "), data)
-        listener?.yield(ServerEvent(type: "message", message: message))
+        add("rom", .kort, cards.map(\.title).joined(separator: ", "), data)
+    }
+
+    /// Biljetten och flygningarna som Duet läste ur den.
+    func ticketed(live: Bool) {
+        var ticket = MessageData()
+        ticket.files = [SentFile(name: "Biljett Hanoi.pdf", url: "/api/files/biljett-hanoi.pdf", size: 212_000, sort: "pdf", sidor: 1)]
+        let sent = add("rom", .text, "Här är biljetten till Hanoi", ticket, mine: true)
+        var data = MessageData()
+        data.flyg = flights.map(\.id)
+        let row = add("rom", .flyg, flights.map(\.name).joined(separator: ", "), data, at: Clock.now + 1)
+        let said = add("rom", .text, "Sparat. Jag följer båda flygen, och på låsskärmen ser du hur långt det är kvar även utan nät.", at: Clock.now + 2)
+        guard live else { return }
+        for message in [sent, row, said] { listener?.yield(ServerEvent(type: "message", message: message)) }
+    }
+
+    func remove(flight id: String) async throws {
+        flights.removeAll { $0.id == id }
+        listener?.yield(ServerEvent(type: "flyg", flyg: Loose(flights)))
     }
 
     func remove(card id: String) async throws {
@@ -359,7 +378,7 @@ final class Demo: Backend {
     func state() async throws -> Snapshot {
         Snapshot(threads: Array(threads.values), memory: memory, settings: settings, usage: Usage(fiveHour: 0.34, week: 0.52),
                  datorer: machine.map { [$0] }, rutiner: routines, claude: claude,
-                 fickan: fickan, fickdokument: fickan.compactMap { docs[$0] }, figur: DemoScenes.wear, kort: cards, kurser: DemoScenes.rates, fornyelse: lease)
+                 fickan: fickan, fickdokument: fickan.compactMap { docs[$0] }, figur: DemoScenes.wear, kort: cards, kurser: DemoScenes.rates, fornyelse: lease, flyg: Loose(flights))
     }
 
     func open(_ thread: String, before: Double?) async throws -> ThreadPage {

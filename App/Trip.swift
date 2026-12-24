@@ -16,9 +16,8 @@ struct TripPage: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var calm
 
-    private enum Page: String, Identifiable, Hashable {
-        case renewal, account
-        var id: String { rawValue }
+    private enum Page: Hashable {
+        case renewal, account, papers, flight(String)
     }
 
     private enum Mark { case checking, fine, todo, note }
@@ -38,7 +37,7 @@ struct TripPage: View {
 
     var body: some View {
         let checks = checks
-        let busy = stamped < checks.count
+        let busy = stamped < checks.count || checks.contains { $0.mark == .checking }
         ScrollView {
             VStack(spacing: 0) {
                 Figure(mode: busy ? .think : .idle, size: 88).accessibilityHidden(true)
@@ -75,10 +74,17 @@ struct TripPage: View {
             switch page {
             case .renewal: RenewalPage(store: store)
             case .account: AccountPage(store: store)
+            case .papers: PapersPage(store: store)
+            case .flight(let id): FlightPage(store: store, id: id)
             }
         }
         // Körs igen när man kommer tillbaka från en av sidorna.
         .task(id: page) { if page == nil { await look() } }
+        // Kommer det en biljett till medan man tittar räknas den med.
+        .task(id: store.papers) {
+            let left = await store.papersMissing()
+            if !Task.isCancelled { missing = left }
+        }
         .task { await stamp() }
         .translationTask(download) { session in
             // iOS frågar själv innan något laddas ner.
@@ -142,7 +148,16 @@ struct TripPage: View {
 
     // MARK: Kollarna
 
-    private var checks: [Check] { [app, claude, offline, interpreter, papers, cards, money, notices] }
+    private var checks: [Check] { [flight, app, claude, papers, cards, offline, interpreter, money, notices] }
+
+    private var flight: Check {
+        let title = "Flyget"
+        guard let flight = store.flight(), flight.landar > Clock.now else {
+            return Check(id: "flyget", title: title, text: "Skicka biljetten till mig, så följer jag flyget på låsskärmen, även i flygläge.", mark: .todo, button: "Skriv till Duet") { store.write() }
+        }
+        let when = Flight.day(flight.lyfter, flight.fran) + " klockan " + Flight.clock(flight.lyfter, flight.fran)
+        return Check(id: "flyget", title: title, text: flight.name + " lyfter " + when + ". Öppna mig på flygplatsen, så ligger det på låsskärmen hela vägen.", mark: .fine, button: "Visa") { page = .flight(flight.id) }
+    }
 
     private var app: Check {
         let title = "Appen på telefonen"
@@ -152,6 +167,7 @@ struct TripPage: View {
         guard renewal?.ready == true else {
             return Check(id: "appen", title: title, text: until + " Servern kan inte förnya den än.", mark: .todo, button: "Visa") { page = .renewal }
         }
+        if let stuck = renewal?.stuck { return Check(id: "appen", title: title, text: until + " " + stuck, mark: .todo, button: "Visa") { page = .renewal } }
         let fresh = (till ?? 0) > Clock.now + 2 * Self.day
         return Check(id: "appen", title: title, text: until + " Jag förnyar den själv när telefonen är på ett wifi med Tailscale på.",
                      mark: fresh ? .fine : .todo, button: fresh ? nil : "Förnya nu") { page = .renewal }
@@ -160,7 +176,12 @@ struct TripPage: View {
     private var claude: Check {
         let title = "Inloggningen i Claude"
         guard asked else { return Check(id: "claude", title: title, text: "Kollar hur länge den räcker", mark: .checking) }
-        guard let account else { return Check(id: "claude", title: title, text: "Jag når inte servern just nu, så jag vet inte hur länge den räcker.", mark: .note) }
+        guard let account else {
+            return Check(id: "claude", title: title, text: "Jag når inte servern just nu, så jag vet inte hur länge den räcker.", mark: .todo, button: "Kolla igen") {
+                asked = false
+                Task { await look() }
+            }
+        }
         guard account.inloggad == true, let till = account.till else {
             return Check(id: "claude", title: title, text: "Claude är utloggat, så jag kan inte svara.", mark: .todo, button: "Logga in") { page = .account }
         }
@@ -203,9 +224,10 @@ struct TripPage: View {
         }
         guard let missing else { return Check(id: "papper", title: title, text: "Letar igenom samtalen", mark: .checking) }
         if missing == 0 {
-            return Check(id: "papper", title: title, text: all == 1 ? "Filen i samtalen går att öppna utan nät." : "Alla \(all) filer i samtalen går att öppna utan nät.", mark: .fine)
+            return Check(id: "papper", title: title, text: all == 1 ? "Det du har skickat går att öppna utan nät." : "De \(all) senaste filerna och bilderna du har skickat går att öppna utan nät.",
+                         mark: .fine, button: "Visa") { page = .papers }
         }
-        return Check(id: "papper", title: title, text: missing == 1 ? "En fil finns bara på servern." : "\(missing) filer finns bara på servern.",
+        return Check(id: "papper", title: title, text: missing == 1 ? "En av dem finns bara på servern." : "\(missing) av dem finns bara på servern.",
                      mark: .todo, button: fetching ? "Hämtar" : "Spara i telefonen", action: fetch)
     }
 
@@ -236,11 +258,7 @@ struct TripPage: View {
 
     private func look() async {
         tongue = Tongue.chosen
-        async let language = PocketTranslator.status(tongue)
-        async let left = store.papersMissing()
-        let demo = store.isDemo
-        words = demo ? .installed : await language
-        missing = demo ? 0 : await left
+        words = store.isDemo ? .installed : await PocketTranslator.status(tongue)
         if let latest = try? await store.backend?.account(nil) { account = latest }
         guard !Task.isCancelled else { return }
         asked = true
@@ -261,7 +279,10 @@ struct TripPage: View {
     private func stamp() async {
         try? await Task.sleep(for: .milliseconds(420))
         while stamped < checks.count {
-            for _ in 0..<80 where checks[stamped].mark == .checking && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+            for _ in 0..<80 {
+                guard checks[stamped].mark == .checking else { break }
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
             guard !Task.isCancelled else { return }
             if checks[stamped].mark == .fine { Haptics.tap() }
             withAnimation(Look.spring) { stamped += 1 }

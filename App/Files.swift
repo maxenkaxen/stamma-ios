@@ -112,22 +112,61 @@ extension Store {
         return data
     }
 
-    /// Filerna i samtalen, de nyaste först.
-    var papers: [String] {
+    /// Allt jag har skickat, det nyaste först. Bilderna får inte tränga undan filerna.
+    var papers: [Paper] {
         var seen: Set<String> = []
-        let sent = messages.values.joined().filter { $0.data.files?.isEmpty == false }.sorted { $0.at > $1.at }
-        return Array(sent.flatMap { $0.data.files ?? [] }.compactMap(\.url).filter { seen.insert($0).inserted }.prefix(60))
+        let sent = messages.values.joined().flatMap(\.papers)
+        let all = (sent + oldPapers).sorted { $0.at > $1.at }.filter { seen.insert($0.path).inserted }
+        let files = all.filter { !$0.isPicture }.prefix(60), pictures = all.filter(\.isPicture).prefix(40)
+        return (files + pictures).sorted { $0.at > $1.at }
     }
 
-    func papersMissing() async -> Int { await PictureShelf.missing(papers).count }
+    func papersMissing() async -> Int { isDemo ? 0 : await PictureShelf.secure(papers.map(\.path)).count }
 
-    /// Biljetter och andra filer ska gå att öppna på planet också. `free`: bara när nätet inte kostar.
+    /// Biljetter och andra papper ska gå att öppna på planet också. `free`: bara när nätet inte kostar.
     func fetchPapers(free: Bool = false) async {
         guard !isDemo else { return }
-        for path in await PictureShelf.missing(papers) {
-            guard !Task.isCancelled, !free || KeepAwake.shared.canFetchFiles else { return }
+        let paths = papers.map(\.path)
+        let missing = await PictureShelf.secure(paths)
+        for path in missing {
+            guard !Task.isCancelled, !free || KeepAwake.shared.canFetchFiles else { break }
             _ = await fetch(path)
         }
+        if !missing.isEmpty { _ = await PictureShelf.secure(missing) }
+        PictureShelf.tidy(paths)
+    }
+
+    func open(paper: Paper) async {
+        guard !paper.isPicture else { return await peek([paper.path], first: 0) }
+        let current = session
+        let data = await fetch(paper.path)
+        guard current == session else { return }
+        guard let data, let url = Peek.write(data, paper.name) else { return say(offline ? "Filen öppnas när nätet är tillbaka." : "Filen går inte att öppna.") }
+        show([url], first: url)
+    }
+}
+
+/// En biljett, en bokning eller en bild som jag har skickat. Listan sparas i telefonen, så att allt går att hitta utan nät.
+struct Paper: Codable, Equatable, Identifiable {
+    let path: String
+    let name: String
+    var sort = "bild"
+    var size: Int?
+    var sidor: Int?
+    let at: Double
+    let threadId: String
+    var id: String { path }
+    var isPicture: Bool { sort == "bild" }
+    var file: SentFile { SentFile(name: name, url: path, size: size ?? 0, sort: sort, sidor: sidor) }
+}
+
+extension Message {
+    var papers: [Paper] {
+        let files = (data.files ?? []).compactMap { file in
+            file.url.map { Paper(path: $0, name: file.name, sort: file.sort, size: file.size, sidor: file.sidor, at: at, threadId: threadId) }
+        }
+        let pictures = mine ? (data.images ?? []).map { Paper(path: $0, name: "Bild", at: at, threadId: threadId) } : []
+        return (files + pictures).filter { $0.path.hasPrefix("/api/files/") }
     }
 }
 
@@ -159,6 +198,97 @@ enum Peek {
     }
 
     static func clear() { try? FileManager.default.removeItem(at: root) }
+}
+
+/// Filvisaren måste öppnas från det som ligger överst, annars händer ingenting.
+struct Peeking: ViewModifier {
+    @Bindable var store: Store
+    let sheet: Bool
+
+    func body(content: Content) -> some View {
+        content.quickLookPreview(Binding(get: { (store.sheet != nil) == sheet ? store.peeking : nil }, set: { store.peeking = $0 }), in: store.peeks)
+    }
+}
+
+// MARK: Alla papper
+
+/// Allt jag har skickat till Duet, samlat. Det går att öppna utan nät.
+struct PapersPage: View {
+    let store: Store
+    @State private var opening: String?
+
+    var body: some View {
+        let papers = store.papers
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(Array(papers.enumerated()), id: \.element.id) { index, paper in
+                    if index > 0 { Rectangle().fill(Look.line).frame(height: 1).padding(.leading, 76) }
+                    Button {
+                        guard opening == nil else { return }
+                        opening = paper.id
+                        Task {
+                            await store.open(paper: paper)
+                            opening = nil
+                        }
+                    } label: { row(paper) }
+                        .buttonStyle(Press(scale: 0.98))
+                }
+            }
+            .background(Look.card, in: .rect(cornerRadius: 26))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay { if papers.isEmpty { empty } }
+        .background(Look.page)
+        .navigationTitle("Papper")
+        .navigationBarTitleDisplayMode(.inline)
+        .modifier(Peeking(store: store, sheet: true))
+    }
+
+    private var empty: some View {
+        VStack(spacing: 8) {
+            Figure(mode: .idle, size: 96)
+            Text("Inga papper än").font(Look.serif(24, .medium, relativeTo: .title2)).foregroundStyle(Look.ink)
+            Text("Skicka biljetter och bokningar i samtalet, så ligger de här även när nätet är borta.")
+                .font(Look.sans(16, relativeTo: .callout))
+                .foregroundStyle(Look.muted)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 290)
+        }
+    }
+
+    private func row(_ paper: Paper) -> some View {
+        HStack(spacing: 14) {
+            Group {
+                if paper.isPicture { RemotePicture(path: paper.path) } else {
+                    Image(systemName: paper.file.symbol)
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(Look.accentText)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Look.tint)
+                }
+            }
+            .frame(width: 48, height: 48)
+            .clipShape(.rect(cornerRadius: 13))
+            .overlay { if opening == paper.id { ProgressView().controlSize(.small) } }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(paper.name).font(Look.sans(16.5, .medium)).foregroundStyle(Look.ink).lineLimit(1).truncationMode(.middle)
+                Text(about(paper)).font(Look.sans(14, relativeTo: .footnote)).foregroundStyle(Look.muted).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Öppnar filen")
+    }
+
+    private func about(_ paper: Paper) -> String {
+        let thread = store.threads[paper.threadId].map { $0.main ? "" : ", " + $0.title } ?? ""
+        return Clock.long(paper.at) + thread
+    }
 }
 
 // MARK: Välja och skanna

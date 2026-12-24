@@ -85,6 +85,8 @@ struct MessageData: Codable, Equatable {
     var sidor: [Page]?
     /// Korten som delades ut i den här raden.
     var kort: [String]?
+    /// Flygningarna som sparades i den här raden.
+    var flyg: [String]?
     var kamera: Bool?
     /// Det telefonen själv svarade på mitt meddelande medan nätet var borta.
     var telefon: String?
@@ -152,7 +154,7 @@ struct SentFile: Codable, Equatable {
 }
 
 struct Message: Codable, Identifiable, Equatable {
-    enum Kind: String { case text, suggest, draft, choice, doc, thread, error, dator, approve, rutin, kalender, brief, kvall, kort }
+    enum Kind: String { case text, suggest, draft, choice, doc, thread, error, dator, approve, rutin, kalender, brief, kvall, kort, flyg }
     let id: String
     let threadId: String
     let role: String
@@ -337,6 +339,24 @@ struct Snapshot: Decodable {
     var kort: [HandCard]?
     var kurser: Rates?
     var fornyelse: Renewal?
+    var flyg: Loose<Flight>?
+}
+
+/// En rad som inte går att läsa hoppas över, så att den inte stoppar hela läget.
+struct Loose<Item: Decodable>: Decodable {
+    let items: [Item]
+    init(_ items: [Item]) { self.items = items }
+
+    init(from decoder: Decoder) throws {
+        var box = try decoder.unkeyedContainer()
+        var found: [Item] = []
+        while !box.isAtEnd {
+            if let item = try? box.decode(Item.self) { found.append(item) } else { _ = try box.decode(Skip.self) }
+        }
+        items = found
+    }
+
+    private struct Skip: Decodable { init(from decoder: Decoder) throws {} }
 }
 
 struct ThreadPage: Decodable {
@@ -376,6 +396,7 @@ struct ServerEvent: Decodable {
     var kort: [HandCard]?
     var kurser: Rates?
     var fornyelse: Renewal?
+    var flyg: Loose<Flight>?
     /// Med linjens första hälsning: hela läget och tråden man står i, packat.
     var paket: String?
     var packed: Packed?
