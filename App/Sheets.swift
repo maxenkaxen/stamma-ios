@@ -321,6 +321,7 @@ struct SheetView: View {
         case .renewal: NavigationStack { RenewalPage(store: store) }
         case .trip: NavigationStack { TripPage(store: store) }
         case .papers: NavigationStack { PapersPage(store: store) }
+        case .purse: NavigationStack { PursePage(store: store) }
         case .flight(let id): NavigationStack { FlightPage(store: store, id: id).id(id) }
         }
     }

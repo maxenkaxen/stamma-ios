@@ -105,6 +105,7 @@ struct MessageRow: View, Equatable {
         case .kvall: EveningPage(store: store, message: message)
         case .kort: CardPile(store: store, message: message)
         case .flyg: FlightRow(store: store, message: message)
+        case .kassa: SlipRow(store: store, message: message)
         }
     }
 }

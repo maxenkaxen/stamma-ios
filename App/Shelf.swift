@@ -146,6 +146,7 @@ final class Shelf: @unchecked Sendable {
         var rates: Rates?
         var flights: [Flight]?
         var papers: [SavedFile]?
+        var spends: [Spend]?
         /// `updatedAt` för varje tråd när den hämtades.
         var fetched: [String: Double] = [:]
     }
@@ -157,7 +158,8 @@ final class Shelf: @unchecked Sendable {
         var drafts: [String: Draft] = [:]
         var outbox: [Outgoing] = []
         var ticks: [Tick] = []
-        var empty: Bool { drafts.isEmpty && outbox.isEmpty && ticks.isEmpty }
+        var unpaid: [PurseChange] = []
+        var empty: Bool { drafts.isEmpty && outbox.isEmpty && ticks.isEmpty && unpaid.isEmpty }
     }
 
     static let shared = Shelf(folder: URL.applicationSupportDirectory.appendingPathComponent("Duet", isDirectory: true))
@@ -297,6 +299,7 @@ extension Shelf.Known {
         rates = try box.decodeIfPresent(Rates.self, forKey: .rates)
         flights = try? box.decodeIfPresent([Flight].self, forKey: .flights)
         papers = try? box.decodeIfPresent([SavedFile].self, forKey: .papers)
+        spends = try? box.decodeIfPresent([Spend].self, forKey: .spends)
         fetched = try box.decodeIfPresent([String: Double].self, forKey: .fetched) ?? [:]
     }
 }
@@ -308,6 +311,7 @@ extension Shelf.Mine {
         drafts = try box.decodeIfPresent([String: Draft].self, forKey: .drafts) ?? [:]
         outbox = try box.decodeIfPresent([Outgoing].self, forKey: .outbox) ?? []
         ticks = try box.decodeIfPresent([Tick].self, forKey: .ticks) ?? []
+        unpaid = try box.decodeIfPresent([PurseChange].self, forKey: .unpaid) ?? []
     }
 }
 

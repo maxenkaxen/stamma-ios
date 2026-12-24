@@ -28,6 +28,7 @@ protocol Backend {
     func remove(routine id: String) async throws
     func remove(card id: String) async throws
     func remove(flight id: String) async throws
+    func purse(_ change: PurseChange) async throws -> [Spend]
     func search(_ words: String) async throws -> [SearchHit]
     func claudeMemory(_ name: String?, _ data: Data?) async throws -> ClaudeMemory?
     func forgetLogins() async throws
@@ -63,6 +64,7 @@ extension Backend {
     func watched() async throws -> [Watched] { [] }
     func remove(card id: String) async throws {}
     func remove(flight id: String) async throws {}
+    func purse(_ change: PurseChange) async throws -> [Spend] { change.spend.map { [$0] } ?? [] }
     func account(_ body: [String: Any]?) async throws -> ClaudeAccount { throw ServerError.unreachable }
     func renewal(_ ask: Renewal.Ask) async throws -> Renewal.Reply { throw ServerError.unreachable }
     func forget(watched id: String) async throws {}
@@ -114,7 +116,7 @@ extension Server: Backend {
 @MainActor @Observable
 final class Store {
     enum Sheet: Identifiable, Equatable {
-        case doc(String), settings, thread, routines, widgets, devices, watched, account, calls, renewal, trip, papers, flight(String)
+        case doc(String), settings, thread, routines, widgets, devices, watched, account, calls, renewal, trip, papers, purse, flight(String)
         var id: String {
             switch self {
             case .doc(let id): "doc." + id
@@ -129,6 +131,7 @@ final class Store {
             case .renewal: "renewal"
             case .trip: "trip"
             case .papers: "papers"
+            case .purse: "purse"
             // Ett annat flyg byts på samma sida.
             case .flight: "flight"
             }
@@ -259,6 +262,10 @@ final class Store {
     /// Samtalet med rösten väntar på besked direkt i stället för att lägga sig i kö.
     @ObservationIgnored private var impatient: [String: CheckedContinuation<Message?, Never>] = [:]
     @ObservationIgnored private var ticks: [Tick] = []
+    /// Reskassan som servern har den, och det som inte har kommit fram än.
+    private var spends: [Spend] = []
+    private var unpaid: [PurseChange] = []
+    @ObservationIgnored private var paying: Task<Void, Never>?
     /// Dokumenten som servern har dem, medan mina avbockningar är på väg.
     @ObservationIgnored private var solid: [String: Doc] = [:]
     @ObservationIgnored private var ticking: Task<Void, Never>?
@@ -384,6 +391,7 @@ final class Store {
             return item
         }
         ticks = mine.ticks
+        unpaid = mine.unpaid
         for item in outbox {
             let message = item.message
             pending[item.id] = message
@@ -432,7 +440,7 @@ final class Store {
         let papers = docs.values.map { solid[$0.id] ?? $0 }.filter { !$0.editing && ($0.text.utf8.count < 400_000 || important.contains($0.id)) }
             .sorted { $0.updatedAt > $1.updatedAt }.enumerated().compactMap { $0.offset < 150 || important.contains($0.element.id) ? $0.element : nil }
         return Shelf.Known(threads: recent, messages: kept, older: older, docs: papers,
-                           memory: memory, settings: settings, routines: routines, claude: claude, pocket: pocket, cards: cards, rates: rates, flights: flights, papers: oldPapers,
+                           memory: memory, settings: settings, routines: routines, claude: claude, pocket: pocket, cards: cards, rates: rates, flights: flights, papers: oldPapers, spends: spends,
                            fetched: fetched.filter { kept[$0.key] != nil })
     }
 
@@ -442,7 +450,7 @@ final class Store {
         keepingMine?.cancel()
         let save = { [self] in
             let queue = outbox.filter { impatient[$0.id] == nil }
-            shelf.save(Shelf.Mine(home: home, drafts: drafts.filter { !$0.value.empty || $0.value.reply != nil }, outbox: queue, ticks: ticks)) { [weak self] in
+            shelf.save(Shelf.Mine(home: home, drafts: drafts.filter { !$0.value.empty || $0.value.reply != nil }, outbox: queue, ticks: ticks, unpaid: unpaid)) { [weak self] in
                 Task { @MainActor in self?.say("Det gick inte att spara i telefonen.") }
             }
         }
@@ -523,6 +531,8 @@ final class Store {
         sending = nil
         ticking?.cancel()
         ticking = nil
+        paying?.cancel()
+        paying = nil
         keepingKnown?.cancel()
         keepingKnown = nil
         keepingMine?.cancel()
@@ -542,6 +552,8 @@ final class Store {
         cards = []
         flights = []
         oldPapers = []
+        spends = []
+        unpaid = []
         rates = nil
         parted = []
         fetched = [:]
@@ -621,6 +633,7 @@ final class Store {
         follow()
         seen()
         followFlights()
+        arrive()
         if !isDemo { LockScreen.shared.clearAnswered() }
         resetRetries()
         collect()
@@ -747,11 +760,11 @@ final class Store {
     /// Det som fanns när en hämtning började. Det som har ändrats sedan dess har företräde.
     private struct Before {
         let threads: [String: ChatThread], machines: [String: Machine], memory: [Memory], settings: Settings
-        let pocket: [String], cards: [HandCard], routines: [Routine], claude: ClaudeMemory?, renewal: Renewal?, flights: [Flight]
+        let pocket: [String], cards: [HandCard], routines: [Routine], claude: ClaudeMemory?, renewal: Renewal?, flights: [Flight], spends: [Spend]
     }
     private var before: Before {
         Before(threads: threads, machines: machines, memory: memory, settings: settings, pocket: pocket, cards: cards, routines: routines, claude: claude,
-               renewal: renewal, flights: flights)
+               renewal: renewal, flights: flights, spends: spends)
     }
 
     /// Allt som hälsningen kan ändra, som det var innan den hämtades.
@@ -807,6 +820,8 @@ final class Store {
         if old.cards == cards, let kort = state.kort { cards = kort }
         if let kurser = state.kurser { rates = kurser }
         if old.flights == flights, let flyg = state.flyg { put(flyg.items) }
+        if old.spends == spends, let kassa = state.kassa { spends = kassa.items }
+        settleUp()
         take(old.renewal == renewal ? state.fornyelse : nil)
         state.fickdokument?.forEach { take($0) }
         barkOn = state.bark == true
@@ -1010,6 +1025,7 @@ final class Store {
         case "fickan": if let list = event.fickan { pocket = list }
         case "kort": if let list = event.kort { cards = list }
         case "flyg": if let list = event.flyg { put(list.items) }
+        case "kassa": if let list = event.kassa { spends = list.items }
         case "kurser": if let latest = event.kurser { rates = latest }
         case "fornyelse": if let latest = event.fornyelse { take(latest) }
         case "dator": if let machine = event.dator { put(machine) }
@@ -1572,6 +1588,7 @@ final class Store {
         stock.memory = memory
         stock.cards = cards
         stock.flights = flights
+        stock.spends = purse
         stock.routines = routines
         stock.rates = rates
         stock.slots = isDemo ? [] : CalendarLink.shared.upcoming()
@@ -1909,6 +1926,82 @@ final class Store {
         if on { pocket.insert(doc, at: 0) }
         let wanted = pocket
         Task { if await attempt({ try await backend.pocket(wanted) }) == nil, pocket == wanted { pocket = old } }
+    }
+
+    // MARK: Framme
+
+    @ObservationIgnored private var arriving: Task<Void, Never>?
+
+    /// Första gången appen öppnas efter landningen faller stämpeln. Gör man något annat just då väntar den till nästa gång.
+    private func arrive() {
+        guard !isDemo else { return }
+        arriving?.cancel()
+        arriving = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(900)) } catch { return }
+            guard let self, self.active, self.paired, self.extra == nil, self.sheet == nil, self.watching == nil, !self.away, !self.talking, !self.island, !Phone.shared.live,
+                  self.draft.empty, let arrived = Arrival.due(zone: TimeZone.current.identifier, flights: self.flights, stamps: Arrival.stamps) else { return }
+            Arrival.stamps.append(arrived)
+            self.show(.arrival(arrived, fresh: true))
+        }
+    }
+
+    // MARK: Reskassan
+
+    /// Allt man har gjort av med, även det som bara finns i telefonen än.
+    var purse: [Spend] {
+        guard !unpaid.isEmpty else { return spends }
+        let changed = Set(unpaid.map(\.id))
+        return (spends.filter { !changed.contains($0.id) } + unpaid.compactMap(\.spend)).sorted { $0.at < $1.at }
+    }
+    func waits(_ spend: String) -> Bool { unpaid.contains { $0.id == spend } }
+
+    /// Kronor i dag, med alla köp.
+    var spentToday: Double { purse.reduce(0) { $0 + (Calendar.current.isDateInToday(Clock.date($1.at)) ? $1.sek ?? 0 : 0) } }
+
+    /// På resande fot: ett flyg är på gång, kassan används eller så betalar man med något annat där man är.
+    var travelling: Bool {
+        let now = Clock.now, day = 86_400_000.0
+        return flights.contains { $0.lyfter - 14 * day < now && now < $0.landar + 30 * day } || !purse.isEmpty || QuickSum.currency(in: TimeZone.current.identifier) != nil
+    }
+
+    func pay(_ spend: Spend) { change(PurseChange(id: spend.id, spend: spend)) }
+    func refund(_ id: String) { change(PurseChange(id: id)) }
+
+    private func change(_ one: PurseChange) {
+        guard paired else { return }
+        unpaid.removeAll { $0.id == one.id }
+        unpaid.append(one)
+        keepMine()
+        settleUp()
+    }
+
+    /// Skickar det som väntar, ett i taget. Samma post kan komma fram två gånger utan att räknas dubbelt.
+    private func settleUp() {
+        guard paying == nil, !unpaid.isEmpty, let backend else { return }
+        let current = session
+        paying = Task { [weak self] in
+            await self?.settleAll(backend, current)
+            if let self, current == self.session { self.paying = nil }
+        }
+    }
+
+    private func settleAll(_ backend: Backend, _ current: Int) async {
+        while current == session, !Task.isCancelled, let one = unpaid.first {
+            do {
+                let list = try await backend.purse(one)
+                guard current == session, !Task.isCancelled else { return }
+                spends = list
+            } catch {
+                guard current == session, !Task.isCancelled else { return }
+                if case ServerError.login = error { return lostLogin() }
+                // Utan nät ligger det kvar till nästa gång.
+                guard case ServerError.refused(let status, let why) = error, (400..<500).contains(status), status != 408, status != 429 else { return }
+                say(why)
+            }
+            unpaid.removeAll { $0 == one }
+            keepMine()
+            keepKnown()
+        }
     }
 
     // MARK: Korten och vägen hem

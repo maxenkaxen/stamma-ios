@@ -136,6 +136,72 @@ import XCTest
         shot("100-fore")
     }
 
+    /// Raden skrivs ut som ett kvitto, och summan rullar upp.
+    func testPurse() {
+        app.launchArguments = ["-demo", "-vy", "kassan"]
+        app.launch()
+        let field = app.textFields["utgift"].firstMatch
+        XCTAssert(field.waitForExistence(timeout: 30))
+        Thread.sleep(forTimeInterval: 1.6)
+        shot("120-kassan")
+        field.tap()
+        field.typeText("450k middag vid sjön")
+        Thread.sleep(forTimeInterval: 0.6)
+        shot("121-kassan")
+        app.buttons["lagg-till"].firstMatch.tap()
+        shot("122-kassan")
+        Thread.sleep(forTimeInterval: 0.9)
+        shot("123-kassan")
+        XCTAssert(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Middag vid sjön'")).firstMatch.exists)
+        app.launchArguments = ["-demo", "-vy", "kassan", "nyresa"]
+        app.launch()
+        XCTAssert(app.staticTexts["Vad kostade det?"].firstMatch.waitForExistence(timeout: 30))
+        Thread.sleep(forTimeInterval: 1)
+        shot("124-tom")
+    }
+
+    func testSlip() {
+        app.launchArguments = ["-demo", "-vy", "kvittot"]
+        app.launch()
+        let slip = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Phở vid stationen'")).firstMatch
+        XCTAssert(slip.waitForExistence(timeout: 30))
+        Thread.sleep(forTimeInterval: 1.5)
+        shot("125-kvitto")
+        slip.tap()
+        XCTAssert(app.navigationBars["Reskassan"].firstMatch.waitForExistence(timeout: 6))
+    }
+
+    /// Stämpeln faller, och sidan under den går att använda.
+    func testArrival() {
+        app.launchArguments = ["-demo", "-vy", "framme"]
+        app.launch()
+        XCTAssert(app.buttons["Visa hotellet för chauffören"].firstMatch.waitForExistence(timeout: 30))
+        Thread.sleep(forTimeInterval: 1.5)
+        shot("126-framme")
+        app.swipeUp()
+        Thread.sleep(forTimeInterval: 0.9)
+        shot("127-framme")
+        app.swipeUp()
+        Thread.sleep(forTimeInterval: 0.9)
+        shot("128-framme")
+        XCTAssert(app.buttons["Ring polis, 113"].firstMatch.exists)
+        app.swipeDown()
+        app.swipeDown()
+        app.buttons["Visa hotellet för chauffören"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1.5)
+        shot("129-kortet")
+    }
+
+    func testTravelMenu() {
+        open()
+        app.buttons["Lägg till bild eller fil"].firstMatch.tap()
+        XCTAssert(app.buttons["Kassan"].firstMatch.waitForExistence(timeout: 6))
+        Thread.sleep(forTimeInterval: 0.8)
+        shot("130-meny")
+        app.buttons["Flyget"].firstMatch.tap()
+        XCTAssert(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Lyfter'")).firstMatch.waitForExistence(timeout: 6))
+    }
+
     func testPapers() {
         app.launchArguments = ["-demo", "-vy", "papper"]
         app.launch()

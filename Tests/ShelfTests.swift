@@ -23,6 +23,8 @@ private final class FakeServer: Backend {
     var zones: [String] = []
     var saves: [String] = []
     var doc = Doc(id: "a.lista", threadId: "a", title: "Packlista", icon: "lista", text: "- [ ] Pass\n- [ ] Laddare\n- [ ] Pass", updatedAt: 5, editing: false, version: 3)
+    var spends: [Spend] = []
+    var paid: [PurseChange] = []
     var stored: [Message] = [Message(id: "m1", threadId: "a", role: "ai", at: 1000, text: "Här är listan")]
     private var listeners: [AsyncThrowingStream<ServerEvent, Error>.Continuation] = []
 
@@ -45,7 +47,15 @@ private final class FakeServer: Backend {
     func state() async throws -> Snapshot {
         try reach()
         return Snapshot(threads: threads, memory: [], settings: Settings(name: "Kim", zon: zones.last ?? "Europe/Stockholm"), usage: nil, datorer: [],
-                        fickan: hasTrip ? ["a.lista"] : [], fickdokument: hasTrip ? [doc] : [])
+                        fickan: hasTrip ? ["a.lista"] : [], fickdokument: hasTrip ? [doc] : [], kassa: Loose(spends))
+    }
+    func purse(_ change: PurseChange) async throws -> [Spend] {
+        try reach()
+        if let refuses { throw ServerError.refused(400, refuses) }
+        paid.append(change)
+        spends.removeAll { $0.id == change.id }
+        if let spend = change.spend { spends.append(spend) }
+        return spends
     }
     func open(_ thread: String, before: Double?) async throws -> ThreadPage {
         try reach()
@@ -363,6 +373,42 @@ final class ShelfTests: XCTestCase {
         PictureShelf.tidy([])
         missing = await PictureShelf.secure([path])
         XCTAssertEqual(missing, [path])
+    }
+
+    /// Det man betalar utan nät syns direkt, ligger kvar när appen öppnas igen och skickas en gång när nätet är tillbaka.
+    func testSpendingWaitsForTheNetwork() async throws {
+        func spend(_ id: String, _ kronor: Double) -> Spend {
+            Spend(id: id, belopp: kronor, valuta: "SEK", sek: kronor, text: "Fika", sort: "mat", at: Clock.now)
+        }
+        let server = FakeServer()
+        server.spends = [spend("gammal", 100)]
+        try await readOnce(server)
+        server.drop()
+        let first = Store(backend: server, shelf: shelf)
+        try await until("det sparade") { first.purse.map(\.id) == ["gammal"] }
+        first.pay(spend("ny", 40))
+        first.pay(spend("fel", 7))
+        first.refund("fel")
+        first.refund("gammal")
+        XCTAssertEqual(first.purse.map(\.id), ["ny"])
+        XCTAssertEqual(first.spentToday, 40)
+        XCTAssertTrue(first.waits("ny"))
+        first.sleep()
+        shelf.flush()
+        let second = Store(backend: server, shelf: shelf)
+        defer { second.sleep() }
+        XCTAssertEqual(second.purse.map(\.id), ["ny"])
+        server.online = true
+        second.wake()
+        try await until("allt framme") { !second.waits("ny") && !second.waits("gammal") && !second.waits("fel") }
+        XCTAssertEqual(server.paid.map(\.id), ["ny", "fel", "gammal"])
+        XCTAssertEqual(server.spends.map(\.id), ["ny"])
+        XCTAssertEqual(second.purse.map(\.id), ["ny"])
+        // Det servern inte vill ha försvinner, med ett besked.
+        server.refuses = "Beloppet gick inte att läsa."
+        second.pay(spend("konstig", 1))
+        try await until("nej från servern") { second.toast == "Beloppet gick inte att läsa." }
+        XCTAssertEqual(second.purse.map(\.id), ["ny"])
     }
 
     /// Ett försök som väntar på wifi löser sig självt. Ett som har fastnat gör det inte.

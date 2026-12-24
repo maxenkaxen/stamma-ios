@@ -87,6 +87,7 @@ struct MessageData: Codable, Equatable {
     var kort: [String]?
     /// Flygningarna som sparades i den här raden.
     var flyg: [String]?
+    var kassa: [String]?
     var kamera: Bool?
     /// Det telefonen själv svarade på mitt meddelande medan nätet var borta.
     var telefon: String?
@@ -154,7 +155,7 @@ struct SentFile: Codable, Equatable {
 }
 
 struct Message: Codable, Identifiable, Equatable {
-    enum Kind: String { case text, suggest, draft, choice, doc, thread, error, dator, approve, rutin, kalender, brief, kvall, kort, flyg }
+    enum Kind: String { case text, suggest, draft, choice, doc, thread, error, dator, approve, rutin, kalender, brief, kvall, kort, flyg, kassa }
     let id: String
     let threadId: String
     let role: String
@@ -340,6 +341,7 @@ struct Snapshot: Decodable {
     var kurser: Rates?
     var fornyelse: Renewal?
     var flyg: Loose<Flight>?
+    var kassa: Loose<Spend>?
 }
 
 /// En rad som inte går att läsa hoppas över, så att den inte stoppar hela läget.
@@ -397,6 +399,7 @@ struct ServerEvent: Decodable {
     var kurser: Rates?
     var fornyelse: Renewal?
     var flyg: Loose<Flight>?
+    var kassa: Loose<Spend>?
     /// Med linjens första hälsning: hela läget och tråden man står i, packat.
     var paket: String?
     var packed: Packed?

@@ -14,6 +14,7 @@ final class Demo: Backend {
     private var fickan = ["rom.plan"]
     private var cards = DemoScenes.cards
     private var flights = DemoScenes.flights
+    private var spends = DemoScenes.spends
     private var routines = [
         Routine(id: "r1", title: "Veckans matpriser", text: "Jämför priset på det vi brukar köpa i tre butiker och visa var det är billigast.",
                 kind: "uppdrag", time: "10:00", days: [7], date: nil, on: true, threadId: "allt"),
@@ -230,6 +231,18 @@ final class Demo: Backend {
         add("rom", .kort, cards.map(\.title).joined(separator: ", "), data)
     }
 
+    /// Duet skriver upp något i kassan.
+    func noted() {
+        let spend = Spend(id: "s0", belopp: 65_000, valuta: "VND", sek: 26.26, text: "Phở vid stationen", sort: "mat", at: Clock.now)
+        spends.append(spend)
+        listener?.yield(ServerEvent(type: "kassa", kassa: Loose(spends)))
+        var data = MessageData()
+        data.kassa = [spend.id]
+        let rows = [add("rom", .text, "Betalade 65k för phở vid stationen", mine: true), add("rom", .kassa, spend.text, data, at: Clock.now + 1),
+                    add("rom", .text, "Skrivet. Det är billigare än kaffet hemma.", at: Clock.now + 2)]
+        for row in rows { listener?.yield(ServerEvent(type: "message", message: row)) }
+    }
+
     /// Biljetten och flygningarna som Duet läste ur den.
     func ticketed(live: Bool) {
         var ticket = MessageData()
@@ -241,6 +254,15 @@ final class Demo: Backend {
         let said = add("rom", .text, "Sparat. Jag följer båda flygen, och på låsskärmen ser du hur långt det är kvar även utan nät.", at: Clock.now + 2)
         guard live else { return }
         for message in [sent, row, said] { listener?.yield(ServerEvent(type: "message", message: message)) }
+    }
+
+    func purse(_ change: PurseChange) async throws -> [Spend] {
+        try await Task.sleep(for: .milliseconds(200))
+        guard !down else { throw ServerError.unreachable }
+        spends.removeAll { $0.id == change.id }
+        if let spend = change.spend { spends.append(spend) }
+        spends.sort { $0.at < $1.at }
+        return spends
     }
 
     func remove(flight id: String) async throws {
@@ -378,7 +400,7 @@ final class Demo: Backend {
     func state() async throws -> Snapshot {
         Snapshot(threads: Array(threads.values), memory: memory, settings: settings, usage: Usage(fiveHour: 0.34, week: 0.52),
                  datorer: machine.map { [$0] }, rutiner: routines, claude: claude,
-                 fickan: fickan, fickdokument: fickan.compactMap { docs[$0] }, figur: DemoScenes.wear, kort: cards, kurser: DemoScenes.rates, fornyelse: lease, flyg: Loose(flights))
+                 fickan: fickan, fickdokument: fickan.compactMap { docs[$0] }, figur: DemoScenes.wear, kort: cards, kurser: DemoScenes.rates, fornyelse: lease, flyg: Loose(flights), kassa: Loose(spends))
     }
 
     func open(_ thread: String, before: Double?) async throws -> ThreadPage {
