@@ -84,6 +84,8 @@ struct StammaApp: App {
             if store.paired { store.sheet = .renewal }
         } else if url.host() == "resan" {
             if store.paired { store.sheet = .trip }
+        } else if url.host() == "hela-resan" {
+            if store.paired { store.sheet = .journey }
         } else if url.host() == "framme" {
             if let last = Arrival.stamps.last { store.show(.arrival(last, fresh: false)) }
         } else if url.host() == "kassan" {
@@ -139,6 +141,7 @@ struct StammaApp: App {
             case "konto": store.sheet = .account
             case "fornyelse": store.sheet = .renewal
             case "resan": store.sheet = .trip
+            case "helaresan", "paplats", "iluften": store.sheet = .journey
             case "utannat": (store.backend as? Demo)?.lose()
             case "papper":
                 store.go("rom")

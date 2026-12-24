@@ -16,16 +16,23 @@ enum DemoScenes {
     /// I luften på bilderna av flyget, annars i morgon. Flygbolaget finns inte.
     static let flights: [Flight] = {
         let hour = 3_600_000.0
-        let home = Flight.Port(kod: "ARN", ort: "Stockholm", zon: "Europe/Stockholm")
+        let back = arguments.contains("paplats")
+        let north = Flight.Port(kod: "ARN", ort: "Stockholm", zon: "Europe/Stockholm")
         let change = Flight.Port(kod: "BKK", ort: "Bangkok", zon: "Asia/Bangkok")
-        let goal = Flight.Port(kod: "HAN", ort: "Hanoi", zon: "Asia/Ho_Chi_Minh")
-        let up = arguments.contains("flyget") ? Clock.now - 4.4 * hour : Clock.now + 21.3 * hour
+        let east = Flight.Port(kod: "HAN", ort: "Hanoi", zon: "Asia/Ho_Chi_Minh")
+        let home = back ? east : north, goal = back ? north : east
+        let up = arguments.contains("flyget") || arguments.contains("iluften") ? Clock.now - 4.4 * hour : Clock.now + (back ? 19 * 24 : 21.3) * hour
         let land = up + 10.7 * hour, again = land + 2.6 * hour
         return [
             Flight(id: "f1", nr: "DT 417", fran: home, till: change, lyfter: up, landar: land, terminal: "5", gate: "F62", plats: "31A", text: "Bokning EXEMPEL. Väskan checkas in hela vägen.", threadId: "rom", biljett: ["/api/files/biljett-hanoi.pdf"]),
             Flight(id: "f2", nr: "DT 88", fran: change, till: goal, lyfter: again, landar: again + 1.9 * hour, plats: "12C", threadId: "rom", biljett: ["/api/files/biljett-hanoi.pdf"]),
         ]
     }()
+
+    /// Man är framme på bilderna av resan på plats.
+    static var arrived: Arrived? {
+        arguments.contains("paplats") ? Arrived(city: "Hanoi", land: "Vietnam", zone: "Asia/Ho_Chi_Minh", at: Clock.now - 7_200_000) : nil
+    }
 
     static let spends: [Spend] = {
         guard !arguments.contains("nyresa") else { return [] }

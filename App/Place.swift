@@ -1,6 +1,23 @@
 import CoreLocation
 import MapKit
 
+/// Frågar man efter något i närheten erbjuder skrivfältet platsen. Den skickas aldrig av sig själv.
+enum Nearby {
+    private static let words = try? NSRegularExpression(pattern: [
+        #"\b(nära|närmas\w*|närheten|häromkring|här omkring|runt här|här runt|krokarna)\b"#,
+        #"\bvar (är|e) (jag|ja|vi)\b"#,
+        #"\bvar (finns|kan)\b"#,
+        #"\bhur (kommer|tar) (jag|ja|vi) (mig|mej|oss|dit|till|hem)\b"#,
+        #"^((jag|ja|vi) (är|e) )?här[.!?]?$"#,
+    ].joined(separator: "|"), options: .caseInsensitive)
+
+    static func asked(in text: String) -> Bool {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean.count < 400, !clean.contains("Jag är vid "), !clean.contains("Jag är här: "), let words else { return false }
+        return words.firstMatch(in: clean, range: NSRange(clean.startIndex..., in: clean)) != nil
+    }
+}
+
 /// Var man är just nu, en enda gång och bara när man trycker på det. Hamnar som text i skrivfältet, så att man ser vad som skickas.
 @MainActor
 final class PlaceFinder: NSObject, CLLocationManagerDelegate {
