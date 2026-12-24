@@ -17,6 +17,7 @@ protocol Backend {
     func send(_ item: Outgoing) async throws -> Message
     /// En fråga är på väg. Servern ställer Claude i ordning, så att svaret börjar direkt.
     func awaken(_ thread: String, camera: Bool) async
+    func pace(_ rows: [Pace.Row]) async
     func act(_ message: String, _ body: [String: Any]) async throws -> (message: Message, thread: ChatThread?)
     /// Svarar med dokumentet som det blev på servern.
     func save(doc: String, text: String, version: Int) async throws -> Doc?
@@ -54,6 +55,7 @@ extension Backend {
     func send(_ item: Outgoing) async throws -> Message { try await send(item.thread, item.body) }
     func awaken(_ thread: String, camera: Bool) async {}
     func events(in thread: String) async throws -> AsyncThrowingStream<ServerEvent, Error> { try await events() }
+    func pace(_ rows: [Pace.Row]) async {}
     func interpreter(_ talk: String, on: Bool) async {}
     func watched() async throws -> [Watched] { [] }
     func account(_ body: [String: Any]?) async throws -> ClaudeAccount { throw ServerError.unreachable }
@@ -240,6 +242,9 @@ final class Store {
     @ObservationIgnored private var reading = 0
     @ObservationIgnored private var incoming: [Message]?
     @ObservationIgnored private(set) var active = true
+    /// När jag skickade, och när jag kom tillbaka till appen.
+    @ObservationIgnored private var asked: (thread: String, at: Date)?
+    @ObservationIgnored private var woke: Date?
 
     var paired: Bool { backend != nil }
     var here: ChatThread? { threads[at] }
@@ -554,6 +559,7 @@ final class Store {
         active = true
         unlock()
         guard paired else { return }
+        woke = Date()
         NSTimeZone.resetSystemTimeZone()
         if let left {
             let away = Date().timeIntervalSince(left)
@@ -572,6 +578,8 @@ final class Store {
 
     func sleep() {
         active = false
+        asked = nil
+        woke = nil
         greeting = false
         island = false
         left = Date()
@@ -607,13 +615,15 @@ final class Store {
             var tries = 0
             while let thread = self?.at, !Task.isCancelled {
                 do {
+                    // Det som ändras medan hälsningen är på väg har företräde framför den.
+                    guard let base = self?.base else { return }
                     let events = try await backend.events(in: thread)
                     let began = Date()
                     for try await event in events {
                         guard !Task.isCancelled else { return }
                         if tries > 0, Date().timeIntervalSince(began) > 5 { tries = 0 }
                         self?.contact(true)
-                        self?.take(event)
+                        self?.take(event, base)
                     }
                 } catch ServerError.login {
                     guard !Task.isCancelled else { return }
@@ -687,6 +697,12 @@ final class Store {
         Before(threads: threads, machines: machines, memory: memory, settings: settings, pocket: pocket, routines: routines, claude: claude)
     }
 
+    /// Allt som hälsningen kan ändra, som det var innan den hämtades.
+    private struct Base {
+        let before: Before, request: Int, rows: [Message], docs: [String: Doc]
+    }
+    private var base: Base { Base(before: before, request: reading, rows: messages[at] ?? [], docs: docs) }
+
     private func refresh() async {
         guard active, !Task.isCancelled, let backend else { return }
         refreshing += 1
@@ -702,18 +718,20 @@ final class Store {
     }
 
     /// Läget och tråden kom med hälsningen, så allt står rätt utan en enda fråga till.
-    private func greeted(_ packed: ServerEvent.Packed) {
+    private func greeted(_ packed: ServerEvent.Packed, _ base: Base) {
         guard active else { return }
         refreshing += 1
-        settle(packed.state, before)
-        if at == packed.sida.thread.id {
+        settle(packed.state, base.before)
+        for doc in packed.sida.docs where base.docs[doc.id] == docs[doc.id] { take(doc) }
+        if at == packed.sida.thread.id, base.request == reading {
             reading += 1
             incoming = nil
-            for doc in packed.sida.docs { take(doc) }
             parted.remove(at)
             fetched[at] = packed.sida.thread.updatedAt
-            load(packed.sida, before: Dictionary((messages[at] ?? []).map { ($0.row, $0) }, uniquingKeysWith: { $1 }))
+            load(packed.sida, before: Dictionary(base.rows.map { ($0.row, $0) }, uniquingKeysWith: { $1 }), exact: true)
             seen()
+            if let woke { Pace.add(.ikapp, since: woke) }
+            woke = nil
         } else { Task { await read() } }
         syncing = Task { [weak self] in await self?.fetchAhead() }
     }
@@ -846,7 +864,8 @@ final class Store {
         keepKnown()
     }
 
-    private func load(_ page: ThreadPage, before: [String: Message], around: Bool = false) {
+    /// `exact`: sidan kom på samma linje som orden som följer, så ett svar som skrivs fortsätter precis där den slutar.
+    private func load(_ page: ThreadPage, before: [String: Message], around: Bool = false, exact: Bool = false) {
         let id = page.thread.id
         let current = messages[id] ?? []
         var rows: [Message] = []
@@ -870,7 +889,7 @@ final class Store {
             let changed = before[message.row] != message
             if let index = indices[message.row] ?? indices[message.id] {
                 let fetched = rows[index]
-                guard message.id == fetched.id else { continue }
+                guard message.id == fetched.id, !(exact && fetched.streaming && message.streaming) else { continue }
                 let longer = message.text.count > fetched.text.count
                 if fetched.streaming && (longer || !message.streaming) || changed && !message.streaming { rows[index] = message }
             } else if pending[message.id] != nil || (!around && (changed || message.at >= last)) {
@@ -889,7 +908,10 @@ final class Store {
         let number = reading
         hasOlder.remove(id)
         let result = await attempt { try await backend.open(id, before: first.at) }
-        guard number == reading, id == at, first.id == messages[id]?.first?.id else { return nil }
+        guard number == reading, id == at, first.id == messages[id]?.first?.id else {
+            if threads[id] != nil { hasOlder.insert(id) }
+            return nil
+        }
         guard let page = result else {
             hasOlder.insert(id)
             return nil
@@ -907,11 +929,11 @@ final class Store {
 
     // MARK: Händelser
 
-    private func take(_ event: ServerEvent) {
+    private func take(_ event: ServerEvent, _ base: Base) {
         switch event.type {
         case "hello":
             syncing?.cancel()
-            if let packed = event.packed { greeted(packed) } else { syncing = Task { [weak self] in await self?.refresh() } }
+            if let packed = event.packed { greeted(packed, base) } else { syncing = Task { [weak self] in await self?.refresh() } }
             deliver()
         case "figur": figur = event.figur
         case "thread": if let thread = event.thread { put(thread) }
@@ -943,9 +965,17 @@ final class Store {
         guard let id = event.id, let thread = event.threadId, let text = event.text else { return }
         if let index = messages[thread]?.lastIndex(where: { $0.id == id && $0.streaming }) {
             messages[thread]?[index].text += text
+            heard(in: thread)
         } else if let index = incoming?.lastIndex(where: { $0.threadId == thread && $0.id == id && $0.streaming }) {
             incoming?[index].text += text
         }
+    }
+
+    /// Det första ordet av svaret på det jag skrev.
+    private func heard(in thread: String) {
+        guard let asked, asked.thread == thread else { return }
+        self.asked = nil
+        Pace.add(.svar, since: asked.at)
     }
 
     private func put(_ machine: Machine) {
@@ -961,6 +991,10 @@ final class Store {
         let ended = old?.busy == true && !thread.busy
         let asked = old?.needs == false && thread.needs
         if ended || asked, thread.id != at, !thread.last.isEmpty { show(thread) }
+        if ended, !isDemo, let backend, !Pace.rows.isEmpty {
+            let rows = Pace.take()
+            Task { await backend.pace(rows) }
+        }
         // Skyddsnät: tråden är klar men en bubbla är det inte, så något kom bort på vägen.
         if ended, thread.id == at, messages[at]?.contains(where: { $0.streaming }) == true { Task { await read() } }
         if !isDemo { LockScreen.shared.follow(thread) }
@@ -1029,6 +1063,7 @@ final class Store {
 
     private func put(_ message: Message) {
         if message.mine, let client = message.clientId, pending[client]?.threadId == message.threadId { return adopt(client, message) }
+        if !message.mine, message.streaming, !message.text.isEmpty { heard(in: message.threadId) }
         guard let index = messages[message.threadId]?.firstIndex(where: { $0.id == message.id || $0.row == message.row }) else {
             if parted.contains(message.threadId) {
                 if message.threadId == at {
@@ -1047,10 +1082,6 @@ final class Store {
 
     /// Servern ger meddelandet ett eget id. Det kan komma både som svar och som händelse, i valfri ordning.
     private func adopt(_ client: String, _ real: Message) {
-        // Bilderna finns redan i telefonen. De ska varken blinka till eller hämtas tillbaka.
-        if let own = messages[real.threadId]?.last(where: { $0.id == client })?.data.images, let sent = real.data.images, own.count == sent.count {
-            for (local, path) in zip(own, sent) { RemotePicture.move(local, to: path, keep: !isDemo) }
-        }
         arrived(real)
         guard var list = messages[real.threadId], let index = list.firstIndex(where: { $0.id == client }) else { return put(real) }
         if real.id != client, list.contains(where: { $0.id == real.id }) { list.remove(at: index) } else { list[index] = real }
@@ -1182,8 +1213,10 @@ final class Store {
         let thread = at
         var draft = self.draft
         guard paired, !draft.empty else { return }
+        guard draft.strike == nil || draft.attached == 0 else { return say("Skicka bilden eller filen för sig.") }
         draft.text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         drafts[thread] = nil
+        asked = (thread, Date())
         put(draft, doc: nil, in: thread)
         deliver()
     }
@@ -1199,6 +1232,8 @@ final class Store {
     func strike(_ words: String, in message: Message) {
         guard message.threadId == at else { return }
         var draft = self.draft
+        // Det som redan står i fältet hör till något annat.
+        guard draft.empty || draft.strike != nil else { return say("Skicka eller ta bort det du har börjat skriva först.") }
         draft.reply = message
         draft.strike = String(words.prefix(400))
         self.draft = draft
@@ -1295,7 +1330,9 @@ final class Store {
         stopSending(row)
         outbox.removeAll { $0.id == row }
         retries.removeValue(forKey: row)?.cancel()
+        let paths = pending[row]?.data.images ?? []
         pending[row] = nil
+        release(paths)
         messages[item.shownIn]?.removeAll { $0.id == row }
         impatient.removeValue(forKey: row)?.resume(returning: nil)
         keepMine()
@@ -1390,14 +1427,26 @@ final class Store {
 
     /// Både en hämtad sida och en händelse kan hinna före HTTP-svaret.
     private func arrived(_ message: Message) {
-        guard message.mine, let client = message.clientId, pending[client]?.threadId == message.threadId else { return }
+        guard message.mine, let client = message.clientId, let own = pending[client], own.threadId == message.threadId else { return }
+        // Bilderna finns redan i telefonen. De ska varken blinka till eller hämtas tillbaka.
+        let paths = own.data.images ?? []
+        if let sent = message.data.images, paths.count == sent.count {
+            for (local, path) in zip(paths, sent) { RemotePicture.move(local, to: path, keep: !isDemo) }
+        }
         stopSending(client)
         pending[client] = nil
+        release(paths)
         retries.removeValue(forKey: client)?.cancel()
         outbox.removeAll { $0.id == client }
         impatient.removeValue(forKey: client)?.resume(returning: message)
         keepMine()
         deliver()
+    }
+
+    /// Egna bilder som inget väntande meddelande visar längre behöver inte ligga kvar i minnet.
+    private func release(_ paths: [String]) {
+        let used = Set(pending.values.flatMap { $0.data.images ?? [] })
+        for path in paths where !used.contains(path) { OwnPictures.forget(path) }
     }
 
     // MARK: Widgetar och delat

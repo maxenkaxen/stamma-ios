@@ -70,9 +70,10 @@ struct Pointing: Equatable {
 /// Det man har valt i bilden, i den ordning man tryckte.
 struct Basket: Equatable {
     struct Item: Equatable, Identifiable {
-        let spot: Spot
+        var spot: Spot
         var count: Int
-        var id: String { spot.name }
+        // Två rätter kan heta likadant.
+        var id: [Double] { [spot.x, spot.y, spot.w, spot.h] }
     }
     private(set) var items: [Item] = []
 
@@ -85,6 +86,13 @@ struct Basket: Equatable {
         }
         items[index].count = min(20, items[index].count + step)
         if items[index].count <= 0 { items.remove(at: index) }
+    }
+
+    /// Rättar han ett pris ska det gälla även det som redan är valt.
+    mutating func follow(_ spots: [Spot]) {
+        for index in items.indices {
+            if let new = spots.first(where: { $0.same(as: items[index].spot) }) { items[index].spot = new }
+        }
     }
 
     /// Meningen på det andra språket, med antal och namn som de står på menyn.
@@ -224,7 +232,8 @@ private struct SpotMark: View {
                     .frame(width: 24, height: 24)
                     .background(Look.accent, in: .circle)
                     .overlay { Circle().strokeBorder(.white, lineWidth: 1.6) }
-                    .offset(x: 6)
+                    // Bredvid priset, inte ovanpå.
+                    .offset(x: 22)
                     .transition(.scale)
             }
         }

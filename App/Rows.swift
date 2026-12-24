@@ -287,6 +287,7 @@ private struct TextRow: View {
     /// Fingret på punkten, och hur många meningar som var framme när det kom dit.
     @State private var finger: CGPoint?
     @State private var base = 0
+    @State private var start = CGPoint.zero
     @State private var moved = false
     @State private var trail: StrikeTrail?
     @State private var words = WordBox()
@@ -317,6 +318,7 @@ private struct TextRow: View {
             }
         }
         .onChange(of: goal, initial: true) { reveal.follow(live) }
+        .onChange(of: out) { follow() }
     }
 
     /// Orden är fortfarande på väg fram.
@@ -326,23 +328,28 @@ private struct TextRow: View {
     private var ink: AttributedString {
         if message.mine { return Strikes.mine(message) }
         guard reveal.shown == Int.max else { return BubbleText.wet(BubbleText.make(BubbleText.cut(message.text, reveal.shown)), reveal.wet) }
-        let extra = message.data.mer.map { BubbleText.cut($0, pull.drawn) } ?? ""
+        let extra = message.data.mer.map(pull.shown) ?? ""
         let text = BubbleText.whole(message.text + (extra.isEmpty ? "" : " " + extra))
         return Strikes.mark(pull.wet > 0 ? BubbleText.wet(text, pull.wet) : text, message.data.struket)
     }
 
     // MARK: Punkten
 
+    /// Hur många meningar som är framme.
+    private var out: Int { message.data.mer == nil ? 0 : store.pulled[message.id] ?? 0 }
+
     private var dot: Bubble.Dot? {
         guard !message.mine, reveal.shown == Int.max, let mer = message.data.mer, !mer.isEmpty else { return nil }
         let count = Pull.stops(mer).count
-        return Bubble.Dot(full: (store.pulled[message.id] ?? 0) >= count, finger: finger) { from, to, screen in
+        return Bubble.Dot(full: out >= count, finger: finger) { _, _, screen in
             if finger == nil {
-                base = store.pulled[message.id] ?? 0
+                base = out
+                start = screen
                 moved = false
             }
             finger = screen
-            let way: CGFloat = (to.x - from.x) + (to.y - from.y)
+            // På skärmen, för punkten flyttar sig när texten växer.
+            let way: CGFloat = (screen.x - start.x) + (screen.y - start.y)
             if abs(way) > 8 { moved = true }
             if moved { draw(min(count, max(0, base + Int((way / 30).rounded())))) }
         } ended: { whole in
@@ -353,10 +360,15 @@ private struct TextRow: View {
     }
 
     private func draw(_ count: Int) {
-        guard let mer = message.data.mer, count != store.pulled[message.id] ?? 0 else { return }
+        guard count != out else { return }
         Haptics.step()
         store.pulled[message.id] = count
-        let stops = Pull.stops(mer)
+    }
+
+    /// Samma svar kan stå både i samtalet och under bilden.
+    private func follow() {
+        guard let mer = message.data.mer else { return }
+        let stops = Pull.stops(mer), count = out
         pull.go(to: count == 0 ? 0 : stops[min(count, stops.count) - 1], calm: calm)
     }
 
@@ -364,13 +376,15 @@ private struct TextRow: View {
 
     /// Bara det Duet har skrivit klart går att stryka i.
     private var stroke: FingerDrag {
-        FingerDrag(kind: .across, on: !message.mine && !message.streaming && reveal.shown == Int.max && !store.looking) { from, to, _ in
+        FingerDrag(kind: .across, on: !message.mine && !message.streaming && reveal.shown == Int.max && !store.looking && finger == nil) { from, to, _ in
             if trail == nil { Haptics.tap() }
             trail = StrikeTrail(from: from, to: to)
         } ended: { whole in
             if whole, let trail {
                 let phrase = Strikes.phrase(ink, words.under(trail).map(\.index))
-                if phrase.count > 1 {
+                if Strikes.several(phrase, in: ink) {
+                    store.say("Stryk några ord till, så att det syns vilket du menar.")
+                } else if phrase.count > 1 {
                     Haptics.yes()
                     store.strike(phrase, in: message)
                 }
@@ -398,7 +412,7 @@ private struct TextRow: View {
     private var seen: Message {
         guard let mer = message.data.mer, pull.drawn > 0 else { return message }
         var seen = message
-        seen.text += " " + mer.prefix(pull.drawn)
+        seen.text += " " + pull.shown(of: mer)
         return seen
     }
 
@@ -425,7 +439,7 @@ private struct TextRow: View {
                 }
             }
             .accessibilityActions {
-                if let mer = message.data.mer, (store.pulled[message.id] ?? 0) == 0 { Button("Visa mer") { draw(Pull.stops(mer).count) } }
+                if let mer = message.data.mer, out == 0 { Button("Visa mer") { draw(Pull.stops(mer).count) } }
             }
     }
 }

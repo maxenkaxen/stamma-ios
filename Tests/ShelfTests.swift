@@ -16,6 +16,8 @@ private final class FakeServer: Backend {
     var around: ThreadPage?
     var onSave: (() throws -> Void)?
     var onZone: ((String) async throws -> Void)?
+    /// Hälsningen på linjen, när den har med sig läget och tråden.
+    var hello: (() async throws -> ServerEvent)?
     var hasTrip = true
     var received: [[String: Any]] = []
     var zones: [String] = []
@@ -90,9 +92,10 @@ private final class FakeServer: Backend {
     }
     func events() async throws -> AsyncThrowingStream<ServerEvent, Error> {
         try reach()
+        let first = try await hello?() ?? ServerEvent(type: "hello")
         return AsyncThrowingStream { listener in
             listeners.append(listener)
-            listener.yield(ServerEvent(type: "hello"))
+            listener.yield(first)
         }
     }
 
@@ -153,6 +156,46 @@ final class ShelfTests: XCTestCase {
         try await until("alla trådar hämtade") { store.messages["a"]?.isEmpty == false }
         store.sleep()
         shelf.flush()
+    }
+
+    /// Serverns hälsning bestämmer var ett svar som skrivs fortsätter, men aldrig över det jag hann göra under tiden.
+    func testHelloContinuesTheAnswerAndKeepsWhatIDid() async throws {
+        let server = FakeServer()
+        server.stored.append(Message(id: "m2", threadId: "a", role: "ai", at: 1001, text: "Tåget går", streaming: true))
+        let store = Store(backend: server, shelf: nil)
+        defer { store.sleep() }
+        try await until("trådarna") { store.threads["a"] != nil }
+        store.go("a")
+        try await until("svaret") { store.list?.last?.text == "Tåget går" }
+        let old = ServerEvent.Packed(state: try await server.state(),
+                                     sida: ThreadPage(thread: server.threads[1], messages: [server.stored[0], Message(id: "m2", threadId: "a", role: "ai", at: 1001, text: "Tåget", streaming: true)],
+                                                      docs: [server.doc], more: false))
+        let picture = Blob(Data([9, 8, 7]))
+        var sent = ""
+        server.failures["a"] = .unreachable
+        server.hello = {
+            // Medan hälsningen är på väg.
+            sent = store.present(picture, in: "a")
+            var event = ServerEvent(type: "hello")
+            event.packed = old
+            return event
+        }
+        server.drop()
+        server.online = true
+        try await until("hälsningen") { !sent.isEmpty && store.messages["a"]?.first { $0.id == "m2" }?.text == "Tåget" }
+        server.emit(ServerEvent(type: "delta", id: "m2", threadId: "a", text: " går"))
+        try await until("fortsättningen") { store.messages["a"]?.first { $0.id == "m2" }?.text == "Tåget går" }
+        XCTAssertEqual(store.messages["a"]?.last?.row, sent)
+        // Kvitteras bilden av en sida i stället för av svaret ska den ändå finnas kvar i telefonen, men bara en gång.
+        let local = try XCTUnwrap(store.messages["a"]?.last?.data.images?.first)
+        XCTAssertEqual(OwnPictures.data(local), picture.data)
+        var data = MessageData()
+        data.images = ["/api/files/aa.jpeg"]
+        server.stored.append(Message(id: "s9", threadId: "a", role: "me", at: Clock.now, text: "", data: data, clientId: sent))
+        await store.catchUp()
+        XCTAssertTrue(store.outbox.isEmpty)
+        XCTAssertEqual(store.messages["a"]?.last?.data.images, ["/api/files/aa.jpeg"])
+        XCTAssertNil(OwnPictures.data(local))
     }
 
     func testOpensWithoutNetwork() async throws {

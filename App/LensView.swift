@@ -16,6 +16,8 @@ struct LensView: View {
     /// Meddelandet med bilden, och den senaste frågan om den.
     @State private var photoRow: String?
     @State private var row: String?
+    /// Från samtalet: svaret man öppnade, när bilden ligger längre bak än det som är hämtat.
+    @State private var source: Message?
     @State private var began = Date()
     @State private var landing: Date?
     /// Öglan har blivit figuren på bildens kant.
@@ -206,14 +208,16 @@ struct LensView: View {
 
     private var talk: [Message] { store.messages[thread] ?? [] }
     private var replies: [Message] {
-        guard let row, let index = talk.lastIndex(where: { $0.row == row }) else { return [] }
-        return talk[(index + 1)...].filter { !$0.mine }
+        guard let row, let index = talk.lastIndex(where: { $0.row == row }) else { return row == nil ? [source].compactMap { $0 } : [] }
+        return talk[(index + 1)...].prefix { !$0.mine }.filter { $0.data.samtal == nil && $0.sort != .kvall && $0.sort != .brief }
     }
     private var ready: Bool { step == .looking && replies.contains { $0.sort != .text || !$0.text.isEmpty } }
-    private var photo: Message? { photoRow.flatMap { row in talk.last { $0.row == row } } }
+    /// Det man frågar om: bilden, eller svaret som pekar i den.
+    private var photo: Message? { photoRow.flatMap { row in talk.last { $0.row == row } } ?? source }
     private var pointing: Pointing {
-        guard let photo, let index = talk.lastIndex(where: { $0.row == photo.row }) else { return Pointing() }
-        return Pointing(talk[(index + 1)...].filter { !$0.mine }, in: photo.data.images)
+        guard let photo else { return Pointing() }
+        let after = talk.lastIndex { $0.row == photo.row }.map { Array(talk[($0 + 1)...]) } ?? talk
+        return Pointing((photo.mine ? [] : [photo]) + after.filter { !$0.mine }, in: photo.data.images ?? photo.data.bild.map { [$0] })
     }
 
     private func answer(_ size: CGSize, _ safe: EdgeInsets) -> some View {
@@ -235,6 +239,7 @@ struct LensView: View {
         }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
+        .onChange(of: pointing.spots) { basket.follow(pointing.spots) }
         .id(row)
         .padding(.top, safe.top + 6 + size.height * share)
         .transition(.opacity)
@@ -429,8 +434,9 @@ struct LensView: View {
         let before = talk.prefix { $0.row != message.row }
         let pictures = before.last { $0.mine && $0.data.images?.contains(message.data.bild ?? "") == true }
         photoRow = pictures?.row
-        row = before.last { $0.mine }?.row
-        guard photoRow != nil, let path = message.data.bild, let data = await store.fetch(path), let image = UIImage(data: data) else {
+        row = pictures == nil ? nil : before.last { $0.mine }?.row
+        source = pictures ?? message
+        guard let path = message.data.bild, let data = await store.fetch(path), let image = UIImage(data: data) else {
             store.looking = false
             return store.say("Bilden finns inte kvar i samtalet.")
         }
@@ -488,7 +494,8 @@ struct LensView: View {
     /// Svaret har börjat komma. Öglan får bara svepa fram över bilden en gång innan den ger plats.
     private func land() {
         work = Task {
-            let left = 0.95 - Date().timeIntervalSince(began)
+            Pace.add(.bild, since: began)
+            let left = (calm ? 0 : 0.62) - Date().timeIntervalSince(began)
             if left > 0 { try? await Task.sleep(for: .seconds(left)) }
             guard !Task.isCancelled, step == .looking else { return }
             lens.stop()
@@ -512,6 +519,7 @@ struct LensView: View {
             shot = nil
             photoRow = nil
             row = nil
+            source = nil
             landing = nil
             settled = false
             told = nil

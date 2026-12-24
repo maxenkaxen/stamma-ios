@@ -89,10 +89,12 @@ extension Server {
         return try JSONDecoder().decode(MessageReply.self, from: data).message
     }
 
+    func pace(_ rows: [Pace.Row]) async { _ = try? await load("POST", "/api/matt", ["rader": rows.map { ["vad": $0.vad, "ms": $0.ms] }]) }
+
     /// En ensam bild skickas som den är. Som text i JSON blir den en tredjedel större.
     func send(_ item: Outgoing) async throws -> Message {
-        guard item.draft.photos.count == 1, item.draft.files.isEmpty, item.draft.text.utf8.count < 2500, let photo = item.draft.photos.first?.data,
-              let about = try? JSONSerialization.data(withJSONObject: item.about) else { return try await send(item.thread, item.body) }
+        guard item.draft.photos.count == 1, item.draft.files.isEmpty, let photo = item.draft.photos.first?.data,
+              let about = try? JSONSerialization.data(withJSONObject: item.about), about.count < 4000 else { return try await send(item.thread, item.body) }
         var sending = request("POST", "/api/threads/\(item.thread)/messages")
         sending.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
         sending.setValue(about.base64EncodedString(), forHTTPHeaderField: "X-Duet")
