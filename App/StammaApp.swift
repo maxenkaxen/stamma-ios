@@ -140,7 +140,10 @@ struct StammaApp: App {
             case "fornyelse": store.sheet = .renewal
             case "resan": store.sheet = .trip
             case "utannat": (store.backend as? Demo)?.lose()
-            case "papper": store.sheet = .papers
+            case "papper":
+                store.go("rom")
+                try? await Task.sleep(for: .milliseconds(1200))
+                store.sheet = .papers
             case "kassan": store.sheet = .purse
             case "framme":
                 let place = Arrived(city: "Hanoi", land: "Vietnam", zone: "Asia/Ho_Chi_Minh", at: Clock.now)
