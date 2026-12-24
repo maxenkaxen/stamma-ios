@@ -442,7 +442,7 @@ final class ShelfTests: XCTestCase {
     /// Biljetten jag nyss skickade går att öppna direkt i flygläge, fast den aldrig har hämtats tillbaka.
     func testSentFileOpensWithoutNetwork() async throws {
         let server = FakeServer()
-        let store = Store(backend: server, shelf: shelf)
+        let store = Store(backend: server, shelf: shelf, demo: false)
         defer { store.sleep() }
         try await until("trådarna") { store.threads["a"] != nil }
         store.go("a")
