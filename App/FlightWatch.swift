@@ -51,7 +51,8 @@ final class FlightWatch {
         }
         if now - mine.attributes.began > Self.old, UIApplication.shared.applicationState == .active {
             end(mine)
-            return start(state)
+            start(state)
+            return
         }
         guard mine.content.state != state else { return }
         let content = ActivityContent(state: state, staleDate: state.turns)

@@ -164,7 +164,7 @@ final class Store {
     private(set) var cards: [HandCard] = []
     private(set) var flights: [Flight] = []
     /// Papperen från förr, även de vars rader har blivit för gamla för att sparas i telefonen.
-    @ObservationIgnored private(set) var oldPapers: [Paper] = []
+    @ObservationIgnored private(set) var oldPapers: [SavedFile] = []
     private(set) var rates: Rates?
     var menuOpen = false
     var sheet: Sheet?

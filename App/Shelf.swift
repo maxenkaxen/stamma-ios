@@ -145,7 +145,7 @@ final class Shelf: @unchecked Sendable {
         var cards: [HandCard]?
         var rates: Rates?
         var flights: [Flight]?
-        var papers: [Paper]?
+        var papers: [SavedFile]?
         /// `updatedAt` för varje tråd när den hämtades.
         var fetched: [String: Double] = [:]
     }
@@ -296,7 +296,7 @@ extension Shelf.Known {
         cards = try box.decodeIfPresent([HandCard].self, forKey: .cards)
         rates = try box.decodeIfPresent(Rates.self, forKey: .rates)
         flights = try? box.decodeIfPresent([Flight].self, forKey: .flights)
-        papers = try? box.decodeIfPresent([Paper].self, forKey: .papers)
+        papers = try? box.decodeIfPresent([SavedFile].self, forKey: .papers)
         fetched = try box.decodeIfPresent([String: Double].self, forKey: .fetched) ?? [:]
     }
 }
