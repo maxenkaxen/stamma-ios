@@ -2,13 +2,35 @@
 set -euo pipefail
 SNABBT="CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf ONLY_ACTIVE_ARCH=YES"
 mkdir -p ut logg vyer
-fel() { { grep -E -A40 "FELSÖK" "$1" | head -120; grep -E "error:|warning:|failed|passed|\*\* " "$1" | sort -u | head -150; tail -60 "$1"; } > "$2" || true; }
+fel() { { grep "FELSÖK" "$1" | cut -c1-900 | head -80; grep -E -A40 "FELSÖK" "$1" | head -120; grep -E "error:|warning:|failed|passed|\*\* " "$1" | sort -u | head -150; tail -60 "$1"; } > "$2" || true; }
 # Tester och bilder tar det mesta av gratistiden, så de körs bara när commiten säger [bilder].
 bilder() { git log -1 --format=%B | grep -qE '\[(bilder|prov|bara [A-Za-z ]+)\]'; }
 # [bara testCamera testX] kör bara de vyproven och filmar dem.
 utvalda() { git log -1 --format=%B | grep -oE '\[bara [A-Za-z ]+\]' | head -1 | tr -d '[]' | cut -c6- || true; }
 # [prov] kör testerna men hoppar över bilderna av varje vy och filmen.
 bara_prov() { git log -1 --format=%B | grep -q '\[prov\]'; }
+
+# [ikon] byter ikonens bilder i den färdiga appen med samma program som datorn använder, och tittar på hemskärmen.
+ikonprov() {
+  git log -1 --format=%B | grep -q '\[ikon\]' || return 0
+  local id="$1" app=build/Build/Products/Debug-iphonesimulator/Stamma.app
+  python3 -m pip install -q --user --break-system-packages pillow numpy 2>&1 | tail -1 || python3 -m pip install -q --user pillow numpy | tail -1
+  python3 verktyg/ikonbyte.py visa $app/Assets.car
+  python3 - <<'P'
+from PIL import Image, ImageDraw
+for name, back, line in (('ljus', (255, 105, 180), (0, 0, 255)), ('mork', (0, 90, 40), (255, 255, 0))):
+    im = Image.new('RGB', (1024, 1024), back); d = ImageDraw.Draw(im); d.line((0, 0, 1023, 700), fill=line, width=120); d.ellipse((560, 60, 960, 460), outline=line, width=40); im.save(f'/tmp/{name}.png')
+P
+  python3 verktyg/ikonbyte.py byt $app/Assets.car /tmp/ljus.png /tmp/mork.png
+  xcrun assetutil --info $app/Assets.car | grep -E '"(Name|Appearance|Encoding|Compression|PixelWidth|SizeOnDisk)"' || true
+  xcrun simctl uninstall "$id" se.stamma.app || true
+  xcrun simctl install "$id" $app
+  for mode in light dark; do
+    xcrun simctl ui "$id" appearance $mode; sleep 5
+    xcrun simctl io "$id" screenshot "vyer/ikon-$mode.png"
+  done
+  xcrun simctl ui "$id" appearance light
+}
 
 case "$1" in
   forbered)
@@ -80,6 +102,7 @@ J
       xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" $BARA -parallel-testing-enabled NO -derivedDataPath build -resultBundlePath build/Bilder.xcresult $SNABBT > bild.log 2>&1 || touch bildfel
       kill -INT $FILM; wait $FILM || true
       grep -E "error:|\*\* |Executed" bild.log | sort -u | tail -40 || true
+      ikonprov "$ID" || true
       exit 0
     fi
     if ! bara_prov; then
