@@ -106,10 +106,10 @@ final class PhoneMindTests: XCTestCase {
 
     func testHandLineStaysAroundTheBubble() {
         for size in [CGSize(width: 312, height: 90), CGSize(width: 60, height: 42), CGSize(width: 200, height: 400)] {
-            let box = HandLine().path(in: CGRect(origin: .zero, size: size)).boundingRect
+            let box = PenLine().path(in: CGRect(origin: .zero, size: size)).boundingRect
             XCTAssert(CGRect(origin: .zero, size: size).insetBy(dx: -4, dy: -4).contains(box), "\(box) i \(size)")
             XCTAssertGreaterThan(box.width, size.width - 12)
         }
-        XCTAssert(HandLine().path(in: .zero).isEmpty)
+        XCTAssert(PenLine().path(in: .zero).isEmpty)
     }
 }

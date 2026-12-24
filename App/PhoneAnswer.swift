@@ -50,7 +50,7 @@ struct HandFrame: View {
     @Environment(\.accessibilityReduceMotion) private var calm
 
     var body: some View {
-        HandLine()
+        PenLine()
             .trim(from: 0, to: drawn || calm ? 1 : 0)
             .stroke(Look.accent, style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
             .onAppear { withAnimation(.easeInOut(duration: 0.9)) { drawn = true } }
@@ -59,7 +59,7 @@ struct HandFrame: View {
 }
 
 /// Runt en rundad ruta i drygt ett varv. Handen är inte helt stadig, och ändarna går om lott som med en riktig penna.
-struct HandLine: Shape {
+struct PenLine: Shape {
     var radius = Look.round
 
     func path(in rect: CGRect) -> Path {
