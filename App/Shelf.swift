@@ -74,6 +74,8 @@ struct Outgoing: Codable, Equatable, Identifiable {
     /// Servern sa nej. Då väntar det på en i stället för på nätet.
     var problem: String?
     var removed: Bool?
+    /// Det telefonen själv svarade medan nätet var borta.
+    var telefon: String?
     var shownIn: String { removed == true ? ChatThread.mainID : thread }
 
     /// Allt utom bilagorna.
@@ -83,6 +85,7 @@ struct Outgoing: Codable, Equatable, Identifiable {
         if let doc { body["docId"] = doc }
         if draft.camera == true { body["kamera"] = true }
         if let strike = draft.strike { body["stryk"] = strike }
+        if let telefon { body["telefon"] = telefon }
         return body
     }
 
@@ -98,6 +101,7 @@ struct Outgoing: Codable, Equatable, Identifiable {
         var data = MessageData()
         data.replyTo = draft.reply?.id
         data.stryk = draft.strike
+        data.telefon = telefon
         if !draft.photos.isEmpty { data.images = draft.photos.map(OwnPictures.path) }
         if !draft.files.isEmpty {
             data.files = draft.files.map { SentFile(name: $0.name, url: nil, size: $0.blob.data.count, sort: SentFile.sort(of: $0.name)) }
@@ -287,6 +291,8 @@ extension Shelf.Known {
         routines = try box.decodeIfPresent([Routine].self, forKey: .routines) ?? []
         claude = try box.decodeIfPresent(ClaudeMemory.self, forKey: .claude)
         pocket = try box.decodeIfPresent([String].self, forKey: .pocket) ?? []
+        cards = try box.decodeIfPresent([HandCard].self, forKey: .cards)
+        rates = try box.decodeIfPresent(Rates.self, forKey: .rates)
         fetched = try box.decodeIfPresent([String: Double].self, forKey: .fetched) ?? [:]
     }
 }
@@ -324,6 +330,7 @@ extension Outgoing {
         tries = min(30, max(0, try box.decodeIfPresent(Int.self, forKey: .tries) ?? 0))
         problem = try box.decodeIfPresent(String.self, forKey: .problem)
         removed = try box.decodeIfPresent(Bool.self, forKey: .removed)
+        telefon = try box.decodeIfPresent(String.self, forKey: .telefon)
     }
 }
 
@@ -351,4 +358,11 @@ enum PictureShelf {
     }
 
     static func clear() { line.async { try? FileManager.default.removeItem(at: folder) } }
+
+    /// De av filerna som inte finns i telefonen.
+    static func missing(_ paths: [String]) async -> [String] {
+        await withCheckedContinuation { done in
+            line.async { done.resume(returning: paths.filter { !FileManager.default.fileExists(atPath: file($0).path) }) }
+        }
+    }
 }

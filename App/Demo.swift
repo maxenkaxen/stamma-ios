@@ -21,6 +21,9 @@ final class Demo: Backend {
         Routine(id: "r3", title: "Träning", text: "Packa träningsväskan", kind: "påminnelse", time: "07:15", days: [1, 3, 5], date: nil, on: false, threadId: "allt"),
     ]
     private var listener: AsyncThrowingStream<ServerEvent, Error>.Continuation?
+    /// Nätet är borta, på låtsas.
+    private var down = false
+    private var lease = Renewal(finns: true, inloggad: true, parkopplad: true, till: Clock.now + 2.6 * 86_400_000)
     private var viewers: [UUID: AsyncThrowingStream<Data, Error>.Continuation] = [:]
     private var running: [String: Task<Void, Never>] = [:]
     private var count = 0
@@ -356,7 +359,7 @@ final class Demo: Backend {
     func state() async throws -> Snapshot {
         Snapshot(threads: Array(threads.values), memory: memory, settings: settings, usage: Usage(fiveHour: 0.34, week: 0.52),
                  datorer: machine.map { [$0] }, rutiner: routines, claude: claude,
-                 fickan: fickan, fickdokument: fickan.compactMap { docs[$0] }, figur: DemoScenes.wear, kort: cards, kurser: DemoScenes.rates)
+                 fickan: fickan, fickdokument: fickan.compactMap { docs[$0] }, figur: DemoScenes.wear, kort: cards, kurser: DemoScenes.rates, fornyelse: lease)
     }
 
     func open(_ thread: String, before: Double?) async throws -> ThreadPage {
@@ -398,6 +401,7 @@ final class Demo: Backend {
     }
 
     func send(_ thread: String, _ body: [String: Any]) async throws -> Message {
+        if down { throw ServerError.unreachable }
         let text = body["text"] as? String ?? ""
         var data = MessageData()
         data.images = (body["images"] as? [String])?.map { image in
@@ -407,6 +411,7 @@ final class Demo: Backend {
             return path
         }
         data.kamera = body["kamera"] as? Bool
+        data.telefon = body["telefon"] as? String
         data.stryk = body["stryk"] as? String
         data.files = (body["files"] as? [[String: Any]])?.map {
             let name = $0["name"] as? String ?? "Fil"
@@ -594,6 +599,39 @@ final class Demo: Backend {
         return ClaudeAccount(inloggad: true, till: Clock.now + (body == nil ? 5 : 30) * 24 * 3_600_000)
     }
     func forget(watched id: String) async throws { notes.removeAll { $0.id == id } }
+    func renewal(_ ask: Renewal.Ask) async throws -> Renewal.Reply {
+        switch ask {
+        case .look: break
+        case .signOut: lease.inloggad = false
+        case .signIn: return .step(.init(steg: "kod", sort: "enhet", nummer: [.init(id: 1, slut: "00")]))
+        case .code:
+            lease.inloggad = true
+            return .done
+        case .sms: return .step(.init(steg: "kod", sort: "sms"))
+        case .renew:
+            lease.arbetar = true
+            Task {
+                for step in ["telefonen", "apple", "signerar", "skickar"] {
+                    lease.steg = step
+                    listener?.yield(ServerEvent(type: "fornyelse", fornyelse: lease))
+                    try? await Task.sleep(for: .milliseconds(900))
+                }
+                lease.arbetar = false
+                lease.steg = nil
+                lease.till = Clock.now + 7 * 86_400_000
+                listener?.yield(ServerEvent(type: "fornyelse", fornyelse: lease))
+            }
+        }
+        return .state(lease)
+    }
+
+    /// Nätet försvinner mitt i samtalet, och kommer tillbaka.
+    func lose() {
+        down = true
+        listener?.finish(throwing: ServerError.unreachable)
+        listener = nil
+    }
+    func find() { down = false }
     func translate(_ talk: String, to language: String, _ text: String) async throws -> String {
         try await Task.sleep(for: .milliseconds(1100))
         if language == "sv" { return "Två iskaffe med mjölk blir 50 000 dong." }
@@ -612,6 +650,7 @@ final class Demo: Backend {
     }
 
     func events() async throws -> AsyncThrowingStream<ServerEvent, Error> {
+        if down { throw ServerError.unreachable }
         let (stream, continuation) = AsyncThrowingStream<ServerEvent, Error>.makeStream()
         listener = continuation
         continuation.yield(ServerEvent(type: "hello"))

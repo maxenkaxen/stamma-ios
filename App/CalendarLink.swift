@@ -37,15 +37,23 @@ final class CalendarLink {
         sent = nil
     }
 
-    /// Skickar bara när något har ändrats sedan sist.
-    func sync(_ backend: Backend) {
-        guard on, EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return }
+    private var readable: Bool { on && EKEventStore.authorizationStatus(for: .event) == .fullAccess }
+
+    /// De närmaste tre veckorna, eller tomt om man inte har slagit på kalendern.
+    func upcoming() -> [Slot] {
+        guard readable else { return [] }
         let now = Date()
         let range = events.predicateForEvents(withStart: now, end: now.addingTimeInterval(21 * 24 * 3600), calendars: nil)
-        let slots = events.events(matching: range).prefix(300).map { event in
+        return events.events(matching: range).prefix(300).map { event in
             Slot(title: event.title ?? "", start: event.startDate.timeIntervalSince1970 * 1000, end: event.endDate.timeIntervalSince1970 * 1000,
                  allDay: event.isAllDay, place: event.location ?? "")
         }
+    }
+
+    /// Skickar bara när något har ändrats sedan sist.
+    func sync(_ backend: Backend) {
+        guard readable else { return }
+        let slots = upcoming()
         guard slots != sent else { return }
         sent = slots
         Task {
@@ -96,8 +104,15 @@ final class CalendarLink {
 }
 
 /// Ett gratis Apple-konto ger appar som gäller i sju dagar. Datumet står i filen som följer med när appen signeras.
+/// Servern förnyar utan att röra appen, så då är det serverns datum som stämmer.
 enum Signing {
-    static let expires: Date? = {
+    static let key = "giltig-till"
+    static var expires: Date? {
+        let told = UserDefaults.standard.double(forKey: key)
+        return [inside, told > 0 ? Clock.date(told) : nil].compactMap { $0 }.max()
+    }
+
+    private static let inside: Date? = {
         guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"), let data = try? Data(contentsOf: url) else { return nil }
         return date(in: data)
     }()

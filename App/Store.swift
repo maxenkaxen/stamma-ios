@@ -48,6 +48,7 @@ protocol Backend {
     func watched() async throws -> [Watched]
     /// Tomt börjar en ny inloggning i Claude, med kod avslutas den. Utan något alls: hur det står till.
     func account(_ body: [String: Any]?) async throws -> ClaudeAccount
+    func renewal(_ ask: Renewal.Ask) async throws -> Renewal.Reply
     func forget(watched id: String) async throws
     func translate(_ talk: String, to language: String, _ text: String) async throws -> String
 }
@@ -61,6 +62,7 @@ extension Backend {
     func watched() async throws -> [Watched] { [] }
     func remove(card id: String) async throws {}
     func account(_ body: [String: Any]?) async throws -> ClaudeAccount { throw ServerError.unreachable }
+    func renewal(_ ask: Renewal.Ask) async throws -> Renewal.Reply { throw ServerError.unreachable }
     func forget(watched id: String) async throws {}
     func translate(_ talk: String, to language: String, _ text: String) async throws -> String { throw ServerError.unreachable }
 }
@@ -110,7 +112,7 @@ extension Server: Backend {
 @MainActor @Observable
 final class Store {
     enum Sheet: Identifiable, Equatable {
-        case doc(String), settings, thread, routines, widgets, devices, watched, account, calls
+        case doc(String), settings, thread, routines, widgets, devices, watched, account, calls, renewal, trip
         var id: String {
             switch self {
             case .doc(let id): "doc." + id
@@ -122,6 +124,8 @@ final class Store {
             case .watched: "watched"
             case .account: "account"
             case .calls: "calls"
+            case .renewal: "renewal"
+            case .trip: "trip"
             }
         }
     }
@@ -138,6 +142,7 @@ final class Store {
     private(set) var usage: Usage?
     private(set) var claude: ClaudeMemory?
     private(set) var barkOn = false
+    private(set) var renewal: Renewal?
     private(set) var sharesCalendar = CalendarLink.shared.on
     private(set) var routines: [Routine] = []
     /// Raden man letade upp med sök. Listan rullar dit och lyser upp den en stund.
@@ -214,6 +219,12 @@ final class Store {
     @ObservationIgnored private var changingZone: Task<Void, Never>?
     @ObservationIgnored private var nextZone: TimeZone?
     @ObservationIgnored private var offlineTimer: Task<Void, Never>?
+    /// Det telefonen skriver själv medan nätet är borta, per meddelande. Tomt medan den tänker.
+    private(set) var sketches: [String: String] = [:]
+    private(set) var answersHere = false
+    @ObservationIgnored private var sketching: Task<Void, Never>?
+    /// Dem hade telefonen inget att säga om.
+    @ObservationIgnored private var unknown: Set<String> = []
     @ObservationIgnored private var toastTimer: Task<Void, Never>?
     @ObservationIgnored private var bannerTimer: Task<Void, Never>?
     @ObservationIgnored private var seenTimer: Task<Void, Never>?
@@ -500,6 +511,7 @@ final class Store {
         toast = nil
         banner = nil
         offline = false
+        unknown = []
         hasOlder = []
         fresh = []
         RemotePicture.clearCache()
@@ -525,6 +537,7 @@ final class Store {
         woken = nil
         afterClosing = nil
         barkOn = false
+        renewal = nil
         spot = nil
         if !isDemo { LocalAlerts.schedule([]) }
         routines = []
@@ -616,6 +629,7 @@ final class Store {
         syncing = nil
         offlineTimer?.cancel()
         offlineTimer = nil
+        stopSketching()
         if !isDemo, paired, !restoring { WatchLink.shared.beat() }
     }
 
@@ -660,10 +674,14 @@ final class Store {
             offlineTimer?.cancel()
             offlineTimer = nil
             if offline { offline = false }
+            stopSketching()
         } else if offlineTimer == nil {
             offlineTimer = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                self?.offline = true
+                guard let self else { return }
+                self.answersHere = self.isDemo || PhoneMind.status == .ready
+                self.offline = true
+                self.answerHere()
             }
         }
     }
@@ -764,13 +782,13 @@ final class Store {
         if old.pocket == pocket, let fickan = state.fickan { pocket = fickan }
         if old.cards == cards, let kort = state.kort { cards = kort }
         if let kurser = state.kurser { rates = kurser }
+        take(state.fornyelse)
         state.fickdokument?.forEach { take($0) }
         barkOn = state.bark == true
         if !isDemo { LocalAlerts.bark(barkOn) }
         if old.routines == routines { put(state.rutiner ?? [], again: true) }
         if !isDemo {
             LockScreen.shared.sync(threads)
-            LocalAlerts.signing()
             LocalAlerts.brief(settings.brief)
             CalendarLink.shared.sync(backend)
         }
@@ -809,6 +827,7 @@ final class Store {
             fetched[thread.id] = page.thread.updatedAt
             keepKnown()
         }
+        await fetchPapers(free: true)
     }
 
     /// Serverns klocka går som telefonens, så att morgonen kommer på morgonen även på resa.
@@ -966,6 +985,7 @@ final class Store {
         case "fickan": if let list = event.fickan { pocket = list }
         case "kort": if let list = event.kort { cards = list }
         case "kurser": if let latest = event.kurser { rates = latest }
+        case "fornyelse": if let latest = event.fornyelse { take(latest) }
         case "dator": if let machine = event.dator { put(machine) }
         case "samtal": if !isDemo { Phone.shared.heard(event.samtal) }
         default: break
@@ -995,6 +1015,22 @@ final class Store {
         guard let asked, asked.thread == thread else { return }
         self.asked = nil
         Pace.add(.svar, since: asked.at)
+    }
+
+    private func take(_ latest: Renewal?) {
+        if let latest { renewal = latest }
+        guard !isDemo else { return }
+        if let till = latest?.till { UserDefaults.standard.set(till, forKey: Signing.key) }
+        LocalAlerts.signing(served: renewal?.ready == true)
+    }
+
+    func arrange(_ ask: Renewal.Ask) async throws -> Renewal.Reply {
+        guard let backend else { throw ServerError.unreachable }
+        let current = session
+        let reply = try await backend.renewal(ask)
+        guard current == session else { throw CancellationError() }
+        if case .state(let latest) = reply { take(latest) }
+        return reply
     }
 
     private func put(_ machine: Machine) {
@@ -1284,6 +1320,7 @@ final class Store {
         // Efter en sökträff långt bak ska samtalet tillbaka till nu, annars syns aldrig svaret.
         if parted.contains(thread) { Task { if thread == self.at { await catchUp() } } }
         if !isDemo { LocalAlerts.prepare() }
+        answerHere()
         return item
     }
 
@@ -1348,6 +1385,7 @@ final class Store {
         guard let item = outbox.first(where: { $0.id == row }) else { return }
         guard row != sending || impatient[row] != nil else { return say("Vänta på svaret från servern.") }
         stopSending(row)
+        if sketches[row] != nil { stopSketching() }
         outbox.removeAll { $0.id == row }
         retries.removeValue(forKey: row)?.cancel()
         let paths = pending[row]?.data.images ?? []
@@ -1445,6 +1483,73 @@ final class Store {
         }
     }
 
+    // MARK: Utan nät
+
+    /// Nätet är borta. Telefonen svarar själv på det som väntar, en fråga i taget.
+    private func answerHere() {
+        guard offline, active, sketching == nil, let item = outbox.first(where: isQuestion) else { return }
+        let stock = stock(for: item)
+        // Utan språkmodell kommer det sparade på en gång, eller ingenting. Då behövs inga prickar.
+        if isDemo || PhoneMind.status == .ready { sketches[item.id] = "" }
+        let write: @MainActor (String) -> Void = { [weak self] in
+            if self?.sketching != nil { self?.sketches[item.id] = $0 }
+        }
+        sketching = Task { [weak self, isDemo] in
+            let text = isDemo ? await DemoScenes.phone(item.draft.text, write) : await PhoneMind.answer(item.draft.text, stock, write: write)
+            guard let self, !Task.isCancelled else { return }
+            self.sketching = nil
+            self.sketched(item.id, text)
+            self.answerHere()
+        }
+    }
+
+    private func isQuestion(_ item: Outgoing) -> Bool {
+        item.telefon == nil && item.removed != true && item.problem == nil && item.doc == nil && item.draft.strike == nil && impatient[item.id] == nil
+            && item.draft.photos.isEmpty && item.draft.files.isEmpty && !unknown.contains(item.id) && PhoneMind.worth(item.draft.text)
+    }
+
+    private func sketched(_ id: String, _ text: String?) {
+        if let text, let index = outbox.firstIndex(where: { $0.id == id }) {
+            outbox[index].telefon = text
+            let message = outbox[index].message
+            if pending[id] != nil { pending[id] = message }
+            if let row = messages[message.threadId]?.lastIndex(where: { $0.id == id }) { messages[message.threadId]?[row].data.telefon = text }
+            keepMine()
+        } else { unknown.insert(id) }
+        sketches[id] = nil
+    }
+
+    private func stopSketching() {
+        sketching?.cancel()
+        sketching = nil
+        if !sketches.isEmpty { sketches = [:] }
+    }
+
+    /// Hur långt telefonens svar har kommit.
+    func sketch(of row: String, in thread: String) -> Reveal.Goal? {
+        if let text = sketches[row] { return Reveal.Goal(count: text.count, streaming: true) }
+        guard let text = messages[thread]?.last(where: { $0.row == row })?.data.telefon else { return nil }
+        return Reveal.Goal(count: text.count, streaming: false)
+    }
+
+    private func stock(for item: Outgoing) -> Stock {
+        var stock = Stock(name: settings.name)
+        let odd: Set<Message.Kind> = [.error, .approve, .dator]
+        stock.docs = docs.values.filter { !$0.editing }
+        stock.messages = messages.values.joined().filter { pending[$0.row] == nil && !$0.streaming && !odd.contains($0.sort) }
+        stock.memory = memory
+        stock.cards = cards
+        stock.routines = routines
+        stock.rates = rates
+        stock.slots = isDemo ? [] : CalendarLink.shared.upcoming()
+        for message in (messages[item.thread] ?? []).filter({ $0.row != item.id && !$0.streaming }).suffix(4) {
+            let said = message.short(240)
+            if !said.isEmpty { stock.talk.append((message.mine ? "Personen: " : "Duet: ") + said) }
+            if let own = message.data.telefon { stock.talk.append("Duet: " + own) }
+        }
+        return stock
+    }
+
     /// Både en hämtad sida och en händelse kan hinna före HTTP-svaret.
     private func arrived(_ message: Message) {
         guard message.mine, let client = message.clientId, let own = pending[client], own.threadId == message.threadId else { return }
@@ -1454,6 +1559,7 @@ final class Store {
             for (local, path) in zip(paths, sent) { RemotePicture.move(local, to: path, keep: !isDemo) }
         }
         stopSending(client)
+        if sketches[client] != nil { stopSketching() }
         pending[client] = nil
         release(paths)
         retries.removeValue(forKey: client)?.cancel()

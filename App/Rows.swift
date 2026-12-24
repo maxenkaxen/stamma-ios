@@ -34,6 +34,7 @@ struct MessageRow: View, Equatable {
                 quote
                 content
                 reaction
+                if message.mine, message.data.telefon != nil || message.id == message.clientId { PhoneAnswer(store: store, message: message) }
             }
             .frame(maxWidth: .infinity, alignment: message.mine ? .trailing : .leading)
             .padding(.top, top)
@@ -206,6 +207,8 @@ struct Bubble: View {
     /// Strecket man drar just nu, och var orden ligger.
     var trail: StrikeTrail?
     var words: WordBox?
+    /// Bara en ritad kontur, för det telefonen svarar själv.
+    var drawn = false
 
     /// Punkten sist i ett svar som det finns mer av.
     struct Dot {
@@ -265,7 +268,8 @@ struct Bubble: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(mine ? Look.mine : Look.bubble, in: .rect(cornerRadius: Look.round))
+            .background(drawn ? Color.clear : mine ? Look.mine : Look.bubble, in: .rect(cornerRadius: Look.round))
+            .background { if drawn { HandFrame() } }
     }
 
     /// Där sista raden slutar, på linjen som bokstäverna står på.

@@ -86,6 +86,8 @@ struct MessageData: Codable, Equatable {
     /// Korten som delades ut i den här raden.
     var kort: [String]?
     var kamera: Bool?
+    /// Det telefonen själv svarade på mitt meddelande medan nätet var borta.
+    var telefon: String?
 
     /// En ruta i en bild, i tusendelar av bilden.
     struct Spot: Codable, Equatable {
@@ -334,6 +336,7 @@ struct Snapshot: Decodable {
     var figur: String?
     var kort: [HandCard]?
     var kurser: Rates?
+    var fornyelse: Renewal?
 }
 
 struct ThreadPage: Decodable {
@@ -372,6 +375,7 @@ struct ServerEvent: Decodable {
     var figur: String?
     var kort: [HandCard]?
     var kurser: Rates?
+    var fornyelse: Renewal?
     /// Med linjens första hälsning: hela läget och tråden man står i, packat.
     var paket: String?
     var packed: Packed?

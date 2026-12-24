@@ -111,6 +111,24 @@ extension Store {
         if !isDemo { PictureShelf.save(data, path) }
         return data
     }
+
+    /// Filerna i samtalen, de nyaste först.
+    var papers: [String] {
+        var seen: Set<String> = []
+        let sent = messages.values.joined().filter { $0.data.files?.isEmpty == false }.sorted { $0.at > $1.at }
+        return Array(sent.flatMap { $0.data.files ?? [] }.compactMap(\.url).filter { seen.insert($0).inserted }.prefix(60))
+    }
+
+    func papersMissing() async -> Int { await PictureShelf.missing(papers).count }
+
+    /// Biljetter och andra filer ska gå att öppna på planet också. `free`: bara när nätet inte kostar.
+    func fetchPapers(free: Bool = false) async {
+        guard !isDemo else { return }
+        for path in await PictureShelf.missing(papers) {
+            guard !Task.isCancelled, !free || KeepAwake.shared.canFetchFiles else { return }
+            _ = await fetch(path)
+        }
+    }
 }
 
 enum Peek {

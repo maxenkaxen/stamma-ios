@@ -318,6 +318,8 @@ struct SheetView: View {
         case .watched: NavigationStack { WatchedPage(store: store) }
         case .account: NavigationStack { AccountPage(store: store) }
         case .calls: NavigationStack { CallPage(store: store) }
+        case .renewal: NavigationStack { RenewalPage(store: store) }
+        case .trip: NavigationStack { TripPage(store: store) }
         }
     }
 }
@@ -567,6 +569,12 @@ private struct SettingsSheet: View {
                     logins
                     awake
                     Section {
+                        NavigationLink { TripPage(store: store) } label: { Label("Inför resan", systemImage: "airplane") }
+                        if store.renewal?.finns == true {
+                            NavigationLink { RenewalPage(store: store) } label: { Label("Appen på telefonen", systemImage: "iphone") }
+                        }
+                    }
+                    Section {
                         NavigationLink { CallPage(store: store) } label: { Label("Samtal", systemImage: "phone") }
                         NavigationLink { WidgetPage() } label: { Label("Widgetar och genvägar", systemImage: "square.grid.2x2") }
                         NavigationLink { DevicesPage(store: store) } label: { Label("Fler enheter", systemImage: "laptopcomputer.and.iphone") }
@@ -576,7 +584,7 @@ private struct SettingsSheet: View {
                     Section {
                         Button(store.isDemo ? "Avsluta provet" : "Koppla från servern", role: .destructive) { unpairing = true }
                     } footer: {
-                        Text(store.isDemo ? "Allt du ser här är påhittat." : "Trådarna ligger kvar på servern." + (Signing.text.map { " Appen behöver installeras om senast " + $0 + "." } ?? ""))
+                        Text(store.isDemo ? "Allt du ser här är påhittat." : "Trådarna ligger kvar på servern." + signed)
                     }
                 }
                 .listRowBackground(Look.card)
@@ -604,6 +612,12 @@ private struct SettingsSheet: View {
                 store.unpair()
             }
         } message: { Text("Du behöver en ny kod för att koppla telefonen igen.") }
+    }
+
+    private var signed: String {
+        guard let day = Signing.text else { return "" }
+        return store.renewal?.ready == true ? " Appen går att öppna till " + day + ", och servern förnyar den innan dess."
+            : " Appen behöver installeras om senast " + day + "."
     }
 
     private var appearance: some View {

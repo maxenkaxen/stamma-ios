@@ -42,6 +42,61 @@ import XCTest
         XCTAssert(app.buttons["Stäng tolken"].firstMatch.waitForExistence(timeout: 20), "Länken ska öppna tolken")
     }
 
+    /// Nätet försvinner. Telefonen svarar så länge, med ritad kontur.
+    func testWithoutNetwork() {
+        app.launchArguments = ["-demo", "-vy", "utannat"]
+        app.launch()
+        let field = app.descendants(matching: .any)["skriv"].firstMatch
+        XCTAssert(field.waitForExistence(timeout: 30))
+        XCTAssert(app.staticTexts["Inget nät. Jag svarar från telefonen så länge."].firstMatch.waitForExistence(timeout: 15))
+        field.tap()
+        field.typeText("Var ligger hotellet?")
+        app.buttons["Skicka"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1.6)
+        shot("80-utannat")
+        Thread.sleep(forTimeInterval: 2.0)
+        shot("81-utannat")
+        XCTAssert(app.staticTexts["Från telefonen"].firstMatch.waitForExistence(timeout: 12))
+        Thread.sleep(forTimeInterval: 3.5)
+        shot("82-utannat")
+        field.tap()
+        field.typeText("Hon säger 450k, vad kostar det?")
+        app.buttons["Skicka"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 6)
+        shot("83-utannat")
+    }
+
+    /// Sidan går igenom allt själv och stämplar det som är klart.
+    func testBeforeTheTrip() {
+        app.launchArguments = ["-demo", "-vy", "resan"]
+        app.launch()
+        XCTAssert(app.staticTexts["Inför resan"].firstMatch.waitForExistence(timeout: 30))
+        Thread.sleep(forTimeInterval: 0.9)
+        shot("84-resan")
+        XCTAssert(app.staticTexts["En sak kvar att fixa"].firstMatch.waitForExistence(timeout: 15))
+        shot("85-resan")
+        app.swipeUp()
+        Thread.sleep(forTimeInterval: 0.8)
+        shot("86-resan")
+        app.swipeDown()
+        app.buttons["Logga in igen"].firstMatch.tap()
+        XCTAssert(app.navigationBars["Inloggningen i Claude"].firstMatch.waitForExistence(timeout: 8))
+    }
+
+    func testRenewalPage() {
+        app.launchArguments = ["-demo", "-vy", "fornyelse"]
+        app.launch()
+        let renew = app.buttons["Förnya nu"].firstMatch
+        XCTAssert(renew.waitForExistence(timeout: 30))
+        Thread.sleep(forTimeInterval: 1)
+        shot("87-fornyelse")
+        renew.tap()
+        Thread.sleep(forTimeInterval: 1.6)
+        shot("88-fornyelse")
+        XCTAssert(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '7 dagar kvar'")).firstMatch.waitForExistence(timeout: 14))
+        shot("89-fornyelse")
+    }
+
     func testVoiceChoice() {
         app.launchArguments = ["-demo", "-vy", "samtalssidan"]
         app.launch()

@@ -40,6 +40,9 @@ final class KeepAwake {
         return path.status == .satisfied && !path.isConstrained
     }
 
+    /// Filer är större, så de hämtas bara i förväg på wifi.
+    var canFetchFiles: Bool { canFetchAhead && !paths.currentPath.isExpensive }
+
     /// Linjen till servern lever. Då behöver klockan inte väcka telefonen.
     var alive: Bool {
         guard listening != nil, !silenced, let contact else { return false }
