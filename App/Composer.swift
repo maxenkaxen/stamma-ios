@@ -39,7 +39,17 @@ struct Composer: View {
         .animation(Look.spring, value: store.draft.reply?.id)
     }
 
+    // Delad i två, annars orkar Xcode inte räkna ut typerna.
     var body: some View {
+        watched
+        .onDisappear { stopInput() }
+        .onChange(of: store.draft.reply?.id) { if store.draft.reply != nil { focused = true } }
+        .onChange(of: store.menuOpen) { if store.menuOpen { focused = false } }
+        .onChange(of: store.tappedAway) { focused = false }
+        .onChange(of: store.writing, initial: true) { startWriting() }
+    }
+
+    private var watched: some View {
         bar
         .photosPicker(isPresented: $choosing, selection: $picked, maxSelectionCount: max(1, FilePick.most - store.draft.attached), matching: .images)
         .onChange(of: picked) { load() }
@@ -51,20 +61,17 @@ struct Composer: View {
         .onChange(of: store.interpreting) { if store.interpreting { stopInput(); focused = false } }
         .onChange(of: store.looking) { if store.looking { stopInput(); focused = false } }
         .onChange(of: Phone.shared.live) { if Phone.shared.live { stopInput() } }
-        .onDisappear { stopInput() }
-        .onChange(of: store.draft.reply?.id) { if store.draft.reply != nil { focused = true } }
-        .onChange(of: store.menuOpen) { if store.menuOpen { focused = false } }
-        .onChange(of: store.tappedAway) { focused = false }
-        .onChange(of: store.writing, initial: true) {
-            guard store.writing else { return }
-            store.writing = false
-            Task {
-                // Tangentbordet kommer inte fram medan ett ark stängs eller appen öppnas. Det provas tills det går.
-                for _ in 0..<12 {
-                    if store.interpreting || store.talking || store.looking || focused { return }
-                    focused = true
-                    try? await Task.sleep(for: .milliseconds(60))
-                }
+    }
+
+    private func startWriting() {
+        guard store.writing else { return }
+        store.writing = false
+        Task {
+            // Tangentbordet kommer inte fram medan ett ark stängs eller appen öppnas. Det provas tills det går.
+            for _ in 0..<12 {
+                if store.interpreting || store.talking || store.looking || focused { return }
+                focused = true
+                try? await Task.sleep(for: .milliseconds(60))
             }
         }
     }
@@ -120,7 +127,8 @@ struct Composer: View {
     }
 
     private var field: some View {
-        TextField("Meddela Duet", text: $store.draft.text, prompt: Text(store.draft.strike == nil ? "Meddela Duet" : "Vad är rätt?").foregroundStyle(Look.muted), axis: .vertical)
+        let hint: String = store.draft.strike == nil ? "Meddela Duet" : "Vad är rätt?"
+        return TextField("Meddela Duet", text: $store.draft.text, prompt: Text(hint).foregroundStyle(Look.muted), axis: .vertical)
             .font(Look.sans(17))
             .foregroundStyle(Look.ink)
             .tint(Look.accent)
