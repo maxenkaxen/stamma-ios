@@ -8,6 +8,8 @@ bilder() { git log -1 --format=%B | grep -qE '\[(bilder|prov|bara [A-Za-z ]+)\]'
 # [bara testCamera testX] kör bara de vyproven och filmar dem.
 utvalda() { git log -1 --format=%B | grep -oE '\[bara [A-Za-z ]+\]' | head -1 | tr -d '[]' | cut -c6- || true; }
 # [prov] kör testerna men hoppar över bilderna av varje vy och filmen.
+# [spana] sparar vad systemet och appens huvudtråd gör medan den startar, och hoppar över enhetstesterna.
+spana() { git log -1 --format=%B | grep -q '\[spana\]'; }
 bara_prov() { git log -1 --format=%B | grep -q '\[prov\]'; }
 
 # [ikon] byter ikonens bilder i den färdiga appen med samma program som datorn använder, och tittar på hemskärmen.
@@ -88,8 +90,9 @@ J
     # Bara provbygget får prata http med den egna datorn, så att nätkoden kan provas. Appen för telefonen är redan byggd.
     /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity dict' -c 'Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true' Info.plist
     xcrun simctl boot "$ID" || true
+    VILKA=StammaTests; if spana; then VILKA=StammaTests/QuickSumTests; fi
     # shellcheck disable=SC2086
-    xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" -only-testing:StammaTests -parallel-testing-enabled NO -derivedDataPath build $SNABBT > test.log 2>&1 || touch testfel
+    xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" -only-testing:$VILKA -parallel-testing-enabled NO -derivedDataPath build $SNABBT > test.log 2>&1 || touch testfel
     grep -E "error:|\*\* |Executed" test.log | sort -u | tail -40 || true
     # Utan app i simulatorn finns det inget att ta bilder av.
     [ -d build/Build/Products/Debug-iphonesimulator/Stamma.app ] ;;
@@ -109,9 +112,25 @@ J
       BARA=""; for prov in $URVAL; do BARA="$BARA -only-testing:StammaUITests/ScreenTests/$prov"; done
       xcrun simctl privacy "$ID" grant camera se.stamma.app || true
       xcrun simctl io "$ID" recordVideo --codec h264 --force hemma.mp4 & FILM=$!
+      if spana; then
+        mkdir -p /tmp/spaning
+        ( while sleep 0.5; do
+            P=$(pgrep -x Stamma | tail -1); [ -n "$P" ] || continue
+            [ "$(ls /tmp/spaning/*-"$P".txt 2>/dev/null | wc -l)" -lt 14 ] || continue
+            T=$(date +%H%M%S); sudo sample "$P" 1 10 -mayDie -file /tmp/ett.txt >/dev/null 2>&1 || true
+            { echo "=== $T pid $P alder $(ps -o etime= -p "$P")"; grep -m1 -A45 "com.apple.main-thread" /tmp/ett.txt | cut -c1-200; } > "/tmp/spaning/$T-$P.txt" 2>/dev/null || true
+          done ) & SPANAR=$!
+      fi
       # shellcheck disable=SC2086
       xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" $BARA -parallel-testing-enabled NO -derivedDataPath build -resultBundlePath build/Bilder.xcresult $SNABBT > bild.log 2>&1 || touch bildfel
       kill -INT $FILM; wait $FILM || true
+      if spana; then
+        kill "$SPANAR" 2>/dev/null || true
+        grep -E "Test Case|t = +[0-9.]+s +(Start|Set Up|Open|Launch| +Launch| +Terminate| +Setting|Wait|Waiting|Press)" bild.log | cut -c1-150 | head -300 > logg/steg.txt || true
+        xcrun simctl spawn "$ID" log show --last 5m --style compact --info --predicate '(process == "SpringBoard" OR process == "Stamma" OR process == "runningboardd" OR process == "liveactivitiesd") AND (eventMessage CONTAINS "se.stamma.app" OR process == "Stamma")' 2>/dev/null | grep -iE "launch|unlock|bootstrap|terminat|exit|foreground|scene.*(create|activ)|didFinish|activit|hang|passcode|authenticat" | cut -c1-330 > /tmp/start-allt.txt || true
+        head -c 900000 /tmp/start-allt.txt > logg/start.txt
+        cat /tmp/spaning/*.txt 2>/dev/null | head -c 1500000 > logg/spaning.txt || true
+      fi
       grep -E "error:|\*\* |Executed" bild.log | sort -u | tail -40 || true
       ikonprov "$ID" > logg/ikon.txt 2>&1 || true
       exit 0
