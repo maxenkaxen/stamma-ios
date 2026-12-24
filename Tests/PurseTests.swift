@@ -34,13 +34,45 @@ final class PurseTests: XCTestCase {
 
     /// Raden som kommer tillbaka när man vill ändra betyder samma sak.
     func testLineReadsBack() throws {
-        for line in ["450k middag", "taxi 120 kr", "20 euro lunch", "1 250 000 dong skoter i 2 dagar"] {
+        for line in ["450k middag", "taxi 120 kr", "20 euro lunch", "1 250 000 dong skoter i 2 dagar", "hotell 1234,56 kr", "1 234 567,89 dong väska"] {
             let first = try XCTUnwrap(Spend.read(line, rates: rates, local: "VND"))
             let again = try XCTUnwrap(Spend.read(first.line, rates: rates, local: "VND"), first.line)
             XCTAssertEqual(again.belopp, first.belopp, first.line)
             XCTAssertEqual(again.valuta, first.valuta, first.line)
             XCTAssertEqual(again.text, first.text, first.line)
         }
+    }
+
+    /// Ändrar man namnet på ett köp är det samma köp, samma dag och samma kurs.
+    func testEditingKeepsTheRateAndTheDay() throws {
+        let old = Spend(id: "a", belopp: 450_000, valuta: "VND", sek: 180, text: "Middag", sort: "mat", at: 1000, dag: "2026-12-26")
+        let later = Rates(at: 0, rates: ["VND": 3000])
+        let named = try XCTUnwrap(Spend.read("450k middag på Hàng Mành", rates: later, local: "VND")).replacing(old)
+        XCTAssertEqual(named, Spend(id: "a", belopp: 450_000, valuta: "VND", sek: 180, text: "Middag på Hàng Mành", sort: "mat", at: 1000, dag: "2026-12-26"))
+        let less = try XCTUnwrap(Spend.read("45k middag", rates: later, local: "VND")).replacing(old)
+        XCTAssertEqual([less.belopp, less.sek, less.at], [45_000, 15, 1000])
+        XCTAssertEqual(less.day, "2026-12-26")
+    }
+
+    /// Dagen är den där köpet gjordes, och förra resan räknas inte med i summan.
+    func testDayOfPurchaseAndNewTrip() {
+        let day = 86_400_000.0, now = Clock.now
+        func spend(_ id: String, _ kronor: Double, _ at: Double, _ dag: String) -> Spend {
+            Spend(id: id, belopp: kronor, valuta: "SEK", sek: kronor, text: "", sort: "annat", at: at, dag: dag)
+        }
+        let purse = Purse([spend("a", 100, now - 60_000, "2026-12-26"), spend("b", 40, now, "2026-12-27"), spend("förra", 900, now - 200 * day, "2026-06-01")])
+        XCTAssertEqual(purse.days.map(\.id), ["2026-12-27", "2026-12-26", "2026-06-01"])
+        XCTAssertEqual(purse.total, 140)
+        XCTAssertEqual(TripNow.day(Date(timeIntervalSince1970: Purse.noon("2026-12-26") / 1000)), "2026-12-26")
+        XCTAssertEqual(purse.bars(3, now: Purse.noon("2026-12-28")).map(\.sum), [100, 40, 0])
+    }
+
+    /// Köer från en äldre version av appen går att läsa, och nyckeln är densamma när den skickas om.
+    func testQueuedChangesKeepTheirKey() throws {
+        let old = try JSONDecoder().decode(PurseChange.self, from: Data(#"{"id":"a"}"#.utf8))
+        XCTAssertFalse(old.key.isEmpty)
+        let again = try JSONDecoder().decode(PurseChange.self, from: JSONEncoder().encode(old))
+        XCTAssertEqual(again, old)
     }
 
     func testDaysAndBars() {
@@ -74,10 +106,40 @@ final class PurseTests: XCTestCase {
         var stock = Stock(name: "Kim")
         stock.flights = [Flight(id: "ut", fran: .init(kod: "ARN", ort: "Stockholm", zon: "Europe/Stockholm"), till: .init(kod: "HAN", ort: "Hanoi", zon: "Asia/Ho_Chi_Minh"),
                                 lyfter: Clock.now - 5 * 3_600_000, landar: Clock.now - 3_600_000)]
-        for (question, answer) in [("Vad är nödnumret till ambulansen i Vietnam?", "ambulans 115"), ("Hur säger man tack i Vietnam?", "Cảm ơn"), ("Vad har ambassaden för telefon?", "+84 24 372 604 00")] { // hemlighetskoll:ok ambassadens växel
+        for (question, answer) in [("Hur säger man tack i Vietnam?", "Cảm ơn"), ("Vad har ambassaden för telefon?", "+84 24 372 604 00")] { // hemlighetskoll:ok ambassadens växel
             let found = stock.notes(for: question).prefix(4).map(\.text)
             XCTAssertTrue(found.contains { $0.contains(answer) }, question + " gav " + found.joined(separator: " | "))
         }
+    }
+
+    /// Nödnumret kommer från listan, för rätt land, utan språkmodell.
+    func testEmergencyNumbers() throws {
+        var stock = Stock(name: "Kim")
+        func flown(_ city: String, _ zone: String, _ hours: Double) -> Flight {
+            Flight(id: city, fran: .init(kod: "AAA", ort: "Doha", zon: "Asia/Qatar"), till: .init(kod: "BBB", ort: city, zon: zone), lyfter: Clock.now - (hours + 6) * 3_600_000, landar: Clock.now - hours * 3_600_000)
+        }
+        func ask(_ question: String) -> String { stock.alarm(for: question) ?? "" }
+        stock.here = "Asia/Ho_Chi_Minh"
+        XCTAssertTrue(ask("Vad är nödnumret?").contains("I Vietnam: ambulans 115, polis 113, brandkår 114."))
+        XCTAssertFalse(ask("Vad är nödnumret?").contains("Thailand"))
+        XCTAssertTrue(ask("ambulans").contains("115"))
+        XCTAssertTrue(ask("Hur ringer man polisen i Thailand?").hasPrefix("I Thailand: ambulans 1669, polis 191, brandkår 199."))
+        XCTAssertTrue(ask("Vad är nödnumret i Sverige?").hasPrefix("I Sverige: 112"))
+        // Klockan har inte bytt än, eller står på grannlandet: då står båda länderna där med namn.
+        stock.flights = [flown("Hanoi", "Asia/Ho_Chi_Minh", 1)]
+        stock.here = "Europe/Stockholm"
+        XCTAssertTrue(ask("Vad är nödnumret?").hasPrefix("I Vietnam: ambulans 115, polis 113, brandkår 114. I Sverige: 112"))
+        stock.here = "Asia/Bangkok"
+        XCTAssertTrue(ask("Vad är nödnumret?").contains("I Vietnam: ambulans 115") && ask("Vad är nödnumret?").contains("I Thailand: ambulans 1669"))
+        // Hemma igen, och ett land som inte finns i listan.
+        stock.flights = [flown("Hanoi", "Asia/Ho_Chi_Minh", 300), flown("Stockholm", "Europe/Stockholm", 2)]
+        stock.here = "Europe/Stockholm"
+        XCTAssertTrue(ask("Vad är nödnumret?").hasPrefix("I Sverige: 112"))
+        stock.here = "Asia/Qatar"
+        XCTAssertFalse(ask("Vad är nödnumret?").contains("115"))
+        XCTAssertTrue(ask("Vad är nödnumret?").contains("sidoknappen"))
+        for calm in ["Vad är 112 kr i dong?", "Vad kostar en taxi?", "Polisen var trevlig"] { XCTAssertNil(stock.alarm(for: calm), calm) }
+        XCTAssertTrue(PhoneMind.worth("Ambulans"))
     }
 
     // MARK: Framme
@@ -100,6 +162,9 @@ final class PurseTests: XCTestCase {
         // Man byter plan, eller sitter i det.
         XCTAssertNil(Arrival.due(zone: "Asia/Bangkok", flights: [flight(-12, -1, "Bangkok", "Asia/Bangkok"), flight(2, 4, "Hanoi", vietnam)], stamps: [], now: now))
         XCTAssertNil(Arrival.due(zone: "Asia/Bangkok", flights: [flight(-1, 4, "Hanoi", vietnam)], stamps: [], now: now))
+        // Ett byte på 23 timmar är fortfarande ett byte.
+        let night = [flight(-34, -22, "Bangkok", "Asia/Bangkok"), flight(1, 3, "Hanoi", vietnam)]
+        XCTAssertNil(Arrival.due(zone: "Asia/Bangkok", flights: night, stamps: [], now: now))
         // Hemma igen.
         XCTAssertNil(Arrival.due(zone: "Europe/Stockholm", flights: [flight(-12, -1, "Stockholm", "Europe/Stockholm")], stamps: [found], now: now))
     }

@@ -265,6 +265,8 @@ final class Store {
     /// Reskassan som servern har den, och det som inte har kommit fram än.
     private var spends: [Spend] = []
     private var unpaid: [PurseChange] = []
+    /// Räknar hur många gånger servern har skickat kassan.
+    @ObservationIgnored private var purseTurn = 0
     @ObservationIgnored private var paying: Task<Void, Never>?
     /// Dokumenten som servern har dem, medan mina avbockningar är på väg.
     @ObservationIgnored private var solid: [String: Doc] = [:]
@@ -371,6 +373,7 @@ final class Store {
             pocket = known.pocket
             cards = known.cards ?? []
             flights = known.flights ?? []
+            spends = known.spends ?? []
             oldPapers = known.papers ?? []
             rates = known.rates
             fetched = known.fetched
@@ -825,7 +828,7 @@ final class Store {
         if old.cards == cards, let kort = state.kort { cards = kort }
         if let kurser = state.kurser { rates = kurser }
         if old.flights == flights, let flyg = state.flyg { put(flyg.items) }
-        if old.spends == spends, let kassa = state.kassa { spends = kassa.items }
+        if old.spends == spends, let kassa = state.kassa { heard(kassa.items) }
         shareTrip()
         settleUp()
         take(old.renewal == renewal ? state.fornyelse : nil)
@@ -1032,7 +1035,7 @@ final class Store {
         case "kort": if let list = event.kort { cards = list }
         case "flyg": if let list = event.flyg { put(list.items) }
         case "kassa":
-            if let list = event.kassa { spends = list.items }
+            if let list = event.kassa { heard(list.items) }
             shareTrip()
         case "kurser": if let latest = event.kurser { rates = latest }
         case "fornyelse": if let latest = event.fornyelse { take(latest) }
@@ -1597,6 +1600,7 @@ final class Store {
         stock.cards = cards
         stock.flights = flights
         stock.spends = purse
+        stock.local = currency
         stock.routines = routines
         stock.rates = rates
         stock.slots = isDemo ? [] : CalendarLink.shared.upcoming()
@@ -1617,6 +1621,7 @@ final class Store {
         if let sent = message.data.images, paths.count == sent.count {
             for (local, path) in zip(paths, sent) { RemotePicture.move(local, to: path, keep: !isDemo) }
         }
+        keepFiles(message, client)
         stopSending(client)
         if sketches[client] != nil { stopSketching() }
         pending[client] = nil
@@ -1627,6 +1632,16 @@ final class Store {
         keepMine()
         deliver()
         answerHere()
+    }
+
+    /// Biljetten jag nyss skickade ska gå att öppna utan nät. Den finns redan här, så den behöver inte hämtas tillbaka.
+    private func keepFiles(_ message: Message, _ client: String) {
+        guard !isDemo else { return }
+        if let files = message.data.files, let own = outbox.first(where: { $0.id == client })?.draft.files, own.count == files.count {
+            for (file, picked) in zip(files, own) { if let path = file.url { PictureShelf.save(picked.blob.data, path) } }
+        }
+        let paths = message.papers.map(\.path)
+        if !paths.isEmpty { Task { _ = await PictureShelf.secure(paths) } }
     }
 
     /// Egna bilder som inget väntande meddelande visar längre behöver inte ligga kvar i minnet.
@@ -1947,7 +1962,7 @@ final class Store {
         let away = TimeZone.current.identifier != TripNow.home
         let last = Arrival.stamps.last
         let recent = Clock.now - 3 * 86_400_000
-        let trip = TripNow(flights: flights.filter { $0.landar > Clock.now - 60 * 86_400_000 }, costs: purse.filter { $0.at > recent }.map { .init(at: $0.at, sek: $0.sek ?? 0) },
+        let trip = TripNow(flights: flights.filter { $0.landar > Clock.now - 60 * 86_400_000 }, costs: purse.filter { $0.at > recent }.map { .init(dag: $0.day, sek: $0.sek ?? 0) },
                            spot: away ? last.map { .init(city: $0.city, zone: $0.zone, at: $0.at) } : nil)
         guard trip != sharedTrip else { return }
         sharedTrip = trip
@@ -1982,12 +1997,23 @@ final class Store {
     func waits(_ spend: String) -> Bool { unpaid.contains { $0.id == spend } }
 
     /// Kronor i dag, med alla köp.
-    var spentToday: Double { purse.reduce(0) { $0 + (Calendar.current.isDateInToday(Clock.date($1.at)) ? $1.sek ?? 0 : 0) } }
+    var spentToday: Double {
+        let today = TripNow.day(Clock.date(Clock.now))
+        return purse.reduce(0) { $0 + ($1.day == today ? $1.sek ?? 0 : 0) }
+    }
+
+    /// Pengarna där man är. Telefonens klocka kan stå kvar hemma en stund efter landningen, så flyget dit räknas också.
+    var currency: String? {
+        if isDemo { return "VND" }
+        if let code = QuickSum.currency(in: TimeZone.current.identifier) { return code }
+        guard let last = flights.last(where: { $0.landar <= Clock.now }), Clock.now - last.landar < 40 * 86_400_000 else { return nil }
+        return QuickSum.currency(in: last.till.zon)
+    }
 
     /// På resande fot: ett flyg är på gång, kassan används eller så betalar man med något annat där man är.
     var travelling: Bool {
         let now = Clock.now, day = 86_400_000.0
-        return flights.contains { $0.lyfter - 14 * day < now && now < $0.landar + 30 * day } || !purse.isEmpty || QuickSum.currency(in: TimeZone.current.identifier) != nil
+        return flights.contains { $0.lyfter - 14 * day < now && now < $0.landar + 30 * day } || !purse.isEmpty || currency != nil
     }
 
     func pay(_ spend: Spend) { change(PurseChange(id: spend.id, spend: spend)) }
@@ -2002,6 +2028,11 @@ final class Store {
         settleUp()
     }
 
+    private func heard(_ list: [Spend]) {
+        purseTurn += 1
+        spends = list
+    }
+
     /// Skickar det som väntar, ett i taget. Samma post kan komma fram två gånger utan att räknas dubbelt.
     private func settleUp() {
         guard paying == nil, !unpaid.isEmpty, let backend else { return }
@@ -2014,10 +2045,12 @@ final class Store {
 
     private func settleAll(_ backend: Backend, _ current: Int) async {
         while current == session, !Task.isCancelled, let one = unpaid.first {
+            let turn = purseTurn
             do {
                 let list = try await backend.purse(one)
                 guard current == session, !Task.isCancelled else { return }
-                spends = list
+                // Har kassan kommit två gånger under tiden är det en rättning i chatten, och då är svaret äldre.
+                if purseTurn == turn || purseTurn == turn + 1 && !one.done(in: spends) { spends = list }
                 shareTrip()
             } catch {
                 guard current == session, !Task.isCancelled else { return }
@@ -2086,7 +2119,12 @@ final class Store {
     }
 
     /// Den som är på gång: i luften, eller nästa som lyfter. När allt är flyget den som landade sist.
-    func flight(at now: Double = Clock.now) -> Flight? { flights.first { $0.landar > now - 45 * 60_000 } ?? flights.last }
+    func flight(at now: Double = Clock.now) -> Flight? {
+        let ahead = flights.first { $0.landar > now }
+        // Man letar kanske fortfarande efter bagaget. Byter man plan är det nästa flyg som gäller.
+        if let last = flights.last(where: { $0.landar <= now && $0.landar > now - 45 * 60_000 }), ahead.map({ $0.lyfter - last.landar > 24 * 3_600_000 }) ?? true { return last }
+        return ahead ?? flights.last
+    }
 
     func remove(flight id: String) {
         guard let backend, let flight = flights.first(where: { $0.id == id }) else { return }
@@ -2095,17 +2133,6 @@ final class Store {
             guard await attempt({ try await backend.remove(flight: id) }) == nil, !flights.contains(where: { $0.id == id }) else { return }
             put(flights + [flight])
         }
-    }
-
-    /// Filen eller bilden som flygningen lästes ur: det sista jag skickade före den.
-    func ticket(of flight: Flight) -> Message? {
-        guard let list = flight.threadId.flatMap({ messages[$0] }) else { return nil }
-        guard let place = list.lastIndex(where: { $0.data.flyg?.contains(flight.id) == true }) else { return nil }
-        return list[..<place].last { $0.mine && ($0.data.files?.isEmpty == false || $0.data.images?.isEmpty == false) }
-    }
-
-    func open(ticket message: Message) async {
-        if let file = message.data.files?.first { await peek(file, of: message, index: 0) } else if let images = message.data.images { await peek(images, first: 0) }
     }
 
     func askForCards() {

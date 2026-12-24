@@ -126,14 +126,42 @@ extension Store {
     /// Biljetter och andra papper ska gå att öppna på planet också. `free`: bara när nätet inte kostar.
     func fetchPapers(free: Bool = false) async {
         guard !isDemo else { return }
-        let paths = papers.map(\.path)
-        let missing = await PictureShelf.secure(paths)
+        let current = session
+        let missing = await PictureShelf.secure(papers.map(\.path))
         for path in missing {
             guard !Task.isCancelled, !free || KeepAwake.shared.canFetchFiles else { break }
             _ = await fetch(path)
         }
         if !missing.isEmpty { _ = await PictureShelf.secure(missing) }
-        PictureShelf.tidy(paths)
+        // Listan läses om: under hämtningen kan det ha kommit en ny biljett.
+        guard current == session, !Task.isCancelled else { return }
+        PictureShelf.tidy(papers.map(\.path))
+    }
+
+    /// Filerna och bilderna som flygningen lästes ur, den senaste först.
+    func tickets(of flight: Flight) -> [SavedFile] {
+        let paths = flight.biljett.filter { $0.hasPrefix("/api/files/") }.prefix(4)
+        guard !paths.isEmpty else { return [] }
+        let known = papers
+        return paths.map { path in
+            if let paper = known.first(where: { $0.path == path }) { return paper }
+            let type = (path as NSString).pathExtension.lowercased()
+            let picture = ["jpg", "jpeg", "png", "gif", "webp", "heic"].contains(type)
+            return SavedFile(path: path, name: "Biljett." + type, sort: picture ? "bild" : "pdf", at: flight.lyfter, threadId: flight.threadId ?? "")
+        }
+    }
+
+    func open(tickets: [SavedFile]) async {
+        let current = session
+        var urls: [URL] = []
+        for (index, paper) in tickets.enumerated() {
+            guard current == session else { break }
+            guard let data = await fetch(paper.path), let url = Peek.write(data, paper.isPicture ? "Biljett \(index + 1).jpg" : paper.name) else { continue }
+            urls.append(url)
+        }
+        guard current == session else { return Peek.remove(urls) }
+        guard let first = urls.first else { return say(offline ? "Biljetten öppnas när nätet är tillbaka." : "Biljetten går inte att öppna.") }
+        show(urls, first: first)
     }
 
     func open(paper: SavedFile) async {

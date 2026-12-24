@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Det widgeten om resan behöver veta. Appen lägger det i den delade mappen, så den fungerar i luften och utan nät.
 struct TripNow: Codable, Equatable {
-    struct Cost: Codable, Equatable { let at: Double, sek: Double }
+    /// Dagen räknas där köpet gjordes, "2026-12-26".
+    struct Cost: Codable, Equatable { let dag: String, sek: Double }
     struct Spot: Codable, Equatable { let city: String, zone: String, at: Double }
 
     static let file = "resan.json"
@@ -23,7 +24,7 @@ struct TripNow: Codable, Equatable {
         let trip = flights.sorted { $0.lyfter < $1.lyfter }
         if let flight = trip.first(where: { $0.stage(at: now) == .air }) { return .air(flight) }
         let next = trip.first { $0.lyfter > now }
-        if let next, next.lyfter - now < 24 * Self.hour { return .before(next) }
+        if let next, next.lyfter - now <= 24 * Self.hour { return .before(next) }
         let last = trip.last { $0.landar <= now }
         if let spot, spot.at > (last?.landar ?? 0) - 2 * Self.hour, now - spot.at < 90 * 24 * Self.hour { return .there(spot, next: next) }
         if let last, last.till.zon != Self.home, now - last.landar < 60 * 24 * Self.hour {
@@ -32,8 +33,17 @@ struct TripNow: Codable, Equatable {
         return next.map { .before($0) } ?? .none
     }
 
-    func spent(on date: Date, calendar: Calendar = .current) -> Double {
-        costs.filter { calendar.isDate(Date(timeIntervalSince1970: $0.at / 1000), inSameDayAs: date) }.reduce(0) { $0 + $1.sek }
+    func spent(on date: Date, zone: TimeZone = .current) -> Double {
+        let today = Self.day(date, zone)
+        return costs.reduce(0) { $0 + ($1.dag == today ? $1.sek : 0) }
+    }
+
+    /// "2026-12-26"
+    static func day(_ date: Date, _ zone: TimeZone = .current) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
     }
 
     /// När bilden behöver ritas om. Klockor och nedräkningar går av sig själva.
@@ -53,8 +63,8 @@ struct TripNow: Codable, Equatable {
     }
 
     static let demo: TripNow = {
-        let now = Date().timeIntervalSince1970 * 1000
-        return TripNow(costs: [Cost(at: now, sek: 182), Cost(at: now, sek: 34), Cost(at: now, sek: 18)], spot: Spot(city: "Hanoi", zone: "Asia/Ho_Chi_Minh", at: now - hour))
+        let now = Date().timeIntervalSince1970 * 1000, today = day(Date())
+        return TripNow(costs: [Cost(dag: today, sek: 182), Cost(dag: today, sek: 34), Cost(dag: today, sek: 18)], spot: Spot(city: "Hanoi", zone: "Asia/Ho_Chi_Minh", at: now - hour))
     }()
 }
 
@@ -70,8 +80,8 @@ struct TripFace: View {
         Group {
             switch trip.phase(at: now) {
             case .none: empty
-            case .before(let flight): journey(flight, 0)
-            case .air(let flight): journey(flight, flight.progress(at: now))
+            case .before(let flight): journey(flight, flying: false)
+            case .air(let flight): journey(flight, flying: true)
             case .there(let spot, _): if wide { broad(spot) } else { narrow(spot) }
             }
         }
@@ -92,14 +102,14 @@ struct TripFace: View {
 
     // MARK: Flyget
 
-    private func journey(_ flight: Flight, _ part: Double) -> some View {
+    private func journey(_ flight: Flight, flying: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            TripArc(part: part, figure: wide ? 40 : 34)
+            TripArc(part: flying ? flight.progress(at: now) : 0, figure: wide ? 40 : 34)
             Spacer(minLength: 4)
             HStack(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(part > 0 ? "Landar" : "Lyfter").font(Look.sans(13)).foregroundStyle(Look.muted)
-                    left(part > 0 ? flight.landing : flight.takeoff, part > 0 ? flight.landar : flight.lyfter, part > 0 ? flight.till : flight.fran)
+                    Text(flying ? "Landar" : "Lyfter").font(Look.sans(13)).foregroundStyle(Look.muted)
+                    left(flying ? flight.landing : flight.takeoff, flying ? flight.landar : flight.lyfter, flying ? flight.till : flight.fran)
                         .font(Look.serif(wide ? 24 : 21, .semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
@@ -125,7 +135,7 @@ struct TripFace: View {
 
     /// Räknar ner av sig själv det sista dygnet. Innan dess räcker dagen.
     private func left(_ moment: Date, _ at: Double, _ port: Flight.Port) -> Text {
-        moment.timeIntervalSince(date) < 24 * 3600 ? Text("om \(moment, style: .relative)") : Text(Flight.shortDay(at, port))
+        moment.timeIntervalSince(date) <= 24 * 3600 ? Text("om \(moment, style: .relative)") : Text(Flight.shortDay(at, port))
     }
 
     private func facts(_ flight: Flight) -> String {
@@ -142,7 +152,7 @@ struct TripFace: View {
                 Spacer(minLength: 4)
                 Mark(size: 34).padding(.top, -6).padding(.trailing, -5)
             }
-            Text("Hemma \(Text(date, style: .time))").environment(\.timeZone, Self.home)
+            HomeClock()
                 .font(Look.sans(14)).monospacedDigit().foregroundStyle(Look.muted).lineLimit(1)
             Spacer(minLength: 4)
             sum
@@ -150,8 +160,6 @@ struct TripFace: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .privacySensitive()
     }
-
-    private static let home = TimeZone(identifier: TripNow.home) ?? .current
 
     private var sum: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -171,7 +179,7 @@ struct TripFace: View {
                     Text(spot.city).font(Look.serif(20, .semibold)).lineLimit(1).minimumScaleFactor(0.7)
                 }
                 .padding(.top, -5)
-                Text("Hemma \(Text(date, style: .time))").environment(\.timeZone, Self.home)
+                HomeClock()
                     .font(Look.sans(14)).monospacedDigit().foregroundStyle(Look.muted).lineLimit(1)
                 Spacer(minLength: 4)
                 Link(destination: Self.link("kassan")) { sum }
@@ -200,6 +208,24 @@ struct TripFace: View {
             .frame(maxHeight: .infinity)
             .background(Look.ink.opacity(0.055), in: .rect(cornerRadius: 13))
         }
+    }
+}
+
+/// Klockan i Sverige. Den går av sig själv, även i en widget.
+struct HomeClock: View {
+    var body: some View { PlaceClock(name: "Hemma", zone: TimeZone(identifier: TripNow.home) ?? .current) }
+}
+
+/// Klockan på en plats. Zonen måste ligga i omgivningen också, annars räknar iOS om till telefonens egen.
+struct PlaceClock: View {
+    let name: String
+    let zone: TimeZone
+
+    var body: some View {
+        let style = Date.FormatStyle(locale: Locale(identifier: "sv_SE"), timeZone: zone).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
+        Text("\(name) \(Text(.currentDate, format: style))")
+            .environment(\.timeZone, zone)
+            .environment(\.locale, Locale(identifier: "sv_SE"))
     }
 }
 

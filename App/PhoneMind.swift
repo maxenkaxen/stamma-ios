@@ -17,13 +17,17 @@ enum PhoneMind {
     }
 
     /// Ett "tack" kan vänta på nätet.
-    static func worth(_ text: String) -> Bool { text.contains("?") || Recall.terms(text).count > 1 }
+    static func worth(_ text: String) -> Bool { text.contains("?") || Recall.terms(text).count > 1 || Stock.urgent(text) }
 
     /// `write` får hela svaret så långt det har kommit. Nil när telefonen inte har något vettigt att säga.
     @MainActor
     static func answer(_ question: String, _ stock: Stock, write: @escaping @MainActor (String) -> Void) async -> String? {
         // En inklistrad roman behöver inte jämföras ord för ord med allt som är sparat.
         let question = String(question.prefix(600))
+        if let numbers = stock.alarm(for: question) {
+            write(numbers)
+            return numbers
+        }
         var stock = stock
         let notes = await Task.detached(priority: .userInitiated) { [stock] in stock.notes(for: question) }.value
         guard !Task.isCancelled else { return nil }
@@ -105,15 +109,11 @@ struct Stock: Sendable {
     var cards: [HandCard] = []
     var flights: [Flight] = []
     var spends: [Spend] = []
-    /// Landet man är i, och dit flygen går.
-    private var lands: [Land] {
-        let zones = [TimeZone.current.identifier] + flights.filter { $0.landar > now - 40 * 86_400_000 }.map(\.till.zon)
-        return Land.all.filter { land in !land.zones.allSatisfy { !zones.contains($0) } }
-    }
     var routines: [Routine] = []
     var slots: [CalendarLink.Slot] = []
     var rates: Rates?
-    /// Valutan där telefonen är.
+    /// Tidszonen och valutan där telefonen är.
+    var here = TimeZone.current.identifier
     var local = QuickSum.currency(in: TimeZone.current.identifier)
     /// De senaste raderna i tråden, äldst först.
     var talk: [String] = []
@@ -123,7 +123,7 @@ struct Stock: Sendable {
 
     /// Det som hör ihop med frågan, det bästa först.
     func notes(for question: String) -> [Recall.Note] {
-        let found = Recall.pick(question, from: all, now: now)
+        let found = Recall.pick(question, from: all(for: question), now: now)
         var first = sums(in: question).map { Recall.Note("Omräknat: " + $0, sure: true) }
         first += wording(in: question).map { Recall.Note($0, sure: true) }
         if !Self.soon.isDisjoint(with: Recall.terms(question)) {
@@ -132,11 +132,50 @@ struct Stock: Sendable {
         return first + found.filter { note in !first.contains { $0.text == note.text } }
     }
 
+    // MARK: Länderna
+
+    private static func named(_ question: String) -> [Land] {
+        let words = Set(Recall.plain(question))
+        return (Land.all + [Land.sweden]).filter { words.contains(Recall.plain($0.name).joined()) }
+    }
+
+    /// Nämner man ett land är det det som gäller. Annars där man är, och dit flygen går.
+    private func lands(for question: String) -> [Land] {
+        let named = Self.named(question)
+        if !named.isEmpty { return named }
+        let zones = [here] + flights.filter { $0.landar > now - 40 * 86_400_000 }.map(\.till.zon)
+        return Land.all.filter { land in zones.contains { land.zones.contains($0) } }
+    }
+
+    /// Frågar man efter ett nödnummer?
+    static func urgent(_ question: String) -> Bool {
+        let words = Set(Recall.plain(question))
+        if !words.isDisjoint(with: ["nodnummer", "nodnumret", "nodnumren", "nodsamtal", "larmnummer", "larmnumret", "ambulans", "ambulansen"]) { return true }
+        return !words.isDisjoint(with: ["polis", "polisen", "brandkar", "brandkaren", "112"])
+            && !words.isDisjoint(with: ["ring", "ringa", "ringer", "nummer", "numret", "telefon", "telefonnummer", "tag", "galler", "funkar", "fungerar"])
+    }
+
+    /// Nödnumren kommer rakt från listan. Språkmodellen i telefonen är för liten för att få välja land eller skriva siffrorna.
+    func alarm(for question: String) -> String? {
+        guard Self.urgent(question) else { return nil }
+        var right = Self.named(question)
+        if right.isEmpty, let near = (Land.all + [Land.sweden]).first(where: { $0.zones.contains(here) }) {
+            // Är det oklart var man är får båda länderna stå där med namn, det man flög till först.
+            let last = flights.filter { $0.landar <= now && $0.landar > now - 40 * 86_400_000 }.max { $0.landar < $1.landar }
+            right = [last.flatMap { Land.of($0.till.zon) }, near].compactMap { $0 }
+            if right.first?.name == right.last?.name { right = [near] }
+        }
+        // Så ringer alla iPhone nödnumret i landet man är i, utan att man behöver kunna det.
+        let press = "hålla in sidoknappen och en volymknapp och dra i reglaget för nödsamtal, så ringer telefonen rätt nummer där du är."
+        guard !right.isEmpty else { return "Jag har inte numret för landet du är i, men du kan " + press + " I hela EU är det 112." }
+        return right.map(\.alarm).joined(separator: " ") + " Du kan också " + press
+    }
+
     /// "Hur säger man tack?" Orden är så vanliga att sökningen annars hoppar över dem.
     private func wording(in question: String) -> [String] {
         let words = Set(Recall.plain(question))
         guard !words.isDisjoint(with: ["sager", "saga", "heter", "oversatt"]) else { return [] }
-        return lands.flatMap { land in
+        return lands(for: question).flatMap { land in
             land.phrases.filter { words.isSuperset(of: Recall.plain($0.mean)) }.map { land.words($0) }
         }
     }
@@ -161,7 +200,7 @@ struct Stock: Sendable {
         return out
     }
 
-    private var all: [Recall.Note] {
+    private func all(for question: String) -> [Recall.Note] {
         var list: [Recall.Note] = []
         for card in cards {
             let parts = [card.title, card.name, card.text.replacingOccurrences(of: "\n", with: ", "), card.phone.map { "Telefon " + $0 } ?? "", card.mean]
@@ -169,7 +208,7 @@ struct Stock: Sendable {
         }
         for flight in flights { list.append(.init(Self.line(flight), weight: 1.5)) }
         if !spends.isEmpty { list.append(.init(Self.line(Purse(spends)), weight: 1.4)) }
-        list += lands.flatMap(\.notes)
+        list += lands(for: question).flatMap(\.notes)
         for slot in slots { list.append(.init(Self.line(slot), weight: 1.3)) }
         for doc in docs {
             for piece in Recall.pieces(doc.text) { list.append(.init(doc.title + ", " + piece, at: doc.updatedAt, weight: 1.15)) }

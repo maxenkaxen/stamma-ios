@@ -205,7 +205,8 @@ import XCTest
     func testPapers() {
         app.launchArguments = ["-demo", "-vy", "papper"]
         app.launch()
-        let paper = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Flygbiljett Rom.pdf'")).firstMatch
+        // Samma fil ligger i samtalet bakom sidan, men där står inte trådens namn.
+        let paper = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Flygbiljett Rom.pdf' AND label CONTAINS 'Rom i februari'")).firstMatch
         XCTAssert(paper.waitForExistence(timeout: 30))
         shot("101-papper")
         paper.tap()
