@@ -45,7 +45,7 @@ final class Pull {
     }
 
     /// Var varje mening slutar, räknat i tecken från början.
-    static func stops(_ text: String) -> [Int] {
+    nonisolated static func stops(_ text: String) -> [Int] {
         var stops: [Int] = []
         text.enumerateSubstrings(in: text.startIndex..., options: [.bySentences, .substringNotRequired]) { _, range, _, _ in
             let piece = text[range]
