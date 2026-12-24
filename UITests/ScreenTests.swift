@@ -469,17 +469,17 @@ import XCTest
     }
 
     func testTapAbovePlaces() {
-        for lap in 0..<2 {
-            open()
+        for part in ["inget", "streck", "punkt", "streck,punkt", "lasare", "fas", "storlek", "streck,punkt,lasare,fas,storlek", "vanligt", "vanligt,streck,punkt"] {
+            app.launchArguments = ["-demo", "-utan", part]
+            app.launch()
             let field = app.descendants(matching: .any).matching(identifier: "skriv").firstMatch
             let keys = app.keyboards.firstMatch
-            for (x, y) in [(0.985, 0.35), (0.985, 0.35), (0.985, 0.30), (0.985, 0.42), (0.5, 0.24), (0.5, 0.345), (0.03, 0.35)] {
-                if !keys.exists { field.tap() }
-                let up = keys.waitForExistence(timeout: 6)
-                sleep(1)
-                app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
-                print("FELSÖK tryck varv \(lap) (\(x), \(y)) tangentbord före: \(up) åkte ner:", keys.waitForNonExistence(timeout: 3))
-            }
+            _ = field.waitForExistence(timeout: 20)
+            field.tap()
+            let up = keys.waitForExistence(timeout: 6)
+            sleep(1)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.985, dy: 0.30)).tap()
+            NSLog("FELSÖK tryck utan %@ tangentbord före: %d åkte ner: %d", part, up ? 1 : 0, keys.waitForNonExistence(timeout: 3) ? 1 : 0)
         }
     }
 
