@@ -143,7 +143,7 @@ J
   samla)
     for f in bygg test bild; do [ -f $f.log ] && fel $f.log logg/$f.txt; done
     if [ -d build/Bilder.xcresult ] && xcrun xcresulttool export attachments --path build/Bilder.xcresult --output-path build/bilder; then
-      jq -r '.[] | .attachments[] | (.suggestedHumanReadableName // "" | match("^[0-9]{2}-[a-z]+").string) as $name | [.exportedFileName, $name] | @tsv' build/bilder/manifest.json |
+      jq -r '.[] | .attachments[] | (.suggestedHumanReadableName // "" | match("^[0-9]{2,3}-[a-z]+").string) as $name | [.exportedFileName, $name] | @tsv' build/bilder/manifest.json |
       while read -r file name; do cp "build/bilder/$file" "logg/$name.png"; done
     fi
     cp vyer/*.png logg/ 2>/dev/null || true
