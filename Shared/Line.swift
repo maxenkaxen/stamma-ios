@@ -64,12 +64,15 @@ struct Server: Codable, Equatable {
         throw ServerError.refused(status, reply?["error"] ?? "Servern svarade med fel \(status).")
     }
 
+    /// `patience`: så många sekunder får det vara helt tyst innan linan räknas som död.
     @discardableResult
-    func load(_ method: String, _ path: String, _ body: [String: Any]? = nil) async throws -> Data {
+    func load(_ method: String, _ path: String, _ body: [String: Any]? = nil, patience: TimeInterval = 60) async throws -> Data {
+        var asking = request(method, path, body)
+        asking.timeoutInterval = patience
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await Server.line.data(for: request(method, path, body))
+            (data, response) = try await Server.line.data(for: asking)
         } catch {
             if Task.isCancelled { throw CancellationError() }
             throw ServerError.unreachable

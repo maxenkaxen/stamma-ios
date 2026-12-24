@@ -16,7 +16,8 @@ protocol Backend {
     func send(_ thread: String, _ body: [String: Any]) async throws -> Message
     func send(_ item: Outgoing) async throws -> Message
     /// En fråga är på väg. Servern ställer Claude i ordning, så att svaret börjar direkt.
-    func awaken(_ thread: String, camera: Bool) async
+    /// Falskt om servern inte svarade.
+    func awaken(_ thread: String, camera: Bool) async -> Bool
     func pace(_ rows: [Pace.Row]) async
     func act(_ message: String, _ body: [String: Any]) async throws -> (message: Message, thread: ChatThread?)
     /// Svarar med dokumentet som det blev på servern.
@@ -57,7 +58,7 @@ protocol Backend {
 
 extension Backend {
     func send(_ item: Outgoing) async throws -> Message { try await send(item.thread, item.body) }
-    func awaken(_ thread: String, camera: Bool) async {}
+    func awaken(_ thread: String, camera: Bool) async -> Bool { true }
     func events(in thread: String) async throws -> AsyncThrowingStream<ServerEvent, Error> { try await events() }
     func pace(_ rows: [Pace.Row]) async {}
     func interpreter(_ talk: String, on: Bool) async {}
@@ -80,12 +81,13 @@ extension Server: Backend {
         try await events(from: "/api/events?trad=" + (thread.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""))
     }
 
-    func awaken(_ thread: String, camera: Bool) async {
-        _ = try? await load("POST", "/api/vakna", camera ? ["trad": thread, "kamera": true] : ["trad": thread])
+    func awaken(_ thread: String, camera: Bool) async -> Bool {
+        do { try await load("POST", "/api/vakna", camera ? ["trad": thread, "kamera": true] : ["trad": thread], patience: 6) } catch ServerError.unreachable { return false } catch {}
+        return true
     }
 
     private func events(from path: String) async throws -> AsyncThrowingStream<ServerEvent, Error> {
-        let bytes = try await stream("GET", path)
+        let bytes = try await stream("GET", path, patience: 22)
         return AsyncThrowingStream { continuation in
             let reading = Task.detached {
                 do {
@@ -231,6 +233,8 @@ final class Store {
     @ObservationIgnored private var changingZone: Task<Void, Never>?
     @ObservationIgnored private var nextZone: TimeZone?
     @ObservationIgnored private var offlineTimer: Task<Void, Never>?
+    @ObservationIgnored private var doubted = Date.distantFuture
+    @ObservationIgnored private var linked = false
     /// Det telefonen skriver själv medan nätet är borta, per meddelande. Tomt medan den tänker.
     private(set) var sketches: [String: String] = [:]
     private(set) var answersHere = false
@@ -682,12 +686,15 @@ final class Store {
         following?.cancel()
         syncing?.cancel()
         refreshing += 1
+        linked = false
         guard let backend else { return }
         following = Task { [weak self] in
             // Första gången görs det om genast, sedan glesare och glesare.
             let pauses: [Double] = [0, 0.25, 0.75, 1.5, 3, 6, 10, 15]
             var tries = 0
             while let thread = self?.at, !Task.isCancelled {
+                // På ett wifi där man inte har loggat in än svarar ingen, men det kommer inget fel heller.
+                if self?.linked == false { self?.doubt(8) }
                 do {
                     // Det som ändras medan hälsningen är på väg har företräde framför den.
                     guard let base = self?.base else { return }
@@ -714,20 +721,37 @@ final class Store {
         }
     }
 
+    /// Linan ser hel ut men svarar inte, som efter en stund med dålig täckning.
+    /// Då är det snabbare att börja på en ny än att vänta på att den gamla ger upp.
+    private func stale() {
+        guard active, linked, backend is Server else { return }
+        contact(false)
+        Server.renew()
+        follow()
+    }
+
     private func contact(_ on: Bool) {
-        if on {
-            offlineTimer?.cancel()
-            offlineTimer = nil
-            if offline { offline = false }
-            stopSketching()
-        } else if offlineTimer == nil {
-            offlineTimer = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                guard let self else { return }
-                self.answersHere = self.isDemo || PhoneMind.status == .ready
-                self.offline = true
-                self.answerHere()
-            }
+        linked = on
+        guard on else { return doubt(2) }
+        offlineTimer?.cancel()
+        offlineTimer = nil
+        doubted = .distantFuture
+        if offline { offline = false }
+        stopSketching()
+    }
+
+    /// Har linan inte svarat om så här många sekunder räknas nätet som borta. Den tidigaste tiden gäller.
+    private func doubt(_ seconds: Double) {
+        let until = Date().addingTimeInterval(seconds)
+        guard !offline, offlineTimer == nil || until < doubted else { return }
+        doubted = until
+        offlineTimer?.cancel()
+        offlineTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            guard let self else { return }
+            self.answersHere = self.isDemo || PhoneMind.status == .ready
+            self.offline = true
+            self.answerHere()
         }
     }
 
@@ -1020,6 +1044,8 @@ final class Store {
         case "hello":
             syncing?.cancel()
             if let packed = event.packed { greeted(packed, base) } else { syncing = Task { [weak self] in await self?.refresh() } }
+            // Det som väntar ska iväg nu, inte när dess egen paus är slut.
+            resetRetries()
             deliver()
         case "figur": figur = event.figur
         case "thread": if let thread = event.thread { put(thread) }
@@ -1359,7 +1385,7 @@ final class Store {
         if let woken, woken.key == key, Date().timeIntervalSince(woken.at) < 45 { return }
         woken = (key, Date())
         let thread = at
-        Task { await backend.awaken(thread, camera: camera) }
+        Task { if await !backend.awaken(thread, camera: camera) { stale() } }
     }
 
     /// Lägger det i utkorgen. Rösten väntar bara medan samtalet pågår.
@@ -1537,6 +1563,7 @@ final class Store {
                 }
                 outbox[index].tries = min(30, item.tries + 1)
                 guard active else { return }
+                if case ServerError.unreachable = error { stale() }
                 deliverLater(outbox[index])
             }
         }

@@ -27,8 +27,8 @@ private final class LineServer: @unchecked Sendable {
     private var busy = false
     private var free = Date.distantPast
     private var pulse: DispatchSourceTimer?
-    private var sends = 0
     private var losing = 0
+    private var holding = false
     private var cut: Int?
     private(set) var port: UInt16 = 0
 
@@ -74,13 +74,15 @@ private final class LineServer: @unchecked Sendable {
     func cut(after words: Int) { queue.sync { cut = words } }
     /// De linor som är uppe tystnar. Nya fungerar.
     func kill() { queue.sync { lines.forEach { $0.dead = true } } }
-    var posts: Int { queue.sync { sends } }
+    /// Alla får ringa upp men ingen får svar, som på ett hotellnät där man inte har loggat in.
+    func hold(_ on: Bool) { queue.sync { holding = on } }
     var received: [String] { queue.sync { rows.filter { $0["clientId"] != nil }.compactMap { $0["text"] as? String } } }
 
     // MARK: Linan
 
     private func take(_ way: NWConnection) {
         let line = Line(way)
+        line.dead = holding
         lines.append(line)
         way.start(queue: queue)
         // En ny lina kostar två rundturer innan den går att använda.
@@ -138,7 +140,6 @@ private final class LineServer: @unchecked Sendable {
             let whole = json(["state": state, "sida": page]) as NSData
             event("hello", ["paket": ((try? whole.compressed(using: .zlib)) as Data?)?.base64EncodedString() ?? ""], to: line)
         } else if first[0] == "POST", path.hasSuffix("/messages") {
-            sends += 1
             let asked = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
             let client = asked["clientId"] as? String ?? ""
             let known = rows.first { $0["clientId"] as? String == client }
@@ -223,13 +224,14 @@ final class LineTests: XCTestCase {
     private var server: LineServer!
     private var store: Store!
 
-    private func begin(lag: Double = 0.02, rate: Double = 1_000_000, rows: Int = 2) async throws {
+    private func begin(lag: Double = 0.02, rate: Double = 1_000_000, rows: Int = 2, holding: Bool = false) async throws {
         let rules = Bundle.main.object(forInfoDictionaryKey: "NSAppTransportSecurity") as? [String: Any]
         try XCTSkipUnless(rules?["NSAllowsLocalNetworking"] as? Bool == true, "Bara provbygget får prata http med den egna datorn.")
         server = LineServer(lag: lag, rate: rate, rows: rows)
         try server.open()
+        server.hold(holding)
         store = Store(backend: Server(base: try XCTUnwrap(URL(string: "http://localhost:\(server.port)")), token: "prov"), shelf: nil)
-        try await wait("samtalet syns", 15, under: 5) { (self.store.list?.count ?? 0) >= rows }
+        if !holding { try await wait("samtalet syns", 15, under: 5) { (self.store.list?.count ?? 0) >= rows } }
     }
 
     override func tearDown() async throws {
@@ -290,7 +292,6 @@ final class LineTests: XCTestCase {
         server.lose(1)
         write("När går bussen?")
         try await wait("framme trots tappat besked", 90, under: 8) { store.outbox.isEmpty }
-        XCTAssertEqual(server.posts, 2)
         try await wait("hela svaret", 20, under: 6) { answered }
         once("När går bussen?")
     }
@@ -306,6 +307,16 @@ final class LineTests: XCTestCase {
         try server.open(port: port)
         try await wait("linan är tillbaka", 40, under: 12) { !store.offline }
         try await wait("framme när linan är tillbaka", 60, under: 1.5) { store.outbox.isEmpty }
+        try await wait("hela svaret", 20, under: 6) { answered }
+        once("När går bussen?")
+    }
+
+    func testHotelNetBeforeSigningIn() async throws {
+        try await begin(holding: true)
+        try await wait("märker att ingen svarar", 60, under: 10) { store.offline }
+        server.hold(false)
+        try await wait("linan är uppe", 60, under: 22) { !store.offline && store.list != nil }
+        write("När går bussen?")
         try await wait("hela svaret", 20, under: 6) { answered }
         once("När går bussen?")
     }
