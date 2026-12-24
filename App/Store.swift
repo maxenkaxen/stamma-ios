@@ -1958,7 +1958,7 @@ final class Store {
     @ObservationIgnored private var sharedTrip: TripNow?
 
     /// Var på resan man är, för sidan och widgeten.
-    var journey: TripNow {
+    var tripNow: TripNow {
         let away = TimeZone.current.identifier != TripNow.home
         let last = isDemo ? DemoScenes.arrived : away ? Arrival.stamps.last : nil
         let recent = Clock.now - 3 * 86_400_000
@@ -1969,7 +1969,7 @@ final class Store {
     /// Widgeten om resan läser det här, även när nätet är borta.
     private func shareTrip() {
         guard !isDemo, paired else { return }
-        let trip = journey
+        let trip = tripNow
         guard trip != sharedTrip else { return }
         sharedTrip = trip
         if trip != Common.read(TripNow.self, TripNow.file) {

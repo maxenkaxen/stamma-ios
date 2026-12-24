@@ -15,6 +15,7 @@ enum DemoScenes {
     static let rates = Rates(at: Clock.now, rates: ["VND": 2475, "EUR": 0.0905, "USD": 0.106])
     /// I luften på bilderna av flyget, annars i morgon. Flygbolaget finns inte.
     static let flights: [Flight] = {
+        guard !arguments.contains("ingenresa") else { return [] }
         let hour = 3_600_000.0
         let back = arguments.contains("paplats")
         let north = Flight.Port(kod: "ARN", ort: "Stockholm", zon: "Europe/Stockholm")

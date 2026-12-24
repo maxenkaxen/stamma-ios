@@ -23,7 +23,7 @@ struct JourneyPage: View {
                 Figure(mode: .idle, size: 88)
                 // Nedräkningen, dagens summa och var på resan man är följer klockan.
                 TimelineView(.periodic(from: .now, by: 20)) { time in
-                    content(store.journey.phase(at: time.date.timeIntervalSince1970 * 1000), time.date)
+                    content(store.tripNow.phase(at: time.date.timeIntervalSince1970 * 1000), time.date)
                 }
             }
             .padding(.horizontal, 16)
@@ -108,7 +108,9 @@ struct JourneyPage: View {
         let list: [Line?]
         switch phase {
         case .none: list = [ready, cards, way, purse, papers]
-        case .before(let flight), .air(let flight): list = [line(flight, route: false), ready, papers, cards, way, purse]
+        case .before(let flight): list = [line(flight, route: false), ready, papers, cards, way, purse]
+        // I luften är det landningen och det man visar på flygplatsen som gäller.
+        case .air(let flight): list = [landing(flight), papers, cards, way, purse, ready]
         case .there(_, let next): list = [cards, way, purse, next.map { line($0, route: true) }, papers, place, ready]
         }
         return list.compactMap { $0 }
@@ -120,6 +122,11 @@ struct JourneyPage: View {
         let parts: [String] = route ? [flight.fran.ort + " till " + flight.till.ort, when] : [when] + door
         let text = parts.joined(separator: ", ")
         return Line(title: "Flyget", text: text.prefix(1).uppercased() + String(text.dropFirst()), symbol: "airplane") { page = .flight(flight.id) }
+    }
+
+    private func landing(_ flight: Flight) -> Line {
+        let when = Flight.shortDay(flight.landar, flight.till) + " " + Flight.clock(flight.landar, flight.till)
+        return Line(title: "Flyget", text: "Landar " + when + " i " + flight.till.ort, symbol: "airplane") { page = .flight(flight.id) }
     }
 
     private var ready: Line {
