@@ -42,7 +42,7 @@ enum Look {
     static let shade = Color(red: 0.059, green: 0.059, blue: 0.055)
 
     /// Följer textstorleken som är vald i telefonen, men bara så långt att korten håller ihop.
-    private static func scaled(_ size: CGFloat, _ style: Font.TextStyle) -> CGFloat {
+    static func scaled(_ size: CGFloat, _ style: Font.TextStyle) -> CGFloat {
         let ui: UIFont.TextStyle
         switch style {
         case .largeTitle: ui = .largeTitle

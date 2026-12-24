@@ -52,6 +52,8 @@ struct DuetShortcuts: AppShortcutsProvider {
         AppShortcut(intent: TalkIntent(), phrases: ["Prata med \(.applicationName)", "Starta \(.applicationName)"], shortTitle: "Prata", systemImageName: "waveform")
         AppShortcut(intent: CallIntent(), phrases: ["Ring \(.applicationName)", "Ring upp \(.applicationName)"], shortTitle: "Ring", systemImageName: "phone")
         AppShortcut(intent: InterpretIntent(), phrases: ["Öppna tolken i \(.applicationName)", "Tolka med \(.applicationName)"], shortTitle: "Tolken", systemImageName: "translate")
+        AppShortcut(intent: HomewardIntent(), phrases: ["Hitta hem med \(.applicationName)"], shortTitle: "Hitta hem", systemImageName: "location.north.line")
+        AppShortcut(intent: CardsIntent(), phrases: ["Räck över ett kort med \(.applicationName)"], shortTitle: "Räck över", systemImageName: "rectangle.portrait.on.rectangle.portrait.angled")
         AppShortcut(intent: WriteIntent(), phrases: ["Skriv till \(.applicationName)"], shortTitle: "Skriv", systemImageName: "square.and.pencil")
         AppShortcut(intent: AskIntent(), phrases: ["Skicka till \(.applicationName)"], shortTitle: "Skicka text", systemImageName: "text.bubble")
     }

@@ -12,6 +12,15 @@ enum DemoScenes {
         return Bundle.main.url(forResource: name, withExtension: "jpg").flatMap { try? Data(contentsOf: $0) }
     }
 
+    static let rates = Rates(at: Clock.now, rates: ["VND": 2475, "EUR": 0.0905, "USD": 0.106])
+    static let cards: [HandCard] = arguments.contains("utankort") ? [] : [
+        HandCard(id: HandCard.hotel, kind: "plats", lang: "vi", title: "Hotellet", ask: "Làm ơn chở tôi đến khách sạn này.",
+                 mean: "Kör mig till det här hotellet, tack.", name: "Khách sạn Hoa Sen", text: "12 Phố Ví Dụ\nHoàn Kiếm, Hà Nội", phone: "+84 000 000 000"),
+        HandCard(id: "jordnotter", kind: "hälsa", lang: "vi", title: "Jordnötter", ask: "Tôi bị dị ứng đậu phộng. Món này có đậu phộng không?",
+                 mean: "Jag är allergisk mot jordnötter. Finns det i den här rätten?"),
+        HandCard(id: "utan-is", kind: "mat", lang: "vi", title: "Utan is", ask: "Cho tôi đồ uống không đá, cảm ơn.", mean: "Dryck utan is, tack."),
+    ]
+
     static let menu: [MessageData.Spot] = [
         .init(x: 215, y: 163, w: 564, h: 54, text: "Nudelsoppa med tunt skivat nötkött", namn: "Phở bò tái", pris: 65000, kr: 23),
         .init(x: 210, y: 203, w: 572, h: 52, text: "Mild nudelsoppa med kyckling", namn: "Phở gà", pris: 60000, kr: 22),

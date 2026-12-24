@@ -124,6 +124,9 @@ extension Server {
     func change(_ settings: [String: Any]) async throws { try await load("PATCH", "/api/settings", settings) }
     func change(routine id: String, _ body: [String: Any]) async throws { try await load("PATCH", "/api/rutiner/\(id)", body) }
     func remove(routine id: String) async throws { try await load("DELETE", "/api/rutiner/\(id)") }
+    func remove(card id: String) async throws {
+        try await load("DELETE", "/api/kort/" + (id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""))
+    }
     func search(_ words: String) async throws -> [SearchHit] {
         struct Reply: Decodable { let hits: [SearchHit] }
         return try JSONDecoder().decode(Reply.self, from: await load("POST", "/api/sok", ["q": words])).hits

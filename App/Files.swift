@@ -361,9 +361,6 @@ struct BigText: View {
     let close: () -> Void
     @State private var at = 0
     @State private var turned = false
-    @State private var bright: CGFloat?
-    @State private var idle = false
-    @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var calm
 
     var body: some View {
@@ -402,22 +399,7 @@ struct BigText: View {
             .padding(.horizontal, 15)
             .padding(.top, 10)
         }
-        .onChange(of: phase, initial: true) { light(phase == .active) }
-        .onDisappear { light(false) }
-    }
-
-    private func light(_ on: Bool) {
-        let screen = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }.first
-        if on, bright == nil, let screen {
-            idle = UIApplication.shared.isIdleTimerDisabled
-            bright = screen.brightness
-            screen.brightness = 1
-            UIApplication.shared.isIdleTimerDisabled = true
-        } else if !on, let bright {
-            screen?.brightness = bright
-            self.bright = nil
-            UIApplication.shared.isIdleTimerDisabled = idle
-        }
+        .modifier(Bright())
     }
 
     /// Raderna i ett dokument eller ett meddelande, utan tecken för rubriker och listor.

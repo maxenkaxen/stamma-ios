@@ -78,6 +78,36 @@ struct LookIntent: AppIntent {
     }
 }
 
+/// Korten man visar för andra, på deras språk.
+struct CardsIntent: AppIntent {
+    static let title: LocalizedStringResource = "Räck över ett kort"
+    static let description = IntentDescription("Visar dina kort stort, på språket där du är.")
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        #if !EXTENSION
+        LocalAlerts.start(.cards(first: nil, from: nil))
+        #endif
+        return .result()
+    }
+}
+
+/// Åt vilket håll man bor, även utan nät.
+struct HomewardIntent: AppIntent {
+    static let title: LocalizedStringResource = "Hitta hem"
+    static let description = IntentDescription("Pekar mot där du bor, även utan nät.")
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        #if !EXTENSION
+        LocalAlerts.start(.home)
+        #endif
+        return .result()
+    }
+}
+
 /// Öppnar tråden Allt med tangentbordet framme.
 struct WriteIntent: AppIntent {
     static let title: LocalizedStringResource = "Skriv till Duet"

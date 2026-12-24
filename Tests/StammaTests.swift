@@ -438,4 +438,29 @@ final class MorningPageTests: XCTestCase {
         XCTAssertEqual(DocText.tight("1 200 kr och 12 minuter, 3 st"), "1\u{A0}200\u{A0}kr och 12 minuter, 3\u{A0}st")
         XCTAssertEqual(String(DocText.inline("`5 % 2`").characters), "5 % 2")
     }
+
+    func testOddCardNeverStopsTheState() throws {
+        let cards = try JSONDecoder().decode([HandCard].self, from: Data("""
+            [{"id":"hotell","kind":"plats","lang":"vi","title":"Hotellet","ask":"Xin chào","mean":"Hej","name":"Khách sạn Ví Dụ","text":"12 Phố Ví Dụ\\nHà Nội","phone":null,"threadId":"allt","at":1},
+             {"id":"konstigt","lang":7,"nytt":{"a":1}}]
+            """.utf8))
+        XCTAssertEqual(cards.count, 2)
+        XCTAssertEqual(cards[0].speech, "Xin chào. Khách sạn Ví Dụ. 12 Phố Ví Dụ, Hà Nội")
+        XCTAssertEqual(cards[0].tongue?.locale, "vi-VN")
+        XCTAssertNil(cards[0].call)
+        XCTAssert(cards[0].map?.absoluteString.hasPrefix("https://maps.apple.com/?q=Kh") == true)
+        XCTAssertNil(cards[1].map)
+        XCTAssertEqual(try JSONDecoder().decode([HandCard].self, from: JSONEncoder().encode(cards)), cards)
+    }
+
+    func testCardsSurviveWithoutNet() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let card = HandCard(id: "vatten", lang: "vi", title: "Vatten", ask: "Cho tôi xin nước")
+        // Det en äldre version sparade går fortfarande att läsa.
+        let old = try JSONDecoder().decode(Shelf.Known.self, from: JSONEncoder().encode(Shelf.Known()))
+        XCTAssertNil(old.cards)
+        let new = try JSONDecoder().decode(Shelf.Known.self, from: JSONEncoder().encode(Shelf.Known(cards: [card])))
+        XCTAssertEqual(new.cards, [card])
+    }
 }

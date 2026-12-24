@@ -16,12 +16,20 @@ struct Composer: View {
     @State private var scanning = false
     @State private var destination = ChatThread.mainID
     @State private var dictation = Dictation()
+    @State private var wide: CGFloat = 0
 
     // Delad i två, så att Xcode hinner typkontrollera den.
     private var bar: some View {
         VStack(spacing: 0) {
             if let reply = store.draft.reply { replyLine(reply) }
             if store.draft.attached > 0 { attachments }
+            if let sum, !fits(sum) {
+                answer(sum)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 15)
+                    .padding(.top, 9)
+                    .transition(.opacity)
+            }
             HStack(alignment: .bottom, spacing: 0) {
                 field
                 plus
@@ -39,6 +47,7 @@ struct Composer: View {
         .animation(MorphKey.motion, value: role)
         .animation(Look.spring, value: store.draft.attached)
         .animation(Look.spring, value: store.draft.reply?.id)
+        .animation(Look.spring, value: sum.map(fits))
     }
 
     // Delad i två, annars orkar Xcode inte räkna ut typerna.
@@ -61,8 +70,7 @@ struct Composer: View {
         .onChange(of: typing) { if typing { store.ready() } else { focused = false } }
         .onChange(of: store.draft.empty) { if !store.draft.empty { store.ready() } }
         .onChange(of: store.talking) { if store.talking { stopInput(); lower() } }
-        .onChange(of: store.interpreting) { if store.interpreting { stopInput(); lower() } }
-        .onChange(of: store.looking) { if store.looking { stopInput(); lower() } }
+        .onChange(of: store.away) { if store.away { stopInput(); lower() } }
         .onChange(of: Phone.shared.live) { if Phone.shared.live { stopInput() } }
     }
 
@@ -72,7 +80,7 @@ struct Composer: View {
         Task {
             // Tangentbordet kommer inte fram medan ett ark stängs eller appen öppnas. Det provas tills det går.
             for _ in 0..<12 {
-                if store.interpreting || store.talking || store.looking || typing { return }
+                if store.away || store.talking || typing { return }
                 // Står den kvar på sant utan att man skriver händer inget förrän den har växlat.
                 if focused { focused = false } else { focused = true }
                 try? await Task.sleep(for: .milliseconds(60))
@@ -97,22 +105,29 @@ struct Composer: View {
 
     private var plus: some View {
         Menu {
-            Section {
+            // Tre i bredd, så att allt syns utan att menyn blir en lång lista.
+            ControlGroup {
                 Button("Kamera", systemImage: "camera.viewfinder") { store.look(here: true) }
-                Button("Ring Duet", systemImage: "phone") { Phone.shared.dial(store.at, demo: store.isDemo) }
+                Button("Ring", systemImage: "phone") { Phone.shared.dial(store.at, demo: store.isDemo) }
                 Button("Tolken", systemImage: "translate") { store.interpret() }
             }
-            Button("Välj bilder", systemImage: "photo.on.rectangle") { destination = store.at; choosing = true }.disabled(full)
-            Button("Min plats", systemImage: "location") { place() }.disabled(placing != nil)
-            Button("Välj filer", systemImage: "doc") { destination = store.at; picking = true }.disabled(full)
-            if ScanView.works { Button("Skanna papper", systemImage: "doc.viewfinder") { destination = store.at; scanning = true }.disabled(full) }
+            ControlGroup {
+                Button("Räck över", systemImage: "rectangle.portrait.on.rectangle.portrait.angled") { store.show(.cards(first: nil, from: nil)) }
+                Button("Hitta hem", systemImage: "location.north.line") { store.show(.home) }
+                Button("Min plats", systemImage: "mappin.and.ellipse") { place() }.disabled(placing != nil)
+            }
+            ControlGroup {
+                Button("Bilder", systemImage: "photo.on.rectangle") { destination = store.at; choosing = true }.disabled(full)
+                Button("Filer", systemImage: "doc") { destination = store.at; picking = true }.disabled(full)
+                if ScanView.works { Button("Skanna", systemImage: "doc.viewfinder") { destination = store.at; scanning = true }.disabled(full) }
+            }
         } label: {
             Glyph(kind: .plus).foregroundStyle(Look.muted).frame(width: 44, height: 44).contentShape(.rect)
         }
         // Plus och mikrofon sitter tätt, 37 punkter mellan mitten och mitten.
         .padding(.trailing, -7)
         .accessibilityLabel("Lägg till bild eller fil")
-        .accessibilityHint("Öppnar också kameran, Tolken och Min plats")
+        .accessibilityHint("Öppnar också kameran, Tolken, korten och Hitta hem")
     }
 
     /// Skrivs i fältet i stället för att skickas, så att man kan fråga något om platsen.
@@ -148,6 +163,56 @@ struct Composer: View {
             .padding(.leading, 15)
             .frame(minHeight: 44)
             .accessibilityIdentifier("skriv")
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { wide = $0 }
+            .overlay(alignment: .leading) { counted }
+    }
+
+    // MARK: Räkna medan man skriver
+
+    private var sum: QuickSum? {
+        guard store.draft.reply == nil, store.draft.attached == 0 else { return nil }
+        let local: String? = store.isDemo ? "VND" : QuickSum.currency(in: TimeZone.current.identifier)
+        return QuickSum.read(store.draft.text, rates: store.rates, local: local)
+    }
+
+    /// Svaret står direkt efter det man har skrivit, eller på en egen rad när det inte får plats.
+    private func fits(_ sum: QuickSum) -> Bool {
+        let font = UIFont.systemFont(ofSize: Look.scaled(17, .body))
+        let both: CGFloat = ((store.draft.text + sum.text) as NSString).size(withAttributes: [.font: font]).width
+        return both + 32 < wide
+    }
+
+    @ViewBuilder private var counted: some View {
+        if let sum, fits(sum) {
+            HStack(spacing: 8) {
+                Text(store.draft.text).font(Look.sans(17)).hidden()
+                answer(sum)
+            }
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.leading, 15)
+            .transition(.opacity)
+        }
+    }
+
+    /// Ett tryck lägger in hela raden, så att den går att skicka.
+    private func answer(_ sum: QuickSum) -> some View {
+        Button {
+            Haptics.tap()
+            store.draft.text = sum.full
+        } label: {
+            Text(sum.text)
+                .font(Look.sans(17))
+                .foregroundStyle(Look.accentText)
+                .contentTransition(.numericText())
+                .animation(.snappy(duration: 0.22), value: sum.text)
+                // Siffrorna rullar, men svaret följer texten utan att släpa.
+                .geometryGroup()
+                .contentShape(.rect)
+        }
+        .buttonStyle(Press())
+        .accessibilityLabel(sum.spoken)
+        .accessibilityHint("Lägger in hela raden i meddelandet")
     }
 
     private var mic: some View {

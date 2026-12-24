@@ -104,6 +104,17 @@ enum LocalAlerts {
         return interpreting
     }
 
+    private static var extra: Extra?
+    static func start(_ page: Extra) {
+        extra = page
+        NotificationCenter.default.post(name: .stammaLink, object: nil)
+    }
+
+    static func takeExtra() -> Extra? {
+        defer { extra = nil }
+        return extra
+    }
+
     private static var looking = false
     static func startLooking() {
         looking = true

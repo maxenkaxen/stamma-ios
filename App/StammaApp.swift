@@ -55,6 +55,7 @@ struct StammaApp: App {
         if LocalAlerts.takeWriting() { store.write() }
         if LocalAlerts.takeInterpreting() { store.interpret() }
         if LocalAlerts.takeLooking() { store.look() }
+        if let page = LocalAlerts.takeExtra() { store.show(page) }
     }
 
     /// `stamma://trad/<id>` öppnar en tråd, `stamma://dokument/<id>` ett dokument och `stamma://koppla?…` frågar innan den kopplar.
@@ -73,6 +74,10 @@ struct StammaApp: App {
             if id.range(of: "^[A-Za-z0-9_.-]{1,160}$", options: .regularExpression) != nil { store.open(doc: id) }
         } else if url.host() == "tolken" {
             store.interpret()
+        } else if url.host() == "kort" {
+            store.show(.cards(first: url.pathComponents.last, from: nil))
+        } else if url.host() == "hem" {
+            store.show(.home)
         } else if url.host() == "inloggning" {
             if store.paired { store.sheet = .account }
         } else if url.host() == "koppla" {
@@ -101,6 +106,9 @@ struct StammaApp: App {
             case "tolken": store.interpret()
             case "kamera", "peka": store.look()
             case "kvall": (store.backend as? Demo)?.evening()
+            case "kort": (store.backend as? Demo)?.handover()
+            case "kortsidan", "utankort": store.show(.cards(first: nil, from: nil))
+            case "hem": store.show(.home)
             case "punkten":
                 (store.backend as? Demo)?.short()
                 store.go("tal")

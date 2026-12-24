@@ -10,14 +10,17 @@ struct WidgetPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 14) {
+                    icon.aspectRatio(1, contentMode: .fit)
                     tile { NowFace(board: board) }.aspectRatio(1, contentMode: .fit)
+                }
+                HStack(spacing: 14) {
                     tile { ListFace(list: board.list) }.aspectRatio(1, contentMode: .fit)
+                    horizon.aspectRatio(1, contentMode: .fit)
                 }
                 tile { NowFace(board: board, wide: true) }.aspectRatio(2.12, contentMode: .fit)
-                horizon.aspectRatio(2.12, contentMode: .fit)
                 step("Hemskärmen", "Håll fingret på en tom yta, tryck på Redigera, Lägg till widget och sök på Duet. Svara och bocka av utan att öppna appen. Håll på Horisont och tryck på Redigera för att välja material.", "square.grid.2x2").padding(.top, 14)
                 step("Låsskärmen", "Håll fingret på låsskärmen och tryck på Anpassa. Ta bort knappen i hörnet, tryck på plus och välj Duets kamera. Där går det också att ha Duet bredvid klockan.", "lock.iphone")
-                step("Kontrollcenter", "Svep ner från högra hörnet, håll på en tom yta och lägg till Kamera, Prata, Tolken, Skriv eller Ön. De går också att välja till åtgärdsknappen.", "switch.2")
+                step("Kontrollcenter", "Svep ner från högra hörnet, håll på en tom yta och lägg till Kamera, Prata, Tolken, Räck över, Hitta hem, Skriv eller Ön. De går också att välja till åtgärdsknappen.", "switch.2")
                 step("Dela till Duet", "Tryck på Dela i en annan app och välj Duet. Sidan, bilden eller filen hamnar i tråden du väljer.", "square.and.arrow.up")
             }
             .padding(.horizontal, 20)
@@ -39,10 +42,18 @@ struct WidgetPage: View {
             .accessibilityHidden(true)
     }
 
+    private var icon: some View {
+        DuetIcon()
+            .background(DuetIcon.paper)
+            .clipShape(.rect(cornerRadius: 26))
+            .shadow(color: Look.shade.opacity(0.08), radius: 14, y: 5)
+            .accessibilityHidden(true)
+    }
+
     private var horizon: some View {
-        HorizonText(board: board, date: Date(), size: .medium)
+        HorizonText(board: board, date: Date(), size: .small)
             .padding(16)
-            .background { HorizonPicture(material: Horizon.shifting.material(on: Date()), size: .medium) }
+            .background { HorizonPicture(material: Horizon.shifting.material(on: Date()), size: .small) }
             .clipShape(.rect(cornerRadius: 26))
             .accessibilityHidden(true)
     }

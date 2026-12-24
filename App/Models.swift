@@ -83,6 +83,8 @@ struct MessageData: Codable, Equatable {
     var stryk: String?
     /// Kvällssidans teckningar.
     var sidor: [Page]?
+    /// Korten som delades ut i den här raden.
+    var kort: [String]?
     var kamera: Bool?
 
     /// En ruta i en bild, i tusendelar av bilden.
@@ -148,7 +150,7 @@ struct SentFile: Codable, Equatable {
 }
 
 struct Message: Codable, Identifiable, Equatable {
-    enum Kind: String { case text, suggest, draft, choice, doc, thread, error, dator, approve, rutin, kalender, brief, kvall }
+    enum Kind: String { case text, suggest, draft, choice, doc, thread, error, dator, approve, rutin, kalender, brief, kvall, kort }
     let id: String
     let threadId: String
     let role: String
@@ -330,6 +332,8 @@ struct Snapshot: Decodable {
     var fickdokument: [Doc]?
     /// Det figuren har på sig i dag.
     var figur: String?
+    var kort: [HandCard]?
+    var kurser: Rates?
 }
 
 struct ThreadPage: Decodable {
@@ -366,6 +370,8 @@ struct ServerEvent: Decodable {
     var fickan: [String]?
     var samtal: CallInfo?
     var figur: String?
+    var kort: [HandCard]?
+    var kurser: Rates?
     /// Med linjens första hälsning: hela läget och tråden man står i, packat.
     var paket: String?
     var packed: Packed?

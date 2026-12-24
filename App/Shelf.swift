@@ -137,6 +137,9 @@ final class Shelf: @unchecked Sendable {
         var routines: [Routine] = []
         var claude: ClaudeMemory?
         var pocket: [String] = []
+        // Saknas i det som en äldre version av appen har sparat.
+        var cards: [HandCard]?
+        var rates: Rates?
         /// `updatedAt` för varje tråd när den hämtades.
         var fetched: [String: Double] = [:]
     }

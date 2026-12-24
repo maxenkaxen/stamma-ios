@@ -12,6 +12,7 @@ final class Demo: Backend {
     private var settings = Settings(name: "Kim", brief: Settings.Brief(on: true, time: "07:30"), effort: "low", night: .init(on: true))
     private var claude: ClaudeMemory?
     private var fickan = ["rom.plan"]
+    private var cards = DemoScenes.cards
     private var routines = [
         Routine(id: "r1", title: "Veckans matpriser", text: "Jämför priset på det vi brukar köpa i tre butiker och visa var det är billigast.",
                 kind: "uppdrag", time: "10:00", days: [7], date: nil, on: true, threadId: "allt"),
@@ -217,6 +218,19 @@ final class Demo: Backend {
         listener?.yield(ServerEvent(type: "message", message: message))
     }
 
+    func handover() {
+        add("allt", .text, "Gör kort till resan. Vi bor på Hoa Sen, och jag tål inte jordnötter.", mine: true)
+        var data = MessageData()
+        data.kort = cards.map(\.id)
+        let message = add("allt", .kort, cards.map(\.title).joined(separator: ", "), data)
+        listener?.yield(ServerEvent(type: "message", message: message))
+    }
+
+    func remove(card id: String) async throws {
+        cards.removeAll { $0.id == id }
+        listener?.yield(ServerEvent(type: "kort", kort: cards))
+    }
+
     func short() {
         add("tal", .text, "När är kalaset?", mine: true)
         var data = MessageData()
@@ -342,7 +356,7 @@ final class Demo: Backend {
     func state() async throws -> Snapshot {
         Snapshot(threads: Array(threads.values), memory: memory, settings: settings, usage: Usage(fiveHour: 0.34, week: 0.52),
                  datorer: machine.map { [$0] }, rutiner: routines, claude: claude,
-                 fickan: fickan, fickdokument: fickan.compactMap { docs[$0] }, figur: DemoScenes.wear)
+                 fickan: fickan, fickdokument: fickan.compactMap { docs[$0] }, figur: DemoScenes.wear, kort: cards, kurser: DemoScenes.rates)
     }
 
     func open(_ thread: String, before: Double?) async throws -> ThreadPage {

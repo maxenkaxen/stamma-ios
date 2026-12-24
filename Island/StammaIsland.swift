@@ -6,6 +6,7 @@ import WidgetKit
 struct StammaWidgets: WidgetBundle {
     var body: some Widget {
         TurnActivity()
+        IconWidget()
         NowWidget()
         ListWidget()
         HorizonWidget()
@@ -13,7 +14,16 @@ struct StammaWidgets: WidgetBundle {
         TalkControl()
         InterpretControl()
         WriteControl()
+        TripControls().body
+    }
+}
+
+/// Ett knippe rymmer tio. Resten ligger i ett eget.
+struct TripControls: WidgetBundle {
+    var body: some Widget {
         IslandControl()
+        CardsControl()
+        HomewardControl()
     }
 }
 

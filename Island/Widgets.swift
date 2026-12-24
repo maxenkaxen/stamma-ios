@@ -161,6 +161,31 @@ private struct HorizonWidgetView: View {
     }
 }
 
+struct StillEntry: TimelineEntry { let date: Date }
+
+struct StillProvider: TimelineProvider {
+    func placeholder(in context: Context) -> StillEntry { StillEntry(date: Date()) }
+    func getSnapshot(in context: Context, completion: @escaping (StillEntry) -> Void) { completion(StillEntry(date: Date())) }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<StillEntry>) -> Void) {
+        completion(Timeline(entries: [StillEntry(date: Date())], policy: .never))
+    }
+}
+
+/// Bara ikonen, stor och alltid ljus. Ett tryck öppnar Duet.
+struct IconWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "se.stamma.ikon", provider: StillProvider()) { _ in
+            DuetIcon()
+                .containerBackground(for: .widget) { DuetIcon.paper }
+                .widgetURL(URL(string: "stamma://trad/allt"))
+        }
+        .configurationDisplayName("Duet")
+        .description("Ikonen, stor och ljus. Tryck för att öppna Duet.")
+        .supportedFamilies([.systemSmall])
+        .contentMarginsDisabled()
+    }
+}
+
 // MARK: Reglage till Kontrollcenter, låsskärmen och åtgärdsknappen
 
 struct TalkControl: ControlWidget {
@@ -190,6 +215,26 @@ struct InterpretControl: ControlWidget {
         }
         .displayName("Tolken")
         .description("Tolkar mellan dig och den du pratar med.")
+    }
+}
+
+struct CardsControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "se.stamma.kort") {
+            ControlWidgetButton(action: CardsIntent()) { Label("Räck över", systemImage: "rectangle.portrait.on.rectangle.portrait.angled") }
+        }
+        .displayName("Räck över")
+        .description("Korten du visar för andra, på deras språk.")
+    }
+}
+
+struct HomewardControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "se.stamma.hem") {
+            ControlWidgetButton(action: HomewardIntent()) { Label("Hitta hem", systemImage: "location.north.line") }
+        }
+        .displayName("Hitta hem")
+        .description("Pekar mot där du bor, även utan nät.")
     }
 }
 
