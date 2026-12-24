@@ -24,7 +24,7 @@ final class Lens {
     @ObservationIgnored private var wanted = false
 
     /// En simulator har ingen kamera. Då visas en ritad bild.
-    static let sample: UIImage? = Bundle.main.path(forResource: "horisont-lov", ofType: "jpg").flatMap(UIImage.init(contentsOfFile:))
+    static let sample: UIImage? = Bundle.main.path(forResource: DemoScenes.points ? "prov-meny" : "horisont-lov", ofType: "jpg").flatMap(UIImage.init(contentsOfFile:))
 
     func start() async {
         wanted = true
@@ -165,7 +165,10 @@ final class LensCore: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendab
                 self.waiting = done
                 self.result = nil
                 self.angle = self.level?.videoRotationAngleForHorizonLevelCapture ?? 90
-                self.output.capturePhoto(with: AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg]), delegate: self)
+                let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+                // I bra ljus räcker en enda bildruta. I mörkret slår kameran ihop flera, så att en meny går att läsa.
+                if let device = self.device, device.iso < device.activeFormat.minISO * 4 { settings.photoQualityPrioritization = .speed }
+                self.output.capturePhoto(with: settings, delegate: self)
             }
         }
     }

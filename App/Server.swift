@@ -53,7 +53,7 @@ extension Server {
         request.setValue(nil, forHTTPHeaderField: "Authorization")
         let data: Data
         let response: URLResponse
-        do { (data, response) = try await URLSession.shared.data(for: request) } catch { throw ServerError.unreachable }
+        do { (data, response) = try await Server.line.data(for: request) } catch { throw ServerError.unreachable }
         if (response as? HTTPURLResponse)?.statusCode == 401 { throw ServerError.refused(401, "Koden stämmer inte.") }
         try check(response, data)
         let reply = try JSONDecoder().decode(Reply.self, from: data)
@@ -86,6 +86,23 @@ extension Server {
 
     func send(_ thread: String, _ body: [String: Any]) async throws -> Message {
         let data = try await load("POST", "/api/threads/\(thread)/messages", body)
+        return try JSONDecoder().decode(MessageReply.self, from: data).message
+    }
+
+    /// En ensam bild skickas som den är. Som text i JSON blir den en tredjedel större.
+    func send(_ item: Outgoing) async throws -> Message {
+        guard item.draft.photos.count == 1, item.draft.files.isEmpty, item.draft.text.utf8.count < 2500, let photo = item.draft.photos.first?.data,
+              let about = try? JSONSerialization.data(withJSONObject: item.about) else { return try await send(item.thread, item.body) }
+        var sending = request("POST", "/api/threads/\(item.thread)/messages")
+        sending.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        sending.setValue(about.base64EncodedString(), forHTTPHeaderField: "X-Duet")
+        let data: Data
+        let response: URLResponse
+        do { (data, response) = try await Self.line.upload(for: sending, from: photo) } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw ServerError.unreachable
+        }
+        try Self.check(response, data)
         return try JSONDecoder().decode(MessageReply.self, from: data).message
     }
 
@@ -145,7 +162,7 @@ extension Server {
         struct Reply: Decodable { let redan: [String] }
         var asking = request("POST", "/api/notiser/visad", ["ids": ids])
         asking.timeoutInterval = 6
-        let (data, response) = try await URLSession.shared.data(for: asking)
+        let (data, response) = try await Server.line.data(for: asking)
         try Self.check(response)
         return try JSONDecoder().decode(Reply.self, from: data).redan
     }
@@ -205,19 +222,14 @@ extension Server {
 
     // MARK: Strömmar
 
-    private static let streaming: URLSession = {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 60
-        config.timeoutIntervalForResource = 24 * 3600
-        config.httpMaximumConnectionsPerHost = 8
-        return URLSession(configuration: config)
-    }()
-
     func stream(_ method: String, _ path: String, _ body: [String: Any]? = nil) async throws -> URLSession.AsyncBytes {
         let bytes: URLSession.AsyncBytes
         let response: URLResponse
+        // Servern hör av sig var 20:e sekund. Är det tyst längre är linjen död.
+        var asking = request(method, path, body)
+        asking.timeoutInterval = 45
         do {
-            (bytes, response) = try await Self.streaming.bytes(for: request(method, path, body))
+            (bytes, response) = try await Self.line.bytes(for: asking)
         } catch {
             throw ServerError.unreachable
         }
@@ -251,7 +263,7 @@ extension Server {
         guard !Task.isCancelled else { return }
         var asking = request("POST", "/api/tolka", on ? ["samtal": talk] : ["samtal": talk, "slut": true])
         asking.timeoutInterval = 6
-        _ = try? await URLSession.shared.data(for: asking)
+        _ = try? await Server.line.data(for: asking)
     }
 
     func account(_ body: [String: Any]?) async throws -> ClaudeAccount {
@@ -275,7 +287,7 @@ extension Server {
         asking.timeoutInterval = 20
         let data: Data
         let response: URLResponse
-        do { (data, response) = try await URLSession.shared.data(for: asking) } catch {
+        do { (data, response) = try await Server.line.data(for: asking) } catch {
             if Task.isCancelled { throw CancellationError() }
             throw ServerError.unreachable
         }

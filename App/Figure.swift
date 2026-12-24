@@ -12,6 +12,8 @@ struct Figure: View {
     var shared: FigureMotion?
     /// Full bildtakt även i vila.
     var smooth = false
+    /// Något den har på sig i dag.
+    var wear: String?
 
     @State private var own = FigureMotion()
     @Environment(\.accessibilityReduceMotion) private var calm
@@ -22,9 +24,10 @@ struct Figure: View {
         TimelineView(.animation(minimumInterval: slow ? 1.0 / 30.0 : nil, paused: calm)) { time in
             let now = time.date.timeIntervalSinceReferenceDate
             let volume = level()
+            let garment = Garment.named(wear)
             Canvas { context, area in
-                motion.advance(to: now, mode: mode, level: volume, calm: calm)
-                FigurePainter.paint(in: &context, size: area.width, motion: motion)
+                motion.advance(to: now, mode: mode, level: volume, calm: calm, wears: garment != nil)
+                FigurePainter.paint(in: &context, size: area.width, motion: motion, garment: garment)
             }
         }
         .frame(width: size, height: size)
@@ -51,7 +54,7 @@ struct Greeting: View {
     var body: some View {
         GeometryReader { area in
             let middle: CGFloat = area.size.height * 0.4
-            Figure(mode: mode, size: Self.size, shared: motion, smooth: true)
+            Figure(mode: mode, size: Self.size, shared: motion, smooth: true, wear: store.figur)
                 .scaleEffect(scale)
                 .opacity(stage == .away ? 0 : 1)
                 .position(x: area.size.width / 2, y: stage == .home ? Self.spot : middle)
@@ -76,12 +79,13 @@ struct Greeting: View {
 
     private func play() async throws {
         withAnimation(.spring(response: 0.5, dampingFraction: 0.68)) { stage = .big }
-        try await Task.sleep(for: .milliseconds(160))
+        try await Task.sleep(for: .milliseconds(110))
         motion.greet()
-        try await Task.sleep(for: .milliseconds(960))
-        withAnimation(.spring(response: 0.56, dampingFraction: 0.84)) { stage = .home }
+        // Samtalet är framme redan medan figuren är på väg till sin plats.
+        try await Task.sleep(for: .milliseconds(640))
         veil = false
-        try await Task.sleep(for: .milliseconds(680))
+        withAnimation(.spring(response: 0.46, dampingFraction: 0.84)) { stage = .home }
+        try await Task.sleep(for: .milliseconds(500))
         Haptics.landed()
         store.greeting = false
     }
@@ -97,11 +101,14 @@ final class FigureMotion {
     var pop = 0.0
     var turn = 0.5
     var sleep = 0.0
+    var hat = Garment.Hat()
     private var last: Double?
     private var mode = Figure.Mode.idle
     /// Sekunder kvar av entréns enda, snabba ögla.
     private var hello = 0.0
-    private static let helloTime = 0.95
+    private static let helloTime = 0.72
+
+    func poke() { hat.poke() }
 
     func greet() {
         hello = Self.helloTime
@@ -122,7 +129,7 @@ final class FigureMotion {
         if mode != .think { energy = 0 }
     }
 
-    func advance(to now: Double, mode next: Figure.Mode, level wanted: Double, calm: Bool) {
+    func advance(to now: Double, mode next: Figure.Mode, level wanted: Double, calm: Bool, wears: Bool = false) {
         if mode == .think, next == .idle { pop = 1 }
         // Varje tanke börjar med att öglan bildas.
         if mode != .think, next == .think, !calm { turn = 0.04 }
@@ -136,9 +143,12 @@ final class FigureMotion {
             pop = 0
             turn = 0.5
             sleep = next == .sleep ? 1 : 0
+            hat.advance(0, on: wears, still: true, thinking: 0, t: 0)
             return
         }
         let dt: Double = min(0.05, max(0, now - (last ?? now)))
+        // Har den redan något på sig när den visas sitter det där från början.
+        hat.advance(min(dt, 1.0 / 30.0), on: wears, still: last == nil, thinking: energy, t: t)
         last = max(now, last ?? now)
         let ease: Double = 1 - exp(-dt * (hello > 0 ? 12 : 5.5))
         energy += (think - energy) * ease
@@ -167,11 +177,13 @@ enum FigurePainter {
     /// Staplarna ligger alltid på den ljusa skivan. Linjen går utanför den och följer läget.
     private static let black = Color(red: 0.067, green: 0.067, blue: 0.063)
 
-    static func paint(in context: inout GraphicsContext, size: CGFloat, motion s: FigureMotion) {
+    static func paint(in context: inout GraphicsContext, size: CGFloat, motion s: FigureMotion, garment: Garment? = nil) {
         let r = Double(size) / 2
         context.translateBy(x: size / 2, y: size / 2)
+        garment?.draw(in: context, unit: r * 0.0033, behind: true, hat: s.hat, opacity: 1 - s.voice)
         disc(in: &context, r: r, s: s)
         if s.voice < 0.98 { line(in: &context, r: r, s: s) }
+        garment?.draw(in: context, unit: r * 0.0033, behind: false, hat: s.hat, opacity: 1 - s.voice)
         if s.voice > 0.02 { bars(in: &context, r: r, s: s) }
     }
 
@@ -203,9 +215,7 @@ enum FigurePainter {
         let tall: Double = r * 0.17 * (1 - 0.45 * s.sleep)
         let thick: Double = r * mix(0.075, 0.08, e)
         let steps = r < 24 ? 90 : 170
-        // Bitarna överlappar i skarvarna, så genomskinligheten läggs på hela linjen och inte på varje bit.
-        context.drawLayer { layer in
-            layer.opacity = 1 - s.voice
+        func draw(_ layer: GraphicsContext) {
             var before = CGPoint.zero
             for i in 0...steps {
                 let u: Double = mix(-half, half, Double(i) / Double(steps))
@@ -213,8 +223,12 @@ enum FigurePainter {
                 let angle: Double = u / gap * 2 * Double.pi - s.phase
                 let shake: Double = r * 0.012 * sin(u / r * 9 + 1.3)
                 let rest: Double = r * 0.075 - tall * (1 - cos(angle)) / 2 + shake
-                let curl = Curl.point(u, r: r, half: half, turn: s.turn)
-                let point = CGPoint(x: mix(u, Double(curl.x), e), y: mix(rest, Double(curl.y), e))
+                var point = CGPoint(x: u, y: rest)
+                // I vila behövs inte öglan räknas ut.
+                if e > 0.002 {
+                    let curl = Curl.point(u, r: r, half: half, turn: s.turn)
+                    point = CGPoint(x: mix(u, Double(curl.x), e), y: mix(rest, Double(curl.y), e))
+                }
                 if i > 0 {
                     let hand: Double = 1 + 0.16 * sin(u / r * 5.2 + 0.6)
                     let taper: Double = 0.74 + 0.26 * smooth(0, 0.12, near)
@@ -225,6 +239,13 @@ enum FigurePainter {
                 }
                 before = point
             }
+        }
+        // Bitarna överlappar i skarvarna, så genomskinligheten läggs på hela linjen och inte på varje bit.
+        // Är linjen hel behövs inget extra lager.
+        if s.voice < 0.004 { return draw(context) }
+        context.drawLayer { layer in
+            layer.opacity = 1 - s.voice
+            draw(layer)
         }
     }
 

@@ -70,20 +70,41 @@ final class Level: @unchecked Sendable {
 }
 
 /// Korta pauser mitt i en mening ska inte räknas som att man har pratat klart.
+/// Hur länge det väntar beror på om det man sa låter färdigt.
 struct TurnSilence {
-    private var lastWords = ""
+    private var last = ""
     private var changed: TimeInterval = 0
     private var sound: TimeInterval = 0
+    /// Ord som nästan alltid har en fortsättning.
+    private static let open: Set<String> = [
+        "och", "men", "eller", "så", "att", "som", "för", "med", "till", "från", "på", "i", "av", "om", "en", "ett", "den", "det", "de", "min", "mitt", "mina",
+        "när", "där", "vid", "utan", "innan", "efter", "eftersom", "medan", "typ", "liksom", "alltså", "eh", "öh", "ehm", "hmm", "jag", "vi", "ska", "vill", "kan",
+        "är", "har", "and", "but", "or", "the", "a", "to", "of", "with", "for", "because", "và", "nhưng", "hoặc", "là", "của", "cho", "với",
+    ]
+
+    /// Så länge ska det vara stilla.
+    static func patience(_ words: String) -> TimeInterval {
+        if let end = words.last(where: { !$0.isWhitespace }), "?!".contains(end) { return 0.5 }
+        let parts = words.split(whereSeparator: \.isWhitespace)
+        let word = (parts.last ?? "").lowercased().filter { $0.isLetter || $0.isNumber }
+        if open.contains(word) { return 1.35 }
+        // Ett ensamt ord är oftast en början, om det inte är ett svar.
+        if parts.count == 1 { return 0.9 }
+        return words.hasSuffix(".") ? 0.6 : 0.85
+    }
 
     mutating func ready(_ words: String, level: Double, at time: TimeInterval) -> Bool {
-        if words != lastWords {
-            lastWords = words
+        // Igenkänningen rättar ofta bara stor bokstav och punkt i efterhand. Det är inga nya ord.
+        let bare = words.lowercased().filter { $0.isLetter || $0.isNumber }
+        if bare != last {
+            last = bare
             changed = time
         }
         if level > 0.32 { sound = time }
-        guard !words.isEmpty else { return false }
+        guard !bare.isEmpty else { return false }
         let stable = time - changed
-        return stable >= 1.15 && (time - sound >= 0.85 || stable >= 3.5)
+        let wait = Self.patience(words)
+        return stable >= wait && (time - sound >= wait * 0.75 || stable >= 3.5)
     }
 }
 
@@ -175,12 +196,12 @@ final class Ear {
         if ended { self.ended = true }
     }
 
-    /// Stänger mikrofonen men väntar in de sista orden.
-    func finish() async -> String {
+    /// Stänger mikrofonen men väntar in de sista orden. Har orden redan stått stilla är de nästan alltid rätta.
+    func finish(settled: Bool = false) async -> String {
         let current = session
         silence()
-        for _ in 0..<14 where current == session && !ended && request != nil {
-            do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
+        for _ in 0..<(settled ? 16 : 47) where current == session && !ended && request != nil {
+            do { try await Task.sleep(for: .milliseconds(15)) } catch { break }
         }
         guard current == session else { return "" }
         let said = text
@@ -319,7 +340,7 @@ final class Dictation {
                         update(shown)
                     }
                     if ear.ended || UIApplication.shared.applicationState == .background { break }
-                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
                 }
             } catch is CancellationError {} catch {
                 guard !Task.isCancelled else { return }
@@ -409,13 +430,23 @@ final class Mouth: NSObject, AVSpeechSynthesizerDelegate {
         let letters = Array(text)
         for (index, letter) in letters.enumerated() {
             if letter == "\n" { end = index + 1 }
-            guard ".!?".contains(letter), index + 1 < letters.count, letters[index + 1].isWhitespace else { continue }
-            // ”kl. 9” och ”2.” är inte slutet på en mening.
-            let word = letters[..<index].reversed().prefix { !$0.isWhitespace }
-            if letter == ".", word.count < 4 || word.allSatisfy(\.isNumber) { continue }
-            end = index + 1
+            if stops(letters, index) { end = index + 1 }
         }
         return (String(letters[..<end]), end)
+    }
+
+    private nonisolated static let short: Set<String> = [
+        "kl", "ca", "nr", "st", "tfn", "ev", "resp", "osv", "dvs", "etc", "max", "min", "inkl", "exkl", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept",
+        "okt", "nov", "dec", "mån", "tis", "ons", "tors", "tor", "fre", "lör", "sön", "dr", "mr", "mrs", "sid", "vol", "tim", "sek",
+    ]
+
+    /// Slutar en mening här? ”kl. 9”, ”2.” och ”t.ex.” är inte slutet på något.
+    nonisolated static func stops(_ letters: [Character], _ index: Int) -> Bool {
+        guard ".!?".contains(letters[index]), index + 1 < letters.count, letters[index + 1].isWhitespace else { return false }
+        guard letters[index] == "." else { return true }
+        let word = String(letters[..<index].reversed().prefix { !$0.isWhitespace }.reversed()).lowercased().trimmingCharacters(in: .punctuationCharacters)
+        if word.count < 2 || word.contains(".") || word.allSatisfy(\.isNumber) || short.contains(word) { return false }
+        return index + 2 >= letters.count || !letters[index + 2].isLowercase
     }
 }
 
@@ -486,6 +517,8 @@ final class Talk {
     private func listen() async -> String? {
         caption = ""
         mode = .starting
+        // Claude gör sig redo medan man pratar.
+        store.ready()
         do { try await ear.start(.talk) } catch is CancellationError { return nil } catch {
             guard !Task.isCancelled else { return nil }
             pause((error as? LocalizedError)?.errorDescription)
@@ -496,11 +529,12 @@ final class Talk {
         let start = ProcessInfo.processInfo.systemUptime
         var silence = TurnSilence()
         while !Task.isCancelled {
-            do { try await Task.sleep(for: .milliseconds(110)) } catch { return nil }
+            do { try await Task.sleep(for: .milliseconds(40)) } catch { return nil }
             let elapsed = ProcessInfo.processInfo.systemUptime - start
             let text = ear.text
-            if silence.ready(text, level: ear.level.value, at: elapsed) || ear.ended || (elapsed > 55 && !text.isEmpty) {
-                let said = await ear.finish()
+            let settled = silence.ready(text, level: ear.level.value, at: elapsed)
+            if settled || ear.ended || (elapsed > 55 && !text.isEmpty) {
+                let said = await ear.finish(settled: settled)
                 guard !Task.isCancelled else { return nil }
                 if !said.isEmpty { return said }
                 pause("Jag hörde inget.")
@@ -521,12 +555,12 @@ final class Talk {
         guard !Task.isCancelled else { return }
         guard let mine = posted else { return pause("Det gick inte fram.") }
         var spoken: [String: Int] = [:]
-        var quiet = 0
+        var quiet: Date?
         var started = false
         var lastSound = Date()
         var lastContact = Date()
         while !Task.isCancelled {
-            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
             if !store.offline { lastContact = Date() }
             // Ett kort avbrott i nätet, till exempel i en hiss, ska inte avsluta samtalet.
             guard let here = store.threads[thread], Date().timeIntervalSince(lastContact) < 20 else { return pause() }
@@ -547,14 +581,15 @@ final class Talk {
                 mode = .speaking
                 mouth.say(next.spoken)
             }
-            if mouth.busy { lastSound = Date(); quiet = 0; continue }
+            if mouth.busy { lastSound = Date(); quiet = nil; continue }
             if mode == .speaking, busy { mode = .thinking }
             if here.needs && waitsForTap || store.machines[thread]?.state == .waiting { return pause("Svara i chatten när du vill.") }
             // Ett svårt uppdrag får ta sin tid så länge Duet arbetar.
             if Date().timeIntervalSince(lastSound) > (busy ? 600 : 60) { return pause() }
             // Svaret kan vara klart innan servern har sagt att tråden är det.
-            quiet = busy || !started ? 0 : quiet + 1
-            if quiet > 8 { return }
+            quiet = busy || !started ? nil : quiet ?? Date()
+            // En liten stund, så att mikrofonen inte hör slutet av det han själv sa.
+            if let quiet, Date().timeIntervalSince(quiet) > (spoken.isEmpty ? 0.9 : 0.2) { return }
         }
     }
 

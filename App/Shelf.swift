@@ -47,10 +47,12 @@ struct Draft: Codable, Equatable {
     var text = ""
     var photos: [Blob] = []
     var files: [PickedFile] = []
-    var reply: Message?
+    var reply: Message? { didSet { if reply?.id != oldValue?.id { strike = nil } } }
     /// Från kameran. Då svarar Duet direkt med det viktigaste.
     var camera: Bool?
-    var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attached == 0 }
+    /// Orden i `reply` som jag har dragit ett streck över.
+    var strike: String?
+    var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attached == 0 && strike == nil }
     var attached: Int { photos.count + files.count }
     /// Utan bilagor vars innehåll har försvunnit ur telefonen.
     var whole: Draft {
@@ -74,13 +76,20 @@ struct Outgoing: Codable, Equatable, Identifiable {
     var removed: Bool?
     var shownIn: String { removed == true ? ChatThread.mainID : thread }
 
-    var body: [String: Any] {
+    /// Allt utom bilagorna.
+    var about: [String: Any] {
         var body: [String: Any] = ["text": draft.text, "clientId": id]
-        if !draft.photos.isEmpty { body["images"] = draft.photos.map { "data:image/jpeg;base64," + $0.data.base64EncodedString() } }
-        if !draft.files.isEmpty { body["files"] = draft.files.map { ["name": $0.name, "data": $0.blob.data.base64EncodedString()] } }
         if let reply = draft.reply?.id { body["replyTo"] = reply }
         if let doc { body["docId"] = doc }
         if draft.camera == true { body["kamera"] = true }
+        if let strike = draft.strike { body["stryk"] = strike }
+        return body
+    }
+
+    var body: [String: Any] {
+        var body = about
+        if !draft.photos.isEmpty { body["images"] = draft.photos.map { "data:image/jpeg;base64," + $0.data.base64EncodedString() } }
+        if !draft.files.isEmpty { body["files"] = draft.files.map { ["name": $0.name, "data": $0.blob.data.base64EncodedString()] } }
         return body
     }
 
@@ -88,12 +97,31 @@ struct Outgoing: Codable, Equatable, Identifiable {
     var message: Message {
         var data = MessageData()
         data.replyTo = draft.reply?.id
-        if !draft.photos.isEmpty { data.images = draft.photos.map { "data:image/jpeg;base64," + $0.data.base64EncodedString() } }
+        data.stryk = draft.strike
+        if !draft.photos.isEmpty { data.images = draft.photos.map(OwnPictures.path) }
         if !draft.files.isEmpty {
             data.files = draft.files.map { SentFile(name: $0.name, url: nil, size: $0.blob.data.count, sort: SentFile.sort(of: $0.name)) }
         }
         return Message(id: id, threadId: shownIn, role: "me", at: at, text: draft.text, data: data, clientId: id)
     }
+}
+
+/// Bilder på väg till servern. I meddelandet ligger bara namnet, så att samtalet går fort att jämföra och rita.
+enum OwnPictures {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var kept: [String: Data] = [:]
+    static let mark = "lokal:"
+
+    static func path(_ blob: Blob) -> String {
+        lock.withLock { kept[blob.name] = blob.data }
+        return mark + blob.name
+    }
+    static func data(_ path: String) -> Data? {
+        guard path.hasPrefix(mark) else { return nil }
+        return lock.withLock { kept[String(path.dropFirst(mark.count))] }
+    }
+    static func forget(_ path: String) { lock.withLock { kept[String(path.dropFirst(mark.count))] = nil } }
+    static func clear() { lock.withLock { kept = [:] } }
 }
 
 /// Hyllan i telefonen: det som gör att Duet öppnas direkt, även utan nät, och att inget man har skrivit försvinner.
@@ -128,13 +156,15 @@ final class Shelf: @unchecked Sendable {
     private let folder: URL
     private var blobs: URL { folder.appendingPathComponent("bilagor", isDirectory: true) }
     /// Skrivningarna går i tur och ordning, utanför gränssnittet.
-    private let line = DispatchQueue(label: "se.stamma.hyllan", qos: .utility)
+    private let line = DispatchQueue(label: "se.stamma.hyllan", qos: .userInitiated)
+    /// Samtalen är stora att skriva. Det jag själv skickar får inte vänta på dem.
+    private let slow = DispatchQueue(label: "se.stamma.samtalen", qos: .utility)
     private var writable = true
     private var saved = true
 
     init(folder: URL) { self.folder = folder }
 
-    func known() -> Known? { line.sync { try? read("samtal.json") } }
+    func known() -> Known? { slow.sync { try? read("samtal.json") } }
     func mine() -> Mine? {
         line.sync {
             writable = true
@@ -160,7 +190,7 @@ final class Shelf: @unchecked Sendable {
     }
 
     func save(_ known: Known) {
-        line.async { [self] in write(known, "samtal.json") }
+        slow.async { [self] in write(known, "samtal.json") }
     }
 
     func save(_ mine: Mine, failed: (@Sendable () -> Void)? = nil) {
@@ -198,14 +228,17 @@ final class Shelf: @unchecked Sendable {
     }
 
     /// Väntar tills allt är skrivet.
-    func flush() { line.sync {} }
+    func flush() {
+        slow.sync {}
+        line.sync {}
+    }
 
     func forgetKnown() {
-        line.async { [self] in try? FileManager.default.removeItem(at: folder.appendingPathComponent("samtal.json")) }
+        slow.async { [self] in try? FileManager.default.removeItem(at: folder.appendingPathComponent("samtal.json")) }
     }
 
     func clear() {
-        line.async { [self] in try? FileManager.default.removeItem(at: folder) }
+        slow.async { [self] in line.sync { try? FileManager.default.removeItem(at: folder) } }
     }
 
     // MARK: Filerna
@@ -272,6 +305,8 @@ extension Draft {
         photos = try box.decodeIfPresent([Blob].self, forKey: .photos) ?? []
         files = try box.decodeIfPresent([PickedFile].self, forKey: .files) ?? []
         reply = try box.decodeIfPresent(Message.self, forKey: .reply)
+        camera = try box.decodeIfPresent(Bool.self, forKey: .camera)
+        strike = try box.decodeIfPresent(String.self, forKey: .strike)
     }
 }
 
@@ -292,7 +327,7 @@ extension Outgoing {
 /// Bilder som redan har hämtats, så att de syns direkt nästa gång och utan nät. iOS får slänga dem när det blir trångt.
 enum PictureShelf {
     private static let folder = URL.cachesDirectory.appendingPathComponent("bilder", isDirectory: true)
-    private static let line = DispatchQueue(label: "se.stamma.bilder", qos: .utility)
+    private static let line = DispatchQueue(label: "se.stamma.bilder", qos: .userInitiated)
     static func file(_ path: String) -> URL {
         let name = URL(fileURLWithPath: path).lastPathComponent
         if path == "/api/files/" + name, !["", ".", ".."].contains(name) { return folder.appendingPathComponent(name) }

@@ -45,6 +45,8 @@ struct Composer: View {
         .onChange(of: picked) { load() }
         .modifier(FilePickers(store: store, thread: destination, picking: $picking, scanning: $scanning))
         .onChange(of: store.at) { stopInput() }
+        .onChange(of: focused) { if focused { store.ready() } }
+        .onChange(of: store.draft.empty) { if !store.draft.empty { store.ready() } }
         .onChange(of: store.talking) { if store.talking { stopInput(); focused = false } }
         .onChange(of: store.interpreting) { if store.interpreting { stopInput(); focused = false } }
         .onChange(of: store.looking) { if store.looking { stopInput(); focused = false } }
@@ -57,9 +59,12 @@ struct Composer: View {
             guard store.writing else { return }
             store.writing = false
             Task {
-                // Tangentbordet kommer inte fram medan ett ark stängs eller appen öppnas.
-                try? await Task.sleep(for: .milliseconds(400))
-                if !store.interpreting, !store.talking, !store.looking { focused = true }
+                // Tangentbordet kommer inte fram medan ett ark stängs eller appen öppnas. Det provas tills det går.
+                for _ in 0..<12 {
+                    if store.interpreting || store.talking || store.looking || focused { return }
+                    focused = true
+                    try? await Task.sleep(for: .milliseconds(60))
+                }
             }
         }
     }
@@ -115,7 +120,7 @@ struct Composer: View {
     }
 
     private var field: some View {
-        TextField("Meddela Duet", text: $store.draft.text, prompt: Text("Meddela Duet").foregroundStyle(Look.muted), axis: .vertical)
+        TextField("Meddela Duet", text: $store.draft.text, prompt: Text(store.draft.strike == nil ? "Meddela Duet" : "Vad är rätt?").foregroundStyle(Look.muted), axis: .vertical)
             .font(Look.sans(17))
             .foregroundStyle(Look.ink)
             .tint(Look.accent)
@@ -175,6 +180,7 @@ struct Composer: View {
         stopInput()
         let thread = store.at
         let start = store.draft.text
+        store.ready()
         dictation.start { words in
             store.drafts[thread, default: Draft()].text = (start.isEmpty ? "" : start + " ") + words
         } problem: { store.say($0) }
@@ -184,13 +190,17 @@ struct Composer: View {
 
     private func replyLine(_ message: Message) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "arrowshape.turn.up.left").font(.system(size: 13))
-            Text(DocText.plain(message.text, limit: 80)).lineLimit(1)
+            if let strike = store.draft.strike {
+                Text(strike).strikethrough(color: Look.accent).lineLimit(2).padding(.vertical, 8)
+            } else {
+                Image(systemName: "arrowshape.turn.up.left").font(.system(size: 13))
+                Text(message.short(80)).lineLimit(1)
+            }
             Spacer(minLength: 0)
             Button { store.draft.reply = nil } label: {
                 Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).frame(width: 40, height: 36).contentShape(.rect)
             }
-            .accessibilityLabel("Svara inte på det")
+            .accessibilityLabel(store.draft.strike == nil ? "Svara inte på det" : "Stryk det inte")
         }
         .font(Look.sans(14, relativeTo: .footnote))
         .foregroundStyle(Look.muted)
@@ -278,7 +288,7 @@ struct Composer: View {
         let small = UIGraphicsImageRenderer(size: size, format: format).image { _ in
             image.draw(in: CGRect(origin: .zero, size: size))
         }
-        return small.jpegData(compressionQuality: 0.85)
+        return small.jpegData(compressionQuality: 0.8)
     }
 }
 
