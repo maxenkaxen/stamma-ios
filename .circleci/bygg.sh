@@ -21,8 +21,17 @@ from PIL import Image, ImageDraw
 for name, back, line in (('ljus', (255, 105, 180), (0, 0, 255)), ('mork', (0, 90, 40), (255, 255, 0))):
     im = Image.new('RGB', (1024, 1024), back); d = ImageDraw.Draw(im); d.line((0, 0, 1023, 700), fill=line, width=120); d.ellipse((560, 60, 960, 460), outline=line, width=40); im.save(f'/tmp/{name}.png')
 P
+  python3 - <<'P'
+import sys; sys.path.insert(0, 'verktyg'); import ikonbyte as b
+from PIL import Image
+raw = Image.open('/tmp/ljus.png').convert('RGBA').tobytes('raw', 'BGRA')[:341 * 4096]
+open('/tmp/ra', 'wb').write(raw)
+for most in (1 << 22, 1 << 20, 1 << 19, 1 << 18, 1 << 16, 1 << 14): open(f'/tmp/pack-{most}', 'wb').write(b.pack(raw, 4096, most))
+P
+  xcrun --sdk macosx swiftc -o /tmp/packning .circleci/packning.swift && /tmp/packning /tmp/ra /tmp/pack-*
   python3 verktyg/ikonbyte.py byt $app/Assets.car /tmp/ljus.png /tmp/mork.png
-  xcrun assetutil --info $app/Assets.car | grep -E '"(Name|Appearance|Encoding|Compression|PixelWidth|SizeOnDisk)"' || true
+  xcrun assetutil --info $app/Assets.car | grep -E '"(Name|Appearance|Encoding|Compression|PixelWidth|SizeOnDisk)"' | paste -sd' ' - || true
+  xcrun --sdk iphonesimulator swiftc -target arm64-apple-ios26.0-simulator -o /tmp/ikon .circleci/ikon.swift && xcrun simctl spawn "$id" /tmp/ikon "$PWD/$app" "$PWD/vyer"
   xcrun simctl uninstall "$id" se.stamma.app || true
   xcrun simctl install "$id" $app
   for mode in light dark; do
@@ -102,7 +111,7 @@ J
       xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" $BARA -parallel-testing-enabled NO -derivedDataPath build -resultBundlePath build/Bilder.xcresult $SNABBT > bild.log 2>&1 || touch bildfel
       kill -INT $FILM; wait $FILM || true
       grep -E "error:|\*\* |Executed" bild.log | sort -u | tail -40 || true
-      ikonprov "$ID" || true
+      ikonprov "$ID" > logg/ikon.txt 2>&1 || true
       exit 0
     fi
     if ! bara_prov; then
