@@ -10,6 +10,8 @@ struct LensView: View {
     @State private var lens = Lens()
     @State private var step: Step
     @State private var shot: Shot?
+    /// Raderna som telefonen har läst i bilden.
+    @State private var lines: [TextLine] = []
     @State private var thread = ChatThread.mainID
     /// Meddelandet med bilden, och den senaste frågan om den.
     @State private var photoRow: String?
@@ -78,6 +80,12 @@ struct LensView: View {
             try? await Task.sleep(for: .seconds(2.4))
             withAnimation(.easeOut(duration: 0.7)) { asking = false }
         }
+        .task(id: shot.map { ObjectIdentifier($0.upright) }) {
+            lines = []
+            // Först när öglan är igång, så att den inte hackar.
+            try? await Task.sleep(for: .milliseconds(350))
+            if let shot, !Task.isCancelled { lines = await Aim.lines(shot.upright) }
+        }
         .onChange(of: picked) { load() }
         .onChange(of: ready) { if ready { land() } }
         .onChange(of: store.sheet) { leave(for: store.sheet) }
@@ -120,7 +128,7 @@ struct LensView: View {
             if let ring, step == .aiming { FocusRing().position(ring.place).id(ring.id).allowsHitTesting(false) }
             if let shot { photo(shot.shown).saturation(looking ? 0.6 : 1).transition(.opacity) }
             if small, let shot, !pointing.spots.isEmpty {
-                PointedPicture(image: shot.upright, pointing: pointing, basket: basket) { choose($0) }.transition(.opacity)
+                PointedPicture(image: shot.upright, pointing: pointing, basket: basket, lines: lines) { choose($0) }.transition(.opacity)
             }
             Color.black.opacity(looking ? 0.46 : 0).allowsHitTesting(false)
             // Det öglan passerar lyses upp.

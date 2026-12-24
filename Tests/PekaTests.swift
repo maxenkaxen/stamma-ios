@@ -15,6 +15,29 @@ final class PointingTests: XCTestCase {
         return Message(id: UUID().uuidString, threadId: "allt", role: "ai", at: 1, text: "", data: data)
     }
 
+    /// Han gissar en ruta. Telefonen har läst var orden står, och priset på samma lutande rad.
+    func testRingSitsAroundTheTiltedRow() {
+        func line(_ text: String, _ x: Double, _ y: Double, _ to: Double, _ end: Double) -> TextLine {
+            TextLine(text: text, left: CGPoint(x: x, y: y), right: CGPoint(x: to, y: end), height: 0.02)
+        }
+        let lines = [
+            line("Phở bò tái", 0.2, 0.20, 0.36, 0.19), line("65.000", 0.72, 0.167, 0.8, 0.162),
+            line("Pho ga", 0.2, 0.24, 0.32, 0.2325), line("60.000", 0.72, 0.207, 0.8, 0.202),
+            line("Bún chả", 0.2, 0.28, 0.34, 0.271), line("70.000", 0.72, 0.247, 0.8, 0.242),
+        ]
+        let guess = MessageData.Spot(x: 210, y: 195, w: 580, h: 45, text: "Mild", namn: "Phở gà", pris: 60_000, kr: 22)
+        let place = Aim.at(guess, lines, shape: 1)
+        XCTAssertEqual(place.middle.x, 0.5, accuracy: 0.01)
+        XCTAssertEqual(place.middle.y, 0.221, accuracy: 0.004)
+        XCTAssertEqual(place.angle, -0.063, accuracy: 0.01)
+        XCTAssertLessThan(place.height, 0.03)
+        // Det som inte går att känna igen ligger kvar där han pekade.
+        let other = MessageData.Spot(x: 100, y: 700, w: 300, h: 200, text: "Knappen till vänster")
+        XCTAssertEqual(Aim.at(other, lines, shape: 1), Aimed(middle: CGPoint(x: 0.25, y: 0.8), width: 0.3, height: 0.2))
+        XCTAssertGreaterThan(Aim.likeness("Đậu hũ chiên sả", "Dau hu chien sa"), 0.99)
+        XCTAssertLessThan(Aim.likeness("Phở gà", "60.000"), 0.3)
+    }
+
     func testRingsFollowTheLatestAnswer() {
         let menu = answer([spot("Phở gà", 200, 60_000), spot("Phở bò", 100, 65_000), spot("Bún chả", 300, 70_000), spot("Trà đá", 400, 5_000)], order: "Cho tôi xin {}. Cảm ơn!")
         // Samma rad, mätt lite annorlunda och utan pris.
@@ -146,15 +169,22 @@ final class SpeedTests: XCTestCase {
         XCTAssertEqual(Mouth.sentences("Jag fixar det. ", all: false).spoken, "Jag fixar det.")
         XCTAssertEqual(Mouth.sentences("Ta med t.ex. en jacka", all: false).count, 0)
         XCTAssertEqual(Mouth.sentences("Den 25. december", all: false).count, 0)
-        XCTAssertEqual(CallMouth.pieces("Det är klart nu. " + String(repeating: "ord ", count: 90)).first, "Det är klart nu.")
+        XCTAssertEqual(CallMouth.pieces("Det är klart nu. " + String(repeating: "Ord ", count: 90)).first, "Det är klart nu.")
     }
 
+    /// Det servern faktiskt skickar för en tom tråd, så att appen märker om formatet glider isär.
     func testPackedHelloIsRead() throws {
-        // Rå deflate av {"state":{"threads":[],"memory":[],"settings":{"theme":"light"}},"sida":{…}}, som servern gör.
-        let text = #"{"state":{"threads":[],"memory":[],"settings":{"effort":"high"}},"sida":{"thread":{"id":"allt","title":"Allt","main":true,"busy":false,"unread":0,"needs":false,"updatedAt":5,"last":""},"messages":[],"docs":[],"more":false}}"#
-        let packed = try (Data(text.utf8) as NSData).compressed(using: .zlib).base64EncodedString()
+        let packed = """
+        1VNBbhsxDPyKyrOQem1v7OhSBGiBttcCvQQ50CuurKxWMiRq0zTY3zRfyAf8sUJe2wlyKdCeehM5EjlDjh4hMTKBegTeRkKdQN08gtWgAJ1jkMCWHYGC6yns0XpQHDNJ2OT0AKpFl0geCuUEymfnJG\
+        RfqoGaS/BEpezxWt5pZNLXDKpaXa1nq2pxOV8t5xIcJgYF31GLwTondBbILO7QiA6dwyi0NR9Awj16PjYabyX01If4AOrmVkIiZutNKoI89oU3SNhES21JBX/mwfaAzlZqMYNRArVtiKW/C/cgwVuz\
+        5dOTonaU0A3o3Juc9ZYtsh1AwYDeWQMSfpYL8CnHsKP33zg03Ta4vnTJCQ2dZhQzW09xYt44zPoMWe+CMd56g/FMuUNHXtNLYoOxOwetNTmCAg49k8sDggSNHOKpQ2ubDv3LWYcu9+R5ygwUky28X2\
+        +lHiUkq/HFH+X0/7ijmCOVkb+2tV7Wi2qpa315eVU1s/Ws2dB6qYuYg8Qvr+TFcFCHFiR01heE6UdB8A3FSk6Igs909058RSP2v6L4mIkvDlGHXqT9c4dit38S97TZkJfC7J8jip1DT1GEZitSF+2A\
+        InOHicX+iYuui2mXZQ+jPH3Zo4kIGz4sbooTR8LeenOc6SiPuptmVteLRV2tV/OqxnrdXuF6SfSPuudn3X9ezd9KuJWgQ5Mmo/Yh0gkYfwM=
+        """
         let read = try XCTUnwrap(ServerEvent.Packed(packed))
-        XCTAssertEqual(read.sida.thread.id, "allt")
+        XCTAssertEqual(read.state.threads.first?.id, "allt")
+        XCTAssertEqual(read.state.figur, "tomteluva")
+        XCTAssertEqual(read.sida.messages.count, 2)
         XCTAssertNil(ServerEvent.Packed("inte packat"))
     }
 

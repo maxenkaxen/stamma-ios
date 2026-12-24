@@ -110,9 +110,12 @@ struct PointedPicture: View {
     let image: UIImage
     let pointing: Pointing
     let basket: Basket
+    var lines: [TextLine] = []
     let tap: (Spot) -> Void
 
     var body: some View {
+        let shape: CGFloat = image.size.width / max(1, image.size.height)
+        let places: [Aimed] = pointing.spots.map { Aim.at($0, lines, shape: shape) }
         GeometryReader { area in
             let place: CGRect = Self.place(image.size, in: area.size, focus: pointing.focus)
             ZStack(alignment: .topLeading) {
@@ -124,27 +127,30 @@ struct PointedPicture: View {
                     .overlay(Color.black.opacity(0.35))
                 Image(uiImage: image)
                     .resizable()
-                    .overlay { marks }
+                    .overlay { marks(places) }
                     .frame(width: place.width, height: place.height)
                     .offset(x: place.minX, y: place.minY)
             }
             .frame(width: area.size.width, height: area.size.height, alignment: .topLeading)
             .animation(Look.glide, value: pointing.focus)
+            .animation(Look.glide, value: lines)
         }
     }
 
-    private var marks: some View {
+    private func marks(_ places: [Aimed]) -> some View {
         GeometryReader { area in
-            ForEach(Array(pointing.spots.enumerated()), id: \.offset) { _, spot in
-                let box: CGRect = CGRect(x: spot.box.minX * area.size.width, y: spot.box.minY * area.size.height,
-                                         width: spot.box.width * area.size.width, height: spot.box.height * area.size.height)
+            ForEach(Array(zip(pointing.spots, places).enumerated()), id: \.offset) { _, pair in
+                let spot: Spot = pair.0
+                let place: Aimed = pair.1
+                let size = CGSize(width: place.width * area.size.width, height: place.height * area.size.height)
                 Button { tap(spot) } label: {
-                    SpotMark(size: box.size, ringed: pointing.ringed(spot), count: basket.count(spot))
-                        .frame(width: box.width + 20, height: max(box.height, 30))
+                    SpotMark(size: size, ringed: pointing.ringed(spot), count: basket.count(spot))
+                        .frame(width: size.width + 20, height: max(size.height, 30))
                         .contentShape(.rect)
                 }
                 .buttonStyle(Press(scale: 0.97))
-                .position(x: box.midX, y: box.midY)
+                .rotationEffect(.radians(place.angle))
+                .position(x: place.middle.x * area.size.width, y: place.middle.y * area.size.height)
                 .accessibilityLabel(spot.story)
                 .accessibilityValue(basket.count(spot) > 0 ? "\(basket.count(spot)) valda" : "")
             }
@@ -183,19 +189,20 @@ private struct SpotMark: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 6)
-                .fill(Look.accent.opacity(0.42))
-                .frame(width: size.width + 8, height: size.height)
+                .fill(Look.accent.opacity(0.3))
+                .frame(width: size.width + 10, height: size.height + 2)
                 .scaleEffect(x: count > 0 ? 1 : 0, anchor: .leading)
                 .animation(.easeOut(duration: 0.26), value: count > 0)
-            if ringed {
+            // Det man har valt är redan överstruket. Då skulle ringen bara skymma.
+            if ringed, count == 0 {
                 ZStack {
                     HandRing().trim(from: 0, to: drawn ? 1 : 0)
                         .stroke(Color(red: 1, green: 0.54, blue: 0.36).opacity(0.7), style: StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round))
                         .blur(radius: 5)
                     HandRing().trim(from: 0, to: drawn ? 1 : 0)
-                        .stroke(Look.accent, style: StrokeStyle(lineWidth: 3.4, lineCap: .round, lineJoin: .round))
+                        .stroke(Look.accent, style: StrokeStyle(lineWidth: 2.8, lineCap: .round, lineJoin: .round))
                 }
-                .frame(width: size.width + 18, height: size.height + 12)
+                .frame(width: size.width + 20, height: size.height + 9)
                 .transition(.opacity)
             }
         }

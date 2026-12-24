@@ -229,6 +229,8 @@ private struct ChatList: View {
     /// Först ritas bara det som syns, så att tråden öppnas direkt. Resten kommer strax efter.
     @State private var whole = false
     private static let first = 22
+    /// Man har börjat bläddra själv. Då flyttas inget åt en.
+    @State private var touched = false
 
     var body: some View {
         ScrollView {
@@ -245,7 +247,10 @@ private struct ChatList: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .defaultScrollAnchor(.bottom)
+        // Medan man läser en sida får den växa neråt utan att texten flyttar sig.
+        .defaultScrollAnchor(morning == nil ? .bottom : .top, for: .sizeChanges)
         .scrollPosition($place)
+        .onScrollPhaseChange { _, now in if now == .interacting { touched = true } }
         .scrollDismissesKeyboard(.interactively)
         // Samtidigt med annat, så att länkar, kort och knappar fungerar som vanligt.
         .simultaneousGesture(TapGesture().onEnded { store.tappedAway += 1 })
@@ -262,7 +267,11 @@ private struct ChatList: View {
         }
         .onChange(of: store.spot) { if let row = store.spot { find(row) } }
         // Dagens morgonsida läser man uppifrån.
-        .onChange(of: morning, initial: true) { if let morning { place.scrollTo(id: morning, anchor: .top) } }
+        .onChange(of: morning, initial: true) {
+            touched = false
+            read()
+        }
+        .onChange(of: whole) { read() }
         .onChange(of: store.sent) { withAnimation(Look.glide) { place.scrollTo(edge: .bottom) } }
         .overlay { if store.list?.isEmpty == true { empty.allowsHitTesting(false) } }
         .overlay(alignment: .bottomTrailing) { down }
@@ -276,6 +285,19 @@ private struct ChatList: View {
             let before = index > 0 ? list[index - 1] : nil
             // Bara raden som ändras ritas om, även när ett svar växer fram ord för ord.
             MessageRow(store: store, message: message, before: before, held: $held).equatable()
+        }
+    }
+
+    /// Bilderna får sin höjd först när de har kommit. Tills dess hålls sidan kvar vid rubriken.
+    private func read() {
+        guard let page = morning, !touched else { return }
+        place.scrollTo(id: page, anchor: .top)
+        Task {
+            for wait in [60, 200, 400, 700] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                guard morning == page, !touched else { return }
+                place.scrollTo(id: page, anchor: .top)
+            }
         }
     }
 
