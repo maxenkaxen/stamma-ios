@@ -214,9 +214,14 @@ struct QuickSum: Equatable {
         return list
     }
 
+    private static func parts(_ raw: String) -> [String] {
+        let pieces: [Substring] = raw.split(whereSeparator: { (c: Character) -> Bool in c == "." || c == "," })
+        return pieces.map(String.init)
+    }
+
     /// money: tre siffror efter ett ensamt tecken är tusental. I vanlig räkning är de decimaler.
     private static func number(_ raw: String, money: Bool) -> Double? {
-        let parts = raw.split { $0 == "." || $0 == "," }.map(String.init)
+        let parts = Self.parts(raw)
         guard parts.count > 1 else { return Double(raw) }
         let marks = raw.filter { !digit($0) }
         func groups(_ list: [String]) -> Bool { list[0].count <= 3 && list.dropFirst().allSatisfy { $0.count == 3 } }
@@ -297,7 +302,7 @@ struct QuickSum: Equatable {
                 takeCurrency()
                 guard at < list.count, case .number(let raw, let spaced) = list[at], let read = QuickSum.number(raw, money: money) else { return fail() }
                 at += 1
-                let grouped = spaced || raw.split { $0 == "." || $0 == "," }.dropFirst().contains { $0.count == 3 }
+                let grouped = spaced || QuickSum.parts(raw).dropFirst().contains { $0.count == 3 }
                 if read >= 1000, grouped || (read >= 10_000 && read.truncatingRemainder(dividingBy: 1000) == 0) { price = true }
                 plain.append((read, raw.allSatisfy(QuickSum.digit)))
                 value = read
