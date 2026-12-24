@@ -734,6 +734,8 @@ final class ShelfTests: XCTestCase {
             server.failures["a"] = .refused(status, "Nej")
             let store = Store(backend: server, shelf: nil)
             defer { store.sleep() }
+            // När servern hälsar skickas allt som väntar direkt. Det ska vara gjort innan försöken räknas.
+            try await until("hälsningen") { store.threads["a"] != nil }
             await store.post("Först", to: "a")
             await store.post("Sedan", to: "a")
             await store.post("Oberoende", to: "allt")

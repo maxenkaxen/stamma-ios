@@ -92,7 +92,9 @@ extension Server: Backend {
             let reading = Task.detached {
                 do {
                     let decoder = JSONDecoder()
-                    for try await line in bytes.lines where line.hasPrefix("data: ") {
+                    for try await line in bytes.lines {
+                        Server.heard.withLock { $0 = Date() }
+                        guard line.hasPrefix("data: ") else { continue }
                         let data = Data(line.dropFirst(6).utf8)
                         // En händelse som appen inte förstår får inte stoppa resten.
                         guard var event = try? decoder.decode(ServerEvent.self, from: data) else { continue }
@@ -235,6 +237,7 @@ final class Store {
     @ObservationIgnored private var offlineTimer: Task<Void, Never>?
     @ObservationIgnored private var doubted = Date.distantFuture
     @ObservationIgnored private var linked = false
+    @ObservationIgnored private var restarted = Date.distantPast
     /// Det telefonen skriver själv medan nätet är borta, per meddelande. Tomt medan den tänker.
     private(set) var sketches: [String: String] = [:]
     private(set) var answersHere = false
@@ -318,8 +321,7 @@ final class Store {
         KeepAwake.shared.onContact = { [weak self] in self?.deliver() }
         KeepAwake.shared.onNetwork = { [weak self] in
             guard let self, self.active else { return }
-            Server.renew()
-            self.follow()
+            self.restart()
         }
     }
 
@@ -723,10 +725,21 @@ final class Store {
 
     /// Linan ser hel ut men svarar inte, som efter en stund med dålig täckning.
     /// Då är det snabbare att börja på en ny än att vänta på att den gamla ger upp.
-    private func stale() {
-        guard active, linked, backend is Server else { return }
-        contact(false)
+    /// `asked`: när det som inte fick svar skickades. Har servern hörts av efter det är linan bara långsam.
+    private func stale(_ asked: Date) {
+        let row = outbox.first { $0.id == sending }
+        // En bild på väg upp kan fylla linan utan att den är död.
+        guard active, linked, backend is Server, Server.heard.withLock({ $0 < asked }), Date().timeIntervalSince(restarted) > 5,
+              (row?.draft.attached ?? 0) == 0 else { return }
+        doubt(3)
+        restart()
+    }
+
+    /// Börjar på en ny lina. Texten som var på väg på den gamla skickas om, och servern tar bara emot den en gång.
+    private func restart() {
+        restarted = Date()
         Server.renew()
+        if let row = outbox.first(where: { $0.id == sending }), row.draft.attached == 0 { stopSending(row.id) }
         follow()
     }
 
@@ -1385,7 +1398,12 @@ final class Store {
         if let woken, woken.key == key, Date().timeIntervalSince(woken.at) < 45 { return }
         woken = (key, Date())
         let thread = at
-        Task { if await !backend.awaken(thread, camera: camera) { stale() } }
+        Task {
+            let asked = Date()
+            guard await !backend.awaken(thread, camera: camera) else { return }
+            woken = nil
+            stale(asked)
+        }
     }
 
     /// Lägger det i utkorgen. Rösten väntar bara medan samtalet pågår.
@@ -1539,6 +1557,7 @@ final class Store {
                 }
             }
             sending = item.id
+            let asked = Date()
             do {
                 var real = try await backend.send(item)
                 guard current == session, !Task.isCancelled else { return }
@@ -1563,7 +1582,7 @@ final class Store {
                 }
                 outbox[index].tries = min(30, item.tries + 1)
                 guard active else { return }
-                if case ServerError.unreachable = error { stale() }
+                if case ServerError.unreachable = error { stale(asked) }
                 deliverLater(outbox[index])
             }
         }

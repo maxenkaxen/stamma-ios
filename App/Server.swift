@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Adressen och koden som kopplar telefonen, från en länk eller från det man skriver.
 struct PairLink: Equatable {
@@ -90,6 +91,9 @@ extension Server {
     }
 
     func pace(_ rows: [Pace.Row]) async { _ = try? await load("POST", "/api/matt", ["rader": rows.map { ["vad": $0.vad, "ms": $0.ms] }]) }
+
+    /// När händelserna senast hördes av. Serverns hjärtslag räknas också.
+    static let heard = OSAllocatedUnfairLock(initialState: Date.distantPast)
 
     /// En ensam bild skickas som den är. Som text i JSON blir den en tredjedel större.
     /// Ren text kvitteras på en gång. Dröjer det är linan troligen död, och samma meddelande kan skickas om utan att det kommer två gånger.

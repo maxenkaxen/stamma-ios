@@ -20,6 +20,8 @@ private final class LineServer: @unchecked Sendable {
     /// Halva rundturen i sekunder, och byte i sekunden mot telefonen.
     private let lag: Double
     private let rate: Double
+    /// Vad en ny lina kostar: två rundturer, om inget annat sägs.
+    private let dial: Double
     private let queue = DispatchQueue(label: "lina")
     private var listener: NWListener?
     private var lines: [Line] = []
@@ -28,13 +30,16 @@ private final class LineServer: @unchecked Sendable {
     private var free = Date.distantPast
     private var pulse: DispatchSourceTimer?
     private var losing = 0
+    private var hellos = 0
     private var holding = false
+    private var deaf = Date.distantPast
     private var cut: Int?
     private(set) var port: UInt16 = 0
 
-    init(lag: Double, rate: Double, rows: Int) {
+    init(lag: Double, rate: Double, dial: Double?, rows: Int) {
         self.lag = lag
         self.rate = rate
+        self.dial = dial ?? lag * 4
         let start = Self.now - 3_600_000
         for number in 0..<rows { self.rows.append(row(number % 2 == 0 ? "me" : "ai", "Rad nummer \(number) om bussen, hotellet och vad vi ska äta i kväll.", nil, start + Double(number) * 1000)) }
     }
@@ -72,21 +77,26 @@ private final class LineServer: @unchecked Sendable {
     func lose(_ count: Int) { queue.sync { losing = count } }
     /// Linan bryts efter så här många ord av nästa svar.
     func cut(after words: Int) { queue.sync { cut = words } }
-    /// De linor som är uppe tystnar. Nya fungerar.
-    func kill() { queue.sync { lines.forEach { $0.dead = true } } }
+    /// De linor som är uppe tystnar för gott, och även de som rings upp den närmaste stunden.
+    func kill(for seconds: Double = 0) {
+        queue.sync {
+            lines.forEach { $0.dead = true }
+            deaf = Date().addingTimeInterval(seconds)
+        }
+    }
     /// Alla får ringa upp men ingen får svar, som på ett hotellnät där man inte har loggat in.
     func hold(_ on: Bool) { queue.sync { holding = on } }
+    var greetings: Int { queue.sync { hellos } }
     var received: [String] { queue.sync { rows.filter { $0["clientId"] != nil }.compactMap { $0["text"] as? String } } }
 
     // MARK: Linan
 
     private func take(_ way: NWConnection) {
         let line = Line(way)
-        line.dead = holding
+        line.dead = holding || Date() < deaf
         lines.append(line)
         way.start(queue: queue)
-        // En ny lina kostar två rundturer innan den går att använda.
-        queue.asyncAfter(deadline: .now() + lag * 4) { self.read(line, Data()) }
+        queue.asyncAfter(deadline: .now() + dial) { self.read(line, Data()) }
     }
 
     private func read(_ line: Line, _ old: Data) {
@@ -136,6 +146,7 @@ private final class LineServer: @unchecked Sendable {
         let path = first.count > 1 ? first[1] : ""
         if path.hasPrefix("/api/events") {
             line.streaming = true
+            hellos += 1
             write(line, Data("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\n\r\n".utf8))
             let whole = json(["state": state, "sida": page]) as NSData
             event("hello", ["paket": ((try? whole.compressed(using: .zlib)) as Data?)?.base64EncodedString() ?? ""], to: line)
@@ -224,14 +235,14 @@ final class LineTests: XCTestCase {
     private var server: LineServer!
     private var store: Store!
 
-    private func begin(lag: Double = 0.02, rate: Double = 1_000_000, rows: Int = 2, holding: Bool = false) async throws {
+    private func begin(lag: Double = 0.02, rate: Double = 1_000_000, dial: Double? = nil, rows: Int = 2, holding: Bool = false) async throws {
         let rules = Bundle.main.object(forInfoDictionaryKey: "NSAppTransportSecurity") as? [String: Any]
         try XCTSkipUnless(rules?["NSAllowsLocalNetworking"] as? Bool == true, "Bara provbygget får prata http med den egna datorn.")
-        server = LineServer(lag: lag, rate: rate, rows: rows)
+        server = LineServer(lag: lag, rate: rate, dial: dial, rows: rows)
         try server.open()
         server.hold(holding)
         store = Store(backend: Server(base: try XCTUnwrap(URL(string: "http://localhost:\(server.port)")), token: "prov"), shelf: nil)
-        if !holding { try await wait("samtalet syns", 15, under: 5) { (self.store.list?.count ?? 0) >= rows } }
+        if !holding { try await wait("samtalet syns", 30, under: 5 + lag * 8) { (self.store.list?.count ?? 0) >= rows } }
     }
 
     override func tearDown() async throws {
@@ -321,12 +332,38 @@ final class LineTests: XCTestCase {
         once("När går bussen?")
     }
 
+    /// Tre sekunder fram och tillbaka är plågsamt men inte trasigt. Då ska appen vänta och inte börja om.
+    /// På riktigt åker allt på en lina som redan är uppe, så här kostar en ny ingenting.
+    func testVerySlowIsNotDead() async throws {
+        try await begin(lag: 1.5, rate: 12_000, dial: 0)
+        let before = server.greetings
+        store.ready()
+        write("När går bussen?")
+        try await wait("hela svaret", 60, under: 20) { answered }
+        XCTAssertEqual(server.greetings, before, "Linan ska inte startas om")
+        XCTAssertFalse(store.offline)
+        once("När går bussen?")
+    }
+
     /// Linan ser hel ut men är död, som efter en stund med dålig täckning.
     func testDeadLineWhenWriting() async throws {
         try await begin()
-        server.kill()
+        server.kill(for: 3)
         write("När går bussen?")
-        try await wait("framme på en ny lina", 100, under: 16) { store.outbox.isEmpty }
+        try await wait("framme på en ny lina", 100, under: 14) { store.outbox.isEmpty }
+        try await wait("hela svaret", 60, under: 8) { answered }
+        once("När går bussen?")
+    }
+
+    /// Redan första bokstaven märker att linan är död. Då är en ny ofta uppe innan man har skrivit klart.
+    func testDeadLineWhileTyping() async throws {
+        try await begin()
+        server.kill(for: 3)
+        store.draft.text = "När"
+        store.ready()
+        try await Task.sleep(for: .seconds(4))
+        write("När går bussen?")
+        try await wait("framme på en ny lina", 100, under: 6) { store.outbox.isEmpty }
         try await wait("hela svaret", 60, under: 8) { answered }
         once("När går bussen?")
     }
