@@ -39,14 +39,6 @@ enum Sun {
         let minutes = (Int((hours * 60).rounded()) + 1440) % 1440
         return String(format: "%02d:%02d", minutes / 60, minutes % 60)
     }
-
-    /// Hur mycket längre eller kortare dagen är om en vecka.
-    static func change(_ now: Day, _ later: Day) -> String? {
-        guard case .normal(let up, let down) = now, case .normal(let nextUp, let nextDown) = later else { return nil }
-        let minutes = Int((((nextDown - nextUp) - (down - up)) * 60).rounded())
-        if minutes == 0 { return "Lika lång dag om en vecka" }
-        return "\(abs(minutes)) min \(minutes > 0 ? "längre" : "kortare") om en vecka"
-    }
 }
 
 /// Orten som solen räknas för. Sparas bara i den här telefonen.
@@ -130,15 +122,6 @@ struct MorningPage: View {
                 ForEach(Array(points.enumerated()), id: \.offset) { index, point in
                     row(point).modifier(Rise(out: out, step: index + 2))
                 }
-                if let night = message.data.night {
-                    Text(DocText.tight(night))
-                        .font(Look.sans(14.5, relativeTo: .subheadline))
-                        .foregroundStyle(Look.muted)
-                        .padding(.top, 13)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .overlay(alignment: .top) { rule }
-                        .modifier(Rise(out: out, step: points.count + 2))
-                }
             }
             .padding(.top, 14)
         }
@@ -164,6 +147,13 @@ struct MorningPage: View {
                 .buttonStyle(Press(scale: 0.985))
                 .accessibilityElement(children: .combine)
                 .accessibilityValue(thread.needs ? thread.ask : "")
+        } else if let doc = point.docId, store.docs[doc] != nil {
+            Button {
+                Haptics.tap()
+                store.open(doc: doc)
+            } label: { line(point, waits: false, opens: true) }
+                .buttonStyle(Press(scale: 0.985))
+                .accessibilityElement(children: .combine)
         } else {
             line(point, waits: false, opens: false).accessibilityElement(children: .combine)
         }
@@ -212,7 +202,7 @@ struct Rise: ViewModifier {
     }
 }
 
-/// Dagens ljusa timmar som en båge, med solen där den är just nu.
+/// Dagen som en båge från uppgång till nedgång, med solen där den är just nu. Natten syns inte.
 private struct SunLine: View {
     let store: Store
     let at: Double
@@ -226,15 +216,20 @@ private struct SunLine: View {
             let day: Sun.Day = Sun.day(date, lat: place.lat, lon: place.lon)
             switch day {
             case .normal(let up, let down):
-                let week: Date = Calendar.current.date(byAdding: .day, value: 7, to: date) ?? date
-                let later: Sun.Day = Sun.day(week, lat: place.lat, lon: place.lon)
                 VStack(spacing: 5) {
                     TimelineView(.everyMinute) { time in
                         SunCurve(up: up, down: down, now: Self.hour(time.date, on: date), travel: out ? 1 : 0)
-                            .frame(height: 58)
+                            .frame(height: 50)
                             .animation(calm ? nil : .easeInOut(duration: 1.1).delay(0.15), value: out)
                     }
-                    times(up: "Upp " + Sun.clock(up), down: "Ner " + Sun.clock(down), change: Sun.change(day, later))
+                    HStack {
+                        Text("Upp " + Sun.clock(up))
+                        Spacer(minLength: 4)
+                        Text("Ner " + Sun.clock(down))
+                    }
+                    .font(Look.sans(13.5, relativeTo: .footnote))
+                    .monospacedDigit()
+                    .foregroundStyle(Look.muted)
                 }
                 .accessibilityElement(children: .combine)
             case .dark: note("Solen går inte upp i dag.")
@@ -250,31 +245,6 @@ private struct SunLine: View {
             }
             .buttonStyle(.plain)
         }
-    }
-
-    /// På en rad när det får plats, annars med skillnaden under.
-    private func times(up: String, down: String, change: String?) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                Text(up)
-                Spacer(minLength: 4)
-                if let change { Text(change) }
-                Spacer(minLength: 4)
-                Text(down)
-            }
-            .lineLimit(1)
-            VStack(spacing: 4) {
-                HStack {
-                    Text(up)
-                    Spacer(minLength: 4)
-                    Text(down)
-                }
-                if let change { Text(change) }
-            }
-        }
-        .font(Look.sans(13.5, relativeTo: .footnote))
-        .monospacedDigit()
-        .foregroundStyle(Look.muted)
     }
 
     private func note(_ text: String) -> some View {
@@ -300,40 +270,35 @@ private struct SunCurve: View, Animatable {
         set { travel = newValue }
     }
 
-    private var from: Double { up - 3.5 }
-    private var to: Double { down + 3.5 }
-
     var body: some View {
         Canvas { context, area in
-            let ground: Double = 42
             let floor = Path { path in
-                path.move(to: CGPoint(x: 0, y: ground))
-                path.addLine(to: CGPoint(x: area.width, y: ground))
+                path.move(to: CGPoint(x: 0, y: Self.ground))
+                path.addLine(to: CGPoint(x: area.width, y: Self.ground))
             }
             context.stroke(floor, with: .color(Look.faint.opacity(0.7)), style: StrokeStyle(lineWidth: 1, lineCap: .round, dash: [1, 5]))
-            context.stroke(arc(from, to, area.width), with: .color(Look.line), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
-            context.stroke(arc(up, down, area.width), with: .color(Look.accent.opacity(0.42)), style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+            context.stroke(arc(0, 1, area.width), with: .color(Look.accent.opacity(0.36)), style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
             guard let now else { return }
-            let goal: Double = min(to, max(from, now))
-            let sun: Double = from + (goal - from) * travel
-            if sun > up {
-                context.stroke(arc(up, min(sun, down), area.width), with: .color(Look.accent), style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
+            let goal: Double = min(1, max(0, (now - up) / max(0.1, down - up)))
+            let sun: Double = goal * travel
+            if sun > 0.002 {
+                context.stroke(arc(0, sun, area.width), with: .color(Look.accent), style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
             }
+            // Före uppgången och efter nedgången tittar solen bara upp till hälften.
+            var air = context
+            air.clip(to: Path(CGRect(x: 0, y: 0, width: area.width, height: Self.ground)))
             let spot: CGPoint = point(sun, area.width)
-            context.fill(Path(ellipseIn: CGRect(x: spot.x - 8, y: spot.y - 8, width: 16, height: 16)), with: .color(Look.page))
-            context.fill(Path(ellipseIn: CGRect(x: spot.x - 6, y: spot.y - 6, width: 12, height: 12)), with: .color(Look.accent))
+            air.fill(Path(ellipseIn: CGRect(x: spot.x - 9.5, y: spot.y - 9.5, width: 19, height: 19)), with: .color(Look.page))
+            air.fill(Path(ellipseIn: CGRect(x: spot.x - 7.5, y: spot.y - 7.5, width: 15, height: 15)), with: .color(Look.accent))
         }
         .accessibilityHidden(true)
     }
 
-    private func point(_ hour: Double, _ width: Double) -> CGPoint {
-        let middle: Double = (up + down) / 2
-        let half: Double = max(0.1, (down - up) / 2)
-        let angle: Double = min(Double.pi, max(-Double.pi, (hour - middle) / half * Double.pi / 2))
-        let lift: Double = cos(angle) * 33
-        let x: Double = 8 + (hour - from) / (to - from) * (width - 16)
-        // Under horisonten är bågen flackare.
-        return CGPoint(x: x, y: 42 - (lift > 0 ? lift : lift * 0.34))
+    private static let ground: Double = 47
+
+    /// `part` går från 0 vid uppgången till 1 vid nedgången.
+    private func point(_ part: Double, _ width: Double) -> CGPoint {
+        CGPoint(x: 10 + part * (width - 20), y: Self.ground - sin(part * Double.pi) * 36)
     }
 
     private func arc(_ a: Double, _ b: Double, _ width: Double) -> Path {

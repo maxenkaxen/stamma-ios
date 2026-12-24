@@ -51,9 +51,8 @@ final class Demo: Backend {
         morning.points = [
             .init(title: "Fredag", text: "Det finns ett bord för fyra klockan 19. Säg ja, så bokar jag.", threadId: "bord"),
             .init(title: "Cykeln", text: "Vera bjuder 3 800 kr. Svaret är skrivet och väntar på dig.", threadId: "cykel"),
-            .init(title: "Rom", text: "Planen är klar och landar 1 200 kr under budget.", threadId: "rom"),
+            .init(title: "Rom", text: "Planen är klar och landar 1 200 kr under budget.", docId: "rom.plan"),
         ]
-        morning.night = "I natt skrev jag klart talet till farmor."
         add("allt", .brief, "God morgon, Kim. Tre saker i dag: bordet på fredag, cykeln och Rom.", morning, at: now - 4 * minute)
         var idea = MessageData()
         idea.why = "Ni blir sex personer på torsdag. Jag kan göra en meny och en inköpslista."

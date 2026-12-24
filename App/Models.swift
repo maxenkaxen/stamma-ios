@@ -31,6 +31,7 @@ struct MessageData: Codable, Equatable {
         let title: String
         let text: String
         var threadId: String?
+        var docId: String?
     }
 
     var images: [String]?
@@ -66,7 +67,6 @@ struct MessageData: Codable, Equatable {
     var hello: String?
     var lead: String?
     var points: [Point]?
-    var night: String?
     /// Sagt i ett samtal. Alla rader i samma samtal har samma märke.
     var samtal: String?
     /// Rutinen ringer upp i stället för att skriva.

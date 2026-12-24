@@ -468,19 +468,22 @@ import XCTest
         XCTAssert(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
     }
 
-    func testTapAbovePlaces() {
-        for part in ["inget", "streck", "punkt", "streck,punkt", "lasare", "fas", "storlek", "streck,punkt,lasare,fas,storlek", "vanligt", "vanligt,streck,punkt"] {
+    func testFocusParts() {
+        var found: [String] = []
+        for part in ["inget", "ledtext", "ordning", "glas", "tittar", "indrag", "ledtext,ordning,glas,tittar,indrag"] {
             app.launchArguments = ["-demo", "-utan", part]
             app.launch()
             let field = app.descendants(matching: .any).matching(identifier: "skriv").firstMatch
-            let keys = app.keyboards.firstMatch
             _ = field.waitForExistence(timeout: 20)
+            let before = Int(field.frame.width)
             field.tap()
-            let up = keys.waitForExistence(timeout: 6)
+            _ = app.keyboards.firstMatch.waitForExistence(timeout: 6)
             sleep(1)
+            let after = Int(field.frame.width)
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.985, dy: 0.30)).tap()
-            NSLog("FELSÖK tryck utan %@ tangentbord före: %d åkte ner: %d", part, up ? 1 : 0, keys.waitForNonExistence(timeout: 3) ? 1 : 0)
+            found.append("\(part): \(before) till \(after), ner \(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))")
         }
+        NSLog("FELSÖK fokus %@", found.joined(separator: " / "))
     }
 
     func testMenuOpensAndSwitchesThread() {

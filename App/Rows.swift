@@ -248,7 +248,7 @@ struct Bubble: View {
                         let corner: CGPoint = dot.finger == nil ? .zero : area.frame(in: .global).origin
                         PullDot(full: dot.full, home: CGPoint(x: corner.x + home.x, y: corner.y + home.y), finger: dot.finger)
                             .contentShape(.circle)
-                            .modifier(TrialFinger(name: "punkt", finger: FingerDrag(kind: .hold, moved: dot.moved, ended: dot.ended)))
+                            .gesture(FingerDrag(kind: .hold, moved: dot.moved, ended: dot.ended))
                             .position(home)
                             .accessibilityHidden(true)
                     }
@@ -427,7 +427,7 @@ private struct TextRow: View {
                 Haptics.hold()
                 held = HeldBubble(message: seen, frame: frame.value)
             } onPressingChanged: { pressed = $0 }
-            .modifier(TrialFinger(name: "streck", finger: stroke))
+            .gesture(stroke)
             .animation(Look.spring, value: writing)
             .frame(maxWidth: 312, alignment: message.mine ? .trailing : .leading)
             .accessibilityAction(named: "Fler val") {

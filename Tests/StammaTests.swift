@@ -409,7 +409,6 @@ final class MorningPageTests: XCTestCase {
         XCTAssertEqual(set, 20.7, accuracy: 0.2)
         XCTAssertEqual(Sun.clock(8.999), "09:00")
         XCTAssertEqual(Sun.clock(24.5), "00:30")
-        XCTAssertEqual(Sun.change(.normal(up: 8, down: 15), .normal(up: 7.95, down: 15.05)), "6 min längre om en vecka")
     }
 
     func testPlace() {
@@ -421,10 +420,11 @@ final class MorningPageTests: XCTestCase {
     }
 
     func testBriefFromServer() throws {
-        let json = #"{"id":"a","threadId":"allt","role":"ai","kind":"brief","at":1,"text":"God morgon, Kim.","data":{"hello":"God morgon, Kim","points":[{"title":"Fredag","text":"Bordet väntar.","threadId":"b"},{"title":"Lunch","text":"Klockan 12."}],"night":"Talet är klart."},"state":null,"reaction":null,"streaming":false}"#
+        let json = #"{"id":"a","threadId":"allt","role":"ai","kind":"brief","at":1,"text":"God morgon, Kim.","data":{"hello":"God morgon, Kim","points":[{"title":"Fredag","text":"Bordet väntar.","threadId":"b"},{"title":"Lunch","text":"Klockan 12.","docId":"allt.mat"}]},"state":null,"reaction":null,"streaming":false}"#
         let message = try JSONDecoder().decode(Message.self, from: Data(json.utf8))
         XCTAssertEqual(message.sort, .brief)
         XCTAssertEqual(message.data.points?.map(\.threadId), ["b", nil])
+        XCTAssertEqual(message.data.points?.map(\.docId), [nil, "allt.mat"])
     }
 
     func testAskFallsBack() {

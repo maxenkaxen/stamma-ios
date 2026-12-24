@@ -42,7 +42,7 @@ struct RootView: View {
         .fullScreenCover(isPresented: $store.talking) { TalkView(store: store) }
         .modifier(Showing(store: store))
         .modifier(Interpreting(store: store))
-        .modifier(Looking(store: store))
+        .modifier(TrialLooking(store: store))
         .modifier(Calling(store: store))
     }
 
@@ -233,11 +233,9 @@ private struct ChatList: View {
     /// Man har börjat bläddra själv. Då flyttas inget åt en.
     @State private var touched = false
 
-    @ViewBuilder var body: some View {
-        if Trial.off("lasare") { list(nil) } else { ScrollViewReader { list($0) } }
-    }
+    var body: some View { ScrollViewReader { list($0) } }
 
-    private func list(_ reader: ScrollViewProxy?) -> some View {
+    private func list(_ reader: ScrollViewProxy) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if whole, store.hasOlder.contains(store.at) { olderButton }
@@ -253,12 +251,12 @@ private struct ChatList: View {
         }
         .defaultScrollAnchor(.bottom)
         // Medan man läser en sida får den växa neråt utan att texten flyttar sig.
-        .modifier(TrialSize(anchor: morning == nil ? .bottom : .top))
+        .defaultScrollAnchor(morning == nil ? .bottom : .top, for: .sizeChanges)
         .scrollPosition($place)
-        .modifier(TrialPhase { touched = true })
+        .onScrollPhaseChange { _, now in if now == .interacting { touched = true } }
         .scrollDismissesKeyboard(.interactively)
         // Samtidigt med annat, så att länkar, kort och knappar fungerar som vanligt.
-        .modifier(TrialTap { store.tappedAway += 1 })
+        .simultaneousGesture(TapGesture().onEnded { store.tappedAway += 1 })
         .scrollIndicators(.hidden)
         .onScrollGeometryChange(for: Bool.self) { area in
             area.contentSize.height - area.visibleRect.maxY > 320
@@ -294,7 +292,7 @@ private struct ChatList: View {
     }
 
     /// Bilderna får sin höjd först när de har kommit. Tills dess hålls sidan kvar vid rubriken.
-    private func read(_ reader: ScrollViewProxy?) {
+    private func read(_ reader: ScrollViewProxy) {
         guard let page = morning, !touched else { return }
         place.scrollTo(id: page, anchor: .top)
         Task {
@@ -302,7 +300,7 @@ private struct ChatList: View {
             for wait in [30, 60, 200, 400, 700] {
                 try? await Task.sleep(for: .milliseconds(wait))
                 guard morning == page, !touched else { return }
-                reader?.scrollTo(page, anchor: .top)
+                reader.scrollTo(page, anchor: .top)
             }
         }
     }
@@ -549,7 +547,7 @@ private struct Banner: View {
     }
 }
 
-/// Tillfälligt: vad i listan som tar trycket.
+/// Tillfälligt: vad som gör att fältet inte vet att man skriver i det.
 enum Trial {
     static let list: Set<String> = {
         let words = ProcessInfo.processInfo.arguments
@@ -559,54 +557,15 @@ enum Trial {
     static func off(_ name: String) -> Bool { list.contains(name) }
 }
 
-struct TrialSize: ViewModifier {
-    let anchor: UnitPoint
+struct TrialGlass: ViewModifier {
     func body(content: Content) -> some View {
-        if Trial.off("storlek") { content } else { content.defaultScrollAnchor(anchor, for: .sizeChanges) }
+        if Trial.off("glas") { content } else { content.glassEffect(.regular, in: .rect(cornerRadius: 26)) }
     }
 }
 
-struct TrialPhase: ViewModifier {
-    let done: () -> Void
+struct TrialLooking: ViewModifier {
+    let store: Store
     func body(content: Content) -> some View {
-        if Trial.off("fas") { content } else { content.onScrollPhaseChange { _, now in if now == .interacting { done() } } }
-    }
-}
-
-struct TrialTap: ViewModifier {
-    let done: () -> Void
-    func body(content: Content) -> some View {
-        if Trial.off("vanligt") { content.gesture(TapAway(done: done)) } else { content.simultaneousGesture(TapGesture().onEnded { done() }) }
-    }
-}
-
-struct TrialFinger: ViewModifier {
-    let name: String
-    let finger: FingerDrag
-    func body(content: Content) -> some View {
-        if Trial.off(name) { content } else { content.gesture(finger) }
-    }
-}
-
-/// Ett tryck var som helst i listan. Det tar inget från knapparna, korten och länkarna under fingret.
-struct TapAway: UIGestureRecognizerRepresentable {
-    let done: () -> Void
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
-    }
-
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
-
-    func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer {
-        let tap = UITapGestureRecognizer()
-        tap.cancelsTouchesInView = false
-        tap.delaysTouchesEnded = false
-        tap.delegate = context.coordinator
-        return tap
-    }
-
-    func handleUIGestureRecognizerAction(_ recognizer: UITapGestureRecognizer, context: Context) {
-        if recognizer.state == .ended { done() }
+        if Trial.off("tittar") { content } else { content.modifier(Looking(store: store)) }
     }
 }
