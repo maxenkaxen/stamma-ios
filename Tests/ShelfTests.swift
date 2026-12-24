@@ -353,6 +353,28 @@ final class ShelfTests: XCTestCase {
         XCTAssertEqual(store.outbox.first?.telefon, "Svar på: Andra frågan om packlistan?")
     }
 
+    /// Telefonen släcks mitt i sitt eget svar. Tänds den igen utan nät ska svaret börja om.
+    func testPhoneAnswerStartsAgainAfterSleep() async throws {
+        let server = FakeServer()
+        try await readOnce(server)
+        server.drop()
+        let store = Store(backend: server, shelf: shelf)
+        defer { store.sleep() }
+        var rounds = 0
+        store.mind = { _, _, _ in
+            rounds += 1
+            if rounds == 1 { try? await Task.sleep(for: .seconds(30)) }
+            return Task.isCancelled ? nil : "Klockan sju"
+        }
+        store.go("a")
+        store.draft.text = "Vad står det om bussen i morgon?"
+        store.send()
+        try await until("svaret börjar") { rounds == 1 }
+        store.sleep()
+        store.wake()
+        try await until("svaret börjar om") { store.outbox.first?.telefon == "Klockan sju" }
+    }
+
     /// Biljetten ligger kvar bland papperen även när raden har blivit för gammal för att sparas.
     func testPapersOutliveTheirRows() async throws {
         let server = FakeServer()

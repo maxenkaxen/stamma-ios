@@ -358,7 +358,7 @@ final class LineTests: XCTestCase {
     /// Redan första bokstaven märker att linan är död. Då är en ny ofta uppe innan man har skrivit klart.
     func testDeadLineWhileTyping() async throws {
         try await begin()
-        server.kill(for: 3)
+        server.kill(for: 5)
         store.draft.text = "När"
         store.ready()
         try await Task.sleep(for: .seconds(4))

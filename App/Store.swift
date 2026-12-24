@@ -641,7 +641,7 @@ final class Store {
             let away = Date().timeIntervalSince(left)
             if away > 20 * 60 { greet() }
             // iOS stänger linjen när appen sover.
-            if away > 15, !isDemo { Server.renew() }
+            if away > 15, !isDemo { renew() }
         }
         left = nil
         follow()
@@ -701,10 +701,14 @@ final class Store {
                     // Det som ändras medan hälsningen är på väg har företräde framför den.
                     guard let base = self?.base else { return }
                     let events = try await backend.events(in: thread)
+                    guard !Task.isCancelled else { return }
+                    // Servern svarar. På en långsam lina kan hälsningen ändå dröja, men nätet är inte borta.
+                    self?.contact(true)
                     let began = Date()
                     for try await event in events {
                         guard !Task.isCancelled else { return }
                         if tries > 0, Date().timeIntervalSince(began) > 5 { tries = 0 }
+                        self?.linked = true
                         self?.contact(true)
                         self?.take(event, base)
                     }
@@ -714,8 +718,9 @@ final class Store {
                     return
                 } catch {}
                 guard !Task.isCancelled else { return }
+                self?.linked = false
                 self?.contact(false)
-                if backend is Server { Server.renew() }
+                if backend is Server { self?.renew() }
                 let pause = pauses[min(tries, pauses.count - 1)]
                 tries += 1
                 if pause > 0 { do { try await Task.sleep(for: .seconds(pause)) } catch { return } }
@@ -735,16 +740,21 @@ final class Store {
         restart()
     }
 
-    /// Börjar på en ny lina. Texten som var på väg på den gamla skickas om, och servern tar bara emot den en gång.
     private func restart() {
         restarted = Date()
-        Server.renew()
-        if let row = outbox.first(where: { $0.id == sending }), row.draft.attached == 0 { stopSending(row.id) }
+        renew()
         follow()
     }
 
+    /// Byter till en ny lina. Texten som var på väg på den gamla skickas om, och servern tar bara emot den en gång.
+    private func renew() {
+        Server.renew()
+        guard let row = outbox.first(where: { $0.id == sending }), row.draft.attached == 0 else { return }
+        stopSending(row.id)
+        deliverLater(row)
+    }
+
     private func contact(_ on: Bool) {
-        linked = on
         guard on else { return doubt(2) }
         offlineTimer?.cancel()
         offlineTimer = nil
@@ -756,12 +766,12 @@ final class Store {
     /// Har linan inte svarat om så här många sekunder räknas nätet som borta. Den tidigaste tiden gäller.
     private func doubt(_ seconds: Double) {
         let until = Date().addingTimeInterval(seconds)
-        guard !offline, offlineTimer == nil || until < doubted else { return }
+        guard offlineTimer == nil || until < doubted else { return }
         doubted = until
         offlineTimer?.cancel()
         offlineTimer = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             self.answersHere = self.isDemo || PhoneMind.status == .ready
             self.offline = true
             self.answerHere()
@@ -1536,7 +1546,7 @@ final class Store {
         guard active else { return }
         retries[item.id] = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(min(30, 1.5 * pow(1.8, Double(item.tries))))) } catch { return }
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             self.retries[item.id] = nil
             self.deliver()
         }
@@ -1582,7 +1592,8 @@ final class Store {
                 }
                 outbox[index].tries = min(30, item.tries + 1)
                 guard active else { return }
-                if case ServerError.unreachable = error { stale(asked) }
+                // En bild får aldrig börja om linan. Då skulle den kunna skickas om och om igen.
+                if item.draft.attached == 0, case ServerError.unreachable = error { stale(asked) }
                 deliverLater(outbox[index])
             }
         }
