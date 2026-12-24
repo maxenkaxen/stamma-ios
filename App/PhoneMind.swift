@@ -105,6 +105,11 @@ struct Stock: Sendable {
     var cards: [HandCard] = []
     var flights: [Flight] = []
     var spends: [Spend] = []
+    /// Landet man är i, och dit flygen går.
+    private var lands: [Land] {
+        let zones = [TimeZone.current.identifier] + flights.filter { $0.landar > now - 40 * 86_400_000 }.map(\.till.zon)
+        return Land.all.filter { land in !land.zones.allSatisfy { !zones.contains($0) } }
+    }
     var routines: [Routine] = []
     var slots: [CalendarLink.Slot] = []
     var rates: Rates?
@@ -120,10 +125,20 @@ struct Stock: Sendable {
     func notes(for question: String) -> [Recall.Note] {
         let found = Recall.pick(question, from: all, now: now)
         var first = sums(in: question).map { Recall.Note("Omräknat: " + $0, sure: true) }
+        first += wording(in: question).map { Recall.Note($0, sure: true) }
         if !Self.soon.isDisjoint(with: Recall.terms(question)) {
             first += slots.filter { $0.end > now && $0.start < now + 48 * 3_600_000 }.prefix(6).map { Recall.Note(Self.line($0), sure: true) }
         }
         return first + found.filter { note in !first.contains { $0.text == note.text } }
+    }
+
+    /// "Hur säger man tack?" Orden är så vanliga att sökningen annars hoppar över dem.
+    private func wording(in question: String) -> [String] {
+        let words = Set(Recall.plain(question))
+        guard !words.isDisjoint(with: ["sager", "saga", "heter", "oversatt"]) else { return [] }
+        return lands.flatMap { land in
+            land.phrases.filter { words.isSuperset(of: Recall.plain($0.mean)) }.map { land.words($0) }
+        }
     }
 
     /// Belopp i frågan räknas om på riktigt. Språkmodellen är dålig på siffror.
@@ -154,6 +169,7 @@ struct Stock: Sendable {
         }
         for flight in flights { list.append(.init(Self.line(flight), weight: 1.5)) }
         if !spends.isEmpty { list.append(.init(Self.line(Purse(spends)), weight: 1.4)) }
+        list += lands.flatMap(\.notes)
         for slot in slots { list.append(.init(Self.line(slot), weight: 1.3)) }
         for doc in docs {
             for piece in Recall.pieces(doc.text) { list.append(.init(doc.title + ", " + piece, at: doc.updatedAt, weight: 1.15)) }
@@ -250,6 +266,8 @@ enum Recall {
         ["pris", "priset", "kostar", "kostade", "kostnad", "budget", "betala", "betalat"],
         ["lakare", "sjukhus", "apotek", "forsakring", "forsakringen", "larmcentral"],
         ["passet", "visum", "visumet"],
+        ["nodnummer", "nodnumret", "larmnummer", "ambulans", "ambulansen", "polis", "polisen", "brand", "brandkaren", "112"],
+        ["ambassad", "ambassaden", "konsulat", "konsulatet"],
         ["mat", "ata", "restaurang", "middag", "lunch", "frukost"],
     ]
 
@@ -262,7 +280,7 @@ enum Recall {
         }
     }
 
-    private static func plain(_ text: String) -> [String] {
+    fileprivate static func plain(_ text: String) -> [String] {
         let flat = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).lowercased().replacingOccurrences(of: "đ", with: "d")
         return flat.split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }

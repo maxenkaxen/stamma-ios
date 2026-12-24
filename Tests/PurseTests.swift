@@ -69,6 +69,17 @@ final class PurseTests: XCTestCase {
         XCTAssertTrue(best.text.contains("220 kr"), best.text)
     }
 
+    /// Nödnummer och de vanligaste orden finns i telefonen, för landet man är på väg till.
+    func testPhoneKnowsTheCountryWithoutNetwork() throws {
+        var stock = Stock(name: "Kim")
+        stock.flights = [Flight(id: "ut", fran: .init(kod: "ARN", ort: "Stockholm", zon: "Europe/Stockholm"), till: .init(kod: "HAN", ort: "Hanoi", zon: "Asia/Ho_Chi_Minh"),
+                                lyfter: Clock.now - 5 * 3_600_000, landar: Clock.now - 3_600_000)]
+        for (question, answer) in [("Vad är nödnumret till ambulansen i Vietnam?", "ambulans 115"), ("Hur säger man tack i Vietnam?", "Cảm ơn"), ("Vad har ambassaden för telefon?", "+84 24 372 604 00")] { // hemlighetskoll:ok ambassadens växel
+            let found = stock.notes(for: question).prefix(4).map(\.text)
+            XCTAssertTrue(found.contains { $0.contains(answer) }, question + " gav " + found.joined(separator: " | "))
+        }
+    }
+
     // MARK: Framme
 
     private let hour = 3_600_000.0

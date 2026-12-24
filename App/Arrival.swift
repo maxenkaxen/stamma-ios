@@ -29,6 +29,19 @@ struct Land {
              embassy: ("Ambassaden i Hanoi", "+84 24 372 604 00")), // hemlighetskoll:ok ambassadens växel
         Land(name: "Thailand", zones: ["Asia/Bangkok"], tongue: "th-TH", police: "191", fire: "199", ambulance: "1669"),
     ]
+    /// Det Duet kan svara med utan nät.
+    var notes: [Recall.Note] {
+        var list: [Recall.Note] = [.init("Nödnummer i \(name): polis \(police), brand \(fire), ambulans \(ambulance). UD-jouren svarar svenskar dygnet runt på \(Self.duty).", weight: 1.4)]
+        if let embassy { list.append(.init("\(embassy.name) har telefon \(embassy.number).", weight: 1.3)) }
+        for phrase in phrases { list.append(.init(words(phrase), weight: 1.3)) }
+        return list
+    }
+
+    func words(_ phrase: (own: String, mean: String)) -> String {
+        let mean = phrase.mean.trimmingCharacters(in: .punctuationCharacters)
+        return "\(mean) heter \(phrase.own) på språket i \(name)."
+    }
+
     static func of(_ zone: String) -> Land? { all.first { $0.zones.contains(zone) } }
 
     /// UD-jouren svarar dygnet runt när en svensk är i akut nöd utomlands.
