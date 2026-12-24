@@ -1227,7 +1227,7 @@ final class Store {
         messages[thread, default: []].append(message)
         sent += 1
         // Efter en sökträff långt bak ska samtalet tillbaka till nu, annars syns aldrig svaret.
-        if parted.contains(thread) { Task { if thread == at { await catchUp() } } }
+        if parted.contains(thread) { Task { if thread == self.at { await catchUp() } } }
         if !isDemo { LocalAlerts.prepare() }
         return item
     }
