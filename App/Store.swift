@@ -497,7 +497,11 @@ final class Store {
         defer { restoring = false }
         if !isDemo {
             if keeping { shelf?.forgetKnown() } else { shelf?.clear() }
-            if keeping { Common.write(nil as [ThreadTag]?, ThreadTag.file) } else { Common.clear() }
+            if keeping {
+                Common.write(nil as [ThreadTag]?, ThreadTag.file)
+                Common.write(nil as TripNow?, TripNow.file)
+            } else { Common.clear() }
+            sharedTrip = nil
             PictureShelf.clear()
             Sketch.clear()
             Keychain.save(nil)
@@ -633,6 +637,7 @@ final class Store {
         follow()
         seen()
         followFlights()
+        shareTrip()
         arrive()
         if !isDemo { LockScreen.shared.clearAnswered() }
         resetRetries()
@@ -821,6 +826,7 @@ final class Store {
         if let kurser = state.kurser { rates = kurser }
         if old.flights == flights, let flyg = state.flyg { put(flyg.items) }
         if old.spends == spends, let kassa = state.kassa { spends = kassa.items }
+        shareTrip()
         settleUp()
         take(old.renewal == renewal ? state.fornyelse : nil)
         state.fickdokument?.forEach { take($0) }
@@ -1025,7 +1031,9 @@ final class Store {
         case "fickan": if let list = event.fickan { pocket = list }
         case "kort": if let list = event.kort { cards = list }
         case "flyg": if let list = event.flyg { put(list.items) }
-        case "kassa": if let list = event.kassa { spends = list.items }
+        case "kassa":
+            if let list = event.kassa { spends = list.items }
+            shareTrip()
         case "kurser": if let latest = event.kurser { rates = latest }
         case "fornyelse": if let latest = event.fornyelse { take(latest) }
         case "dator": if let machine = event.dator { put(machine) }
@@ -1931,6 +1939,23 @@ final class Store {
     // MARK: Framme
 
     @ObservationIgnored private var arriving: Task<Void, Never>?
+    @ObservationIgnored private var sharedTrip: TripNow?
+
+    /// Widgeten om resan läser det här, även när nätet är borta.
+    private func shareTrip() {
+        guard !isDemo, paired else { return }
+        let away = TimeZone.current.identifier != TripNow.home
+        let last = Arrival.stamps.last
+        let recent = Clock.now - 3 * 86_400_000
+        let trip = TripNow(flights: flights.filter { $0.landar > Clock.now - 60 * 86_400_000 }, costs: purse.filter { $0.at > recent }.map { .init(at: $0.at, sek: $0.sek ?? 0) },
+                           spot: away ? last.map { .init(city: $0.city, zone: $0.zone, at: $0.at) } : nil)
+        guard trip != sharedTrip else { return }
+        sharedTrip = trip
+        if trip != Common.read(TripNow.self, TripNow.file) {
+            Common.write(trip, TripNow.file)
+            WidgetCenter.shared.reloadTimelines(ofKind: "se.stamma.resan")
+        }
+    }
 
     /// Första gången appen öppnas efter landningen faller stämpeln. Gör man något annat just då väntar den till nästa gång.
     private func arrive() {
@@ -1941,6 +1966,7 @@ final class Store {
             guard let self, self.active, self.paired, self.extra == nil, self.sheet == nil, self.watching == nil, !self.away, !self.talking, !self.island, !Phone.shared.live,
                   self.draft.empty, let arrived = Arrival.due(zone: TimeZone.current.identifier, flights: self.flights, stamps: Arrival.stamps) else { return }
             Arrival.stamps.append(arrived)
+            self.shareTrip()
             self.show(.arrival(arrived, fresh: true))
         }
     }
@@ -1972,6 +1998,7 @@ final class Store {
         unpaid.removeAll { $0.id == one.id }
         unpaid.append(one)
         keepMine()
+        shareTrip()
         settleUp()
     }
 
@@ -1991,6 +2018,7 @@ final class Store {
                 let list = try await backend.purse(one)
                 guard current == session, !Task.isCancelled else { return }
                 spends = list
+                shareTrip()
             } catch {
                 guard current == session, !Task.isCancelled else { return }
                 if case ServerError.login = error { return lostLogin() }
@@ -2044,6 +2072,7 @@ final class Store {
 
     private func put(_ list: [Flight]) {
         flights = list.sorted { $0.lyfter < $1.lyfter }
+        shareTrip()
         followFlights()
     }
 
