@@ -8,6 +8,8 @@ import struct
 import sys
 
 ROWS = 341
+# Apples avkodare slutar efter 768 kB i samma block, så blocken är små.
+BLOCK = 1 << 16
 
 
 # MARK: LZFSE. Läser Apples block och skriver egna i den enklare varianten LZVN.
@@ -175,7 +177,7 @@ def unpack(data):
             raise ValueError('okänt block ' + repr(magic))
 
 
-def pack(data, row):
+def pack(data, row, most=BLOCK):
     """En ikon är stora lugna ytor: samma som bildpunkten före eller raden ovanför räcker långt."""
     import numpy as np
     raw = np.frombuffer(data, np.uint8)
@@ -187,7 +189,7 @@ def pack(data, row):
         breaks = np.append(np.flatnonzero(~same), size)
         return breaks[np.searchsorted(breaks, np.arange(size))] - np.arange(size)
     near, above = runs(4), runs(row)
-    out, i, start, far = bytearray(), 0, 0, 0
+    out = bytearray()
 
     def literals(a, b):
         while a < b:
@@ -195,26 +197,32 @@ def pack(data, row):
             out.extend(bytes([0xe0, n - 16]) if n > 15 else bytes([0xe0 | n]))
             out.extend(data[a:a + n])
             a += n
-    while i < size:
-        n, d = max((int(above[i]), row), (int(near[i]), 4))
-        if n < 6:
-            i += 1
-            continue
-        literals(start, i)
-        first = 0
-        if d != far:
-            first, far = min(10, n), d
-            out.extend(bytes([(first - 3) << 3 | 7, d & 255, d >> 8]))
-        left = n - first
-        while left:
-            m = min(271, left)
-            out.extend(bytes([0xf0, m - 16]) if m > 15 else bytes([0xf0 | m]))
-            left -= m
-        i += n
-        start = i
-    literals(start, size)
-    out.extend(b'\6' + bytes(7))
-    return b'bvxn' + struct.pack('<II', size, len(out)) + bytes(out) + b'bvx$'
+    for begin in range(0, size, most):
+        end = min(size, begin + most)
+        head, i, start, far = len(out), begin, begin, 0
+        out.extend(bytes(12))
+        while i < end:
+            n, d = max((int(above[i]), row), (int(near[i]), 4))
+            n = min(n, end - i)
+            if n < 6:
+                i += 1
+                continue
+            literals(start, i)
+            first = 0
+            if d != far:
+                first, far = min(10, n), d
+                out.extend(bytes([(first - 3) << 3 | 7, d & 255, d >> 8]))
+            left = n - first
+            while left:
+                m = min(271, left)
+                out.extend(bytes([0xf0, m - 16]) if m > 15 else bytes([0xf0 | m]))
+                left -= m
+            i += n
+            start = i
+        literals(start, end)
+        out.extend(b'\6' + bytes(7))
+        struct.pack_into('<4sII', out, head, b'bvxn', end - begin, len(out) - head - 12)
+    return bytes(out) + b'bvx$'
 
 
 # MARK: Filen
