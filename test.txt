@@ -1,0 +1,180 @@
+/Users/runner/work/stamma-ios/stamma-ios/App/CallAudio.swift:1:1: warning: add '@preconcurrency' to suppress 'Sendable'-related warnings from module 'AVFAudio'
+/Users/runner/work/stamma-ios/stamma-ios/App/CallAudio.swift:440:24: warning: capture of 'buffer' with non-Sendable type 'AVAudioPCMBuffer' in a '@Sendable' closure
+/Users/runner/work/stamma-ios/stamma-ios/App/Morning.swift:76:36: warning: 'CLGeocoder' was deprecated in iOS 26.0: Use MapKit
+/Users/runner/work/stamma-ios/stamma-ios/App/Morning.swift:76:49: warning: 'geocodeAddressString' was deprecated in iOS 26.0: Use MKGeocodingRequest
+/Users/runner/work/stamma-ios/stamma-ios/App/Pull.swift:182:19: warning: '+' was deprecated in iOS 26.0: Use string interpolation on `Text` instead: `Text("Hello \(name)")`
+/Users/runner/work/stamma-ios/stamma-ios/App/Rows.swift:183:118: warning: main actor-isolated static property 'damp' can not be referenced from a nonisolated context; this is an error in the Swift 6 language mode
+/Users/runner/work/stamma-ios/stamma-ios/App/Voice.swift:239:13: warning: capture of 'request' with non-Sendable type 'SFSpeechAudioBufferRecognitionRequest?' in a '@Sendable' closure
+/Users/runner/work/stamma-ios/stamma-ios/App/Voice.swift:288:104: warning: capture of 'request' with non-Sendable type 'SFSpeechAudioBufferRecognitionRequest' in a '@Sendable' closure
+/Users/runner/work/stamma-ios/stamma-ios/App/Voice.swift:3:1: warning: add '@preconcurrency' to suppress 'Sendable'-related warnings from module 'Speech'
+/Users/runner/work/stamma-ios/stamma-ios/Dela/Dela.swift:348:30: warning: main actor-isolated property 'calm' can not be referenced from a Sendable closure
+/Users/runner/work/stamma-ios/stamma-ios/Tests/CallTests.swift:123: error: -[StammaTests.CallTests testPhoneVoiceTakesOver] : XCTAssertEqual failed: ("["Hej!"]") is not equal to ("["Hej!", "Det går bra ändå."]")
+2026-12-24 01:13:24.980 appintentsmetadataprocessor[26773:79814] warning: Metadata extraction skipped. No AppIntents.framework dependency found.
+2026-12-24 01:13:44.257689+0000 Stamma[27366:81467] fopen failed for data file: errno = 2 (No such file or directory)
+2026-12-24 01:13:44.655230+0000 Stamma[27366:81467] fopen failed for data file: errno = 2 (No such file or directory)
+2026-12-24 01:13:49.010224+0000 Stamma[27366:81899] [connection] nw_endpoint_flow_failed_with_error [C1.1.1 127.0.0.1:1 in_progress socket-flow (satisfied (Path is satisfied), interface: lo0)] already failing, returning
+2026-12-24 01:13:49.012254+0000 Stamma[27366:81899] [connection] nw_endpoint_flow_failed_with_error [C1.1.1 127.0.0.1:1 cancelled socket-flow ((null))] already failing, returning
+2026-12-24 01:13:49.015315+0000 Stamma[27366:81899] [Default] Connection 1: failed to connect 1:61, reason -1
+2026-12-24 01:13:49.024552+0000 Stamma[27366:81899] [Default] Task <06F23518-15B8-47F8-99E2-947023160C7F>.<1> HTTP load failed, 0/0 bytes (error code: -1004 [1:61])
+2026-12-24 01:13:51.251625+0000 Stamma[27366:81901] [connection] nw_endpoint_flow_failed_with_error [C2.1.1 127.0.0.1:1 in_progress socket-flow (satisfied (Path is satisfied), interface: lo0)] already failing, returning
+2026-12-24 01:13:51.253276+0000 Stamma[27366:81901] [connection] nw_endpoint_flow_failed_with_error [C2.1.1 127.0.0.1:1 cancelled socket-flow ((null))] already failing, returning
+2026-12-24 01:13:51.254904+0000 Stamma[27366:81901] [Default] Connection 2: failed to connect 1:61, reason -1
+2026-12-24 01:13:51.257741+0000 Stamma[27366:81901] [Default] Task <AA14557C-CDD6-40C4-B9F9-B505FCC04A1A>.<2> HTTP load failed, 0/0 bytes (error code: -1004 [1:61])
+2026-12-24 01:14:20.027758+0000 Stamma[27366:81899] [connection] nw_endpoint_flow_failed_with_error [C3.1.1 127.0.0.1:9 in_progress socket-flow (satisfied (Path is satisfied), interface: lo0)] already failing, returning
+2026-12-24 01:14:20.028221+0000 Stamma[27366:81899] [connection] nw_endpoint_flow_failed_with_error [C3.1.1 127.0.0.1:9 cancelled socket-flow ((null))] already failing, returning
+2026-12-24 01:14:20.028667+0000 Stamma[27366:81899] [Default] Connection 3: failed to connect 1:61, reason -1
+2026-12-24 01:14:20.029936+0000 Stamma[27366:81899] [Default] Task <F964F605-19A8-46AD-BFCD-EE7544160614>.<3> HTTP load failed, 0/0 bytes (error code: -1004 [1:61])
+2026-12-24 01:14:20.080141+0000 Stamma[27366:81899] [connection] nw_endpoint_flow_failed_with_error [C4.1.1 127.0.0.1:9 in_progress socket-flow (satisfied (Path is satisfied), interface: lo0)] already failing, returning
+2026-12-24 01:14:20.080577+0000 Stamma[27366:81899] [connection] nw_endpoint_flow_failed_with_error [C4.1.1 127.0.0.1:9 cancelled socket-flow ((null))] already failing, returning
+2026-12-24 01:14:20.081052+0000 Stamma[27366:81899] [Default] Connection 4: failed to connect 1:61, reason -1
+2026-12-24 01:14:20.081722+0000 Stamma[27366:81899] [Default] Task <BAFA43BB-637F-4AB6-AD06-76602B8656F9>.<4> HTTP load failed, 0/0 bytes (error code: -1004 [1:61])
+2026-12-24 01:14:28.798415+0000 Stamma[27366:82438] [Stamma] CGImageSourceCreateThumbnailAtIndex:5277: *** ERROR: CGImageSourceCreateThumbnailAtIndex[0] - 'n/a ' - failed to create thumbnail [-50] {alw:1, abs: -1 tra:1 max:1600}
+Ignoring --strip-bitcode because --sign was not passed
+IOSurfaceClientSetSurfaceNotify failed e00002c7
+Test Case '-[StammaTests.CalendarTests testSigningDate]' passed (0.005 seconds).
+Test Case '-[StammaTests.CalendarTests testSuggestion]' passed (0.007 seconds).
+Test Case '-[StammaTests.CallTests testAnswerInPieces]' passed (0.005 seconds).
+Test Case '-[StammaTests.CallTests testAnswerWithSameWords]' passed (0.063 seconds).
+Test Case '-[StammaTests.CallTests testDemoCallCanBeEnded]' passed (1.606 seconds).
+Test Case '-[StammaTests.CallTests testLongTextIsDivided]' passed (0.006 seconds).
+Test Case '-[StammaTests.CallTests testNewsWithAndWithoutCall]' passed (0.010 seconds).
+Test Case '-[StammaTests.CallTests testOwnVoiceIsNotThePerson]' passed (0.002 seconds).
+Test Case '-[StammaTests.CallTests testPersonCanInterrupt]' passed (0.002 seconds).
+Test Case '-[StammaTests.CallTests testPhoneVoiceTakesOver]' failed (4.825 seconds).
+Test Case '-[StammaTests.CallTests testSoundFromTheServer]' passed (0.002 seconds).
+Test Case '-[StammaTests.CallTests testVoiceThroughEngine]' passed (16.397 seconds).
+Test Case '-[StammaTests.CallTests testWithoutEchoNothingIsRemoved]' passed (0.002 seconds).
+Test Case '-[StammaTests.CurlTests testNeverMoreThanOneLoop]' passed (0.018 seconds).
+Test Case '-[StammaTests.DocTextTests testDiffWordsPreservesEarlierTimestamps]' passed (0.002 seconds).
+Test Case '-[StammaTests.DocTextTests testHalfFinishedCodeBlock]' passed (0.002 seconds).
+Test Case '-[StammaTests.DocTextTests testHalfFinishedCustomBlocks]' passed (0.002 seconds).
+Test Case '-[StammaTests.DocTextTests testHalfFinishedTable]' passed (0.002 seconds).
+Test Case '-[StammaTests.DocTextTests testInlineFormattingAndUnclosedStreaming]' passed (0.017 seconds).
+Test Case '-[StammaTests.DocTextTests testLinkSecurityAndNoHTML]' passed (0.003 seconds).
+Test Case '-[StammaTests.DocTextTests testParseBulletsNumbersAndChecks]' passed (0.002 seconds).
+Test Case '-[StammaTests.DocTextTests testParseCustomBlocksStatsBarsTimeline]' passed (0.003 seconds).
+Test Case '-[StammaTests.DocTextTests testParseHeadingsAndParagraphs]' passed (0.002 seconds).
+Test Case '-[StammaTests.DocTextTests testParseTableQuoteRuleAndCode]' passed (0.002 seconds).
+Test Case '-[StammaTests.DocTextTests testPlainStripsMarkdownAndTruncatesCleanly]' passed (0.003 seconds).
+Test Case '-[StammaTests.DocTextTests testStableBlockIDsWhileGrowingCharacterByCharacter]' passed (0.143 seconds).
+Test Case '-[StammaTests.DocTextTests testSwedishAndFormattedNumbers]' passed (0.010 seconds).
+Test Case '-[StammaTests.DocTextTests testToggleMatchesParsedLineNumbers]' passed (0.002 seconds).
+Test Case '-[StammaTests.DocTextTests testTogglePreservesContentAndLineEndings]' passed (0.002 seconds).
+Test Case '-[StammaTests.HomeTests testBubblePath]' passed (0.003 seconds).
+Test Case '-[StammaTests.HomeTests testFromServer]' passed (0.010 seconds).
+Test Case '-[StammaTests.HomeTests testWakePacket]' passed (0.004 seconds).
+Test Case '-[StammaTests.InterpreterTests testBothSidesHearTheirOwnLanguage]' passed (6.604 seconds).
+Test Case '-[StammaTests.InterpreterTests testCancelledGestureAndEarlyRelease]' passed (0.360 seconds).
+Test Case '-[StammaTests.InterpreterTests testCancelledReplayDoesNotTakeOverTheMicrophone]' passed (1.374 seconds).
+Test Case '-[StammaTests.InterpreterTests testCancellingStopsBothTranslations]' passed (0.031 seconds).
+Test Case '-[StammaTests.InterpreterTests testFastServerNeedsNoPhone]' passed (0.003 seconds).
+Test Case '-[StammaTests.InterpreterTests testHaltBeforeTheTaskStarts]' passed (0.111 seconds).
+Test Case '-[StammaTests.InterpreterTests testInterpreterClosesCompetingViews]' passed (0.007 seconds).
+Test Case '-[StammaTests.InterpreterTests testLanguages]' passed (0.114 seconds).
+Test Case '-[StammaTests.InterpreterTests testOfflineAndNoInstalledLanguage]' passed (0.013 seconds).
+Test Case '-[StammaTests.InterpreterTests testOnlyTheCurrentFingerCanFinish]' passed (0.529 seconds).
+Test Case '-[StammaTests.InterpreterTests testServerCanWinWhileThePhoneIsWorking]' passed (0.041 seconds).
+Test Case '-[StammaTests.InterpreterTests testShortTapAndStop]' passed (0.503 seconds).
+Test Case '-[StammaTests.InterpreterTests testSilentServerAndPhoneTimeOut]' passed (0.081 seconds).
+Test Case '-[StammaTests.InterpreterTests testSlowFailureStartsThePhoneOnlyOnce]' passed (0.095 seconds).
+Test Case '-[StammaTests.InterpreterTests testTooLongForTheServerIsNotCutInTheMiddle]' passed (0.031 seconds).
+Test Case '-[StammaTests.InterpreterTests testWordsAreKeptWhenTheNetIsGone]' passed (0.081 seconds).
+Test Case '-[StammaTests.KeepAwakeTests testSilenceIsPlayableAndSilent]' passed (0.014 seconds).
+Test Case '-[StammaTests.MorningPageTests testAskFallsBack]' passed (0.002 seconds).
+Test Case '-[StammaTests.MorningPageTests testBriefFromServer]' passed (0.012 seconds).
+Test Case '-[StammaTests.MorningPageTests testNumbersStayTogether]' passed (0.002 seconds).
+Test Case '-[StammaTests.MorningPageTests testPlace]' passed (0.021 seconds).
+Test Case '-[StammaTests.MorningPageTests testSun]' passed (0.006 seconds).
+Test Case '-[StammaTests.MorningTests testTwoWeeksTenMinutesAfterTheReport]' passed (0.003 seconds).
+Test Case '-[StammaTests.NewsLogTests testEachPlaceHearsItOnce]' passed (0.013 seconds).
+Test Case '-[StammaTests.OutsideTests testBoardFromServer]' passed (0.037 seconds).
+Test Case '-[StammaTests.OutsideTests testFacesDraw]' passed (0.952 seconds).
+Test Case '-[StammaTests.OutsideTests testFolderNameSurvivesSigning]' passed (0.003 seconds).
+Test Case '-[StammaTests.OutsideTests testHorizonsDraw]' passed (1.583 seconds).
+Test Case '-[StammaTests.OutsideTests testListCard]' passed (0.002 seconds).
+Test Case '-[StammaTests.OutsideTests testLoginCode]' passed (0.004 seconds).
+Test Case '-[StammaTests.OutsideTests testParcelBody]' passed (0.002 seconds).
+Test Case '-[StammaTests.OutsideTests testQuillDraws]' passed (0.159 seconds).
+Test Case '-[StammaTests.PairTests testLinks]' passed (0.003 seconds).
+Test Case '-[StammaTests.PairTests testRefusesUnsafeLinks]' passed (0.002 seconds).
+Test Case '-[StammaTests.PairTests testRequestsCarryTheKeyOnlyInTheHeader]' passed (0.002 seconds).
+Test Case '-[StammaTests.PlaceTests testLocationTimeoutAndCancellation]' passed (0.043 seconds).
+Test Case '-[StammaTests.PlaceTests testRepeatedAndLateLocation]' passed (0.011 seconds).
+Test Case '-[StammaTests.PlaceTests testWords]' passed (0.003 seconds).
+Test Case '-[StammaTests.PointingTests testOrderIsWrittenAndSummed]' passed (0.003 seconds).
+Test Case '-[StammaTests.PointingTests testPictureMovesToWhatMatters]' passed (0.002 seconds).
+Test Case '-[StammaTests.PointingTests testRingsFollowTheLatestAnswer]' passed (0.003 seconds).
+Test Case '-[StammaTests.PointingTests testRingSitsAroundTheTiltedRow]' passed (0.036 seconds).
+Test Case '-[StammaTests.PullTests testAmbiguousStrike]' passed (0.003 seconds).
+Test Case '-[StammaTests.PullTests testLastWordOfThePulledSentenceIsThere]' passed (0.005 seconds).
+Test Case '-[StammaTests.PullTests testOwnPictureIsShownWithoutBeingCopied]' passed (0.005 seconds).
+Test Case '-[StammaTests.PullTests testSentencesArePulledOneAtATime]' passed (0.039 seconds).
+Test Case '-[StammaTests.PullTests testStrikeFindsTheWords]' passed (0.007 seconds).
+Test Case '-[StammaTests.PullTests testStrikeGoesWithTheMessage]' passed (0.002 seconds).
+Test Case '-[StammaTests.PullTests testWaitingIsMeasuredWithoutWords]' passed (0.002 seconds).
+Test Case '-[StammaTests.RevealTests testALostMessageStopsTheFeather]' passed (0.028 seconds).
+Test Case '-[StammaTests.RevealTests testOldMessagesAreShownAtOnce]' passed (0.002 seconds).
+Test Case '-[StammaTests.RevealTests testTheEndIsAlwaysShown]' passed (2.568 seconds).
+Test Case '-[StammaTests.RightNowTests testFitsAndLooksRight]' passed (0.886 seconds).
+Test Case '-[StammaTests.RightNowTests testFromServer]' passed (0.022 seconds).
+Test Case '-[StammaTests.RoutineTests testOlderServerStillWorks]' passed (0.018 seconds).
+	 Executed 44 tests, with 0 failures (0 unexpected) in 7.527 (7.565) seconds
+Test Suite 'SpeedTests' started at 2026-12-24 01:14:34.676.
+Test Case '-[StammaTests.SpeedTests testAnswersFasterWhenYouSoundDone]' started.
+Test Case '-[StammaTests.SpeedTests testAnswersFasterWhenYouSoundDone]' passed (0.006 seconds).
+Test Case '-[StammaTests.SpeedTests testEveryGarmentIsDrawn]' started.
+Test Case '-[StammaTests.SpeedTests testEveryGarmentIsDrawn]' passed (0.017 seconds).
+Test Case '-[StammaTests.SpeedTests testNewPunctuationIsNotNewWords]' started.
+Test Case '-[StammaTests.SpeedTests testNewPunctuationIsNotNewWords]' passed (0.001 seconds).
+Test Case '-[StammaTests.SpeedTests testPackedHelloIsRead]' started.
+Test Case '-[StammaTests.SpeedTests testPackedHelloIsRead]' passed (0.012 seconds).
+Test Case '-[StammaTests.SpeedTests testShortLastWordsEndASentence]' started.
+Test Case '-[StammaTests.SpeedTests testShortLastWordsEndASentence]' passed (0.002 seconds).
+Test Case '-[StammaTests.SpeedTests testSketchLeavesMostOfThePaperEmpty]' started.
+FELSÖK tuschteckningen tog 1.1293480396270752
+Test Case '-[StammaTests.SpeedTests testSketchLeavesMostOfThePaperEmpty]' passed (1.187 seconds).
+Test Suite 'SpeedTests' passed at 2026-12-24 01:14:35.906.
+	 Executed 6 tests, with 0 failures (0 unexpected) in 1.226 (1.231) seconds
+Test Suite 'StoreTests' started at 2026-12-24 01:14:35.907.
+Test Case '-[StammaTests.StoreTests testDraftsStayInTheirThread]' started.
+Test Case '-[StammaTests.StoreTests testDraftsStayInTheirThread]' passed (0.058 seconds).
+Test Case '-[StammaTests.StoreTests testNothingIsKeptAfterUnpairing]' started.
+Test Case '-[StammaTests.StoreTests testNothingIsKeptAfterUnpairing]' passed (0.029 seconds).
+Test Case '-[StammaTests.StoreTests testSendingShowsTheMessageOnceAndClearsTheField]' started.
+Test Case '-[StammaTests.StoreTests testSendingShowsTheMessageOnceAndClearsTheField]' passed (0.448 seconds).
+Test Suite 'StoreTests' passed at 2026-12-24 01:14:36.446.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.534 (0.539) seconds
+Test Suite 'StyleTests' started at 2026-12-24 01:14:36.447.
+Test Case '-[StammaTests.StyleTests testTextIsReadableInBothStyles]' started.
+Test Case '-[StammaTests.StyleTests testTextIsReadableInBothStyles]' passed (0.002 seconds).
+Test Suite 'StyleTests' passed at 2026-12-24 01:14:36.450.
+	 Executed 1 test, with 0 failures (0 unexpected) in 0.002 (0.004) seconds
+Test Suite 'VoiceTests' started at 2026-12-24 01:14:36.451.
+Test Case '-[StammaTests.VoiceTests testSentencesWaitUntilTheyAreFinished]' started.
+Test Case '-[StammaTests.VoiceTests testSentencesWaitUntilTheyAreFinished]' passed (0.002 seconds).
+Test Case '-[StammaTests.VoiceTests testTranscriptStartsOverWithoutRepeating]' started.
+Test Case '-[StammaTests.VoiceTests testTranscriptStartsOverWithoutRepeating]' passed (0.002 seconds).
+Test Suite 'VoiceTests' passed at 2026-12-24 01:14:36.458.
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.004 (0.007) seconds
+Test Suite 'WatchTests' started at 2026-12-24 01:14:36.459.
+Test Case '-[StammaTests.WatchTests testLongTextIsSplitAndPutTogether]' started.
+Test Case '-[StammaTests.WatchTests testLongTextIsSplitAndPutTogether]' passed (0.004 seconds).
+Test Case '-[StammaTests.WatchTests testPackets]' started.
+Test Case '-[StammaTests.WatchTests testPackets]' passed (0.003 seconds).
+Test Case '-[StammaTests.WatchTests testProposalOnlyAcceptsWhatWasShown]' started.
+Test Case '-[StammaTests.WatchTests testProposalOnlyAcceptsWhatWasShown]' passed (0.003 seconds).
+Test Case '-[StammaTests.WatchTests testSilenceDecodesToSilence]' started.
+Test Case '-[StammaTests.WatchTests testSilenceDecodesToSilence]' passed (0.002 seconds).
+Test Case '-[StammaTests.WatchTests testThreadList]' started.
+Test Case '-[StammaTests.WatchTests testThreadList]' passed (0.003 seconds).
+Test Suite 'WatchTests' passed at 2026-12-24 01:14:36.478.
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.015 (0.019) seconds
+Test Suite 'StammaTests.xctest' failed at 2026-12-24 01:14:36.479.
+	 Executed 153 tests, with 1 failure (0 unexpected) in 48.994 (49.758) seconds
+Test Suite 'All tests' failed at 2026-12-24 01:14:36.480.
+	 Executed 153 tests, with 1 failure (0 unexpected) in 48.994 (49.760) seconds
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/stamma-ios/stamma-ios/build/Logs/Test/Test-Stamma-2026.12.24_01-00-09-+0000.xcresult
+
+Testing started
