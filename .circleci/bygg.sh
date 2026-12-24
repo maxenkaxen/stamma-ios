@@ -85,6 +85,8 @@ J
     ID=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains(".iOS-26-")) | .value[] | select(.name | startswith("iPhone"))] | ((map(select(.name == "iPhone 17 Pro")) | last) // last) | .udid')
     echo "$ID" > simulator
     defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+    # Bara provbygget får prata http med den egna datorn, så att nätkoden kan provas. Appen för telefonen är redan byggd.
+    /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity dict' -c 'Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true' Info.plist
     xcrun simctl boot "$ID" || true
     # shellcheck disable=SC2086
     xcodebuild test -project Stamma.xcodeproj -scheme Stamma -destination "id=$ID" -only-testing:StammaTests -parallel-testing-enabled NO -derivedDataPath build $SNABBT > test.log 2>&1 || touch testfel
