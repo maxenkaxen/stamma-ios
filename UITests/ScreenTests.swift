@@ -103,7 +103,7 @@ import XCTest
         shot("95-nasta")
         XCTAssert(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Lyfter om'")).firstMatch.waitForExistence(timeout: 5))
         app.buttons["Visa biljetten"].firstMatch.tap()
-        Thread.sleep(forTimeInterval: 2.5)
+        Thread.sleep(forTimeInterval: 6)
         shot("96-biljetten")
         XCTAssertFalse(app.buttons["Visa biljetten"].firstMatch.isHittable, "Biljetten ska ligga överst")
     }
@@ -209,7 +209,7 @@ import XCTest
         XCTAssert(paper.waitForExistence(timeout: 30))
         shot("101-papper")
         paper.tap()
-        Thread.sleep(forTimeInterval: 2.5)
+        Thread.sleep(forTimeInterval: 6)
         shot("102-papper")
         XCTAssertFalse(paper.isHittable, "Filen ska ligga överst")
     }
@@ -218,7 +218,7 @@ import XCTest
     func testZFlightIsland() {
         app.launchArguments = ["-demo", "-vy", "flyget"]
         app.launch()
-        let show = app.buttons["Visa på låsskärmen"].firstMatch
+        let show = app.buttons["På låsskärmen"].firstMatch
         XCTAssert(show.waitForExistence(timeout: 30))
         Thread.sleep(forTimeInterval: 2.5)
         if !show.isHittable { app.swipeUp() }

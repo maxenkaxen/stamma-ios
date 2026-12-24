@@ -280,20 +280,31 @@ struct FlightPage: View {
     @ViewBuilder private func facts(_ flight: Flight) -> some View {
         let known: [Fact] = [Fact(name: "Terminal", value: flight.terminal), Fact(name: "Gate", value: flight.gate), Fact(name: "Plats", value: flight.plats),
                              Fact(name: "Restid", value: Flight.span(flight.landar - flight.lyfter))].filter { !$0.value.isEmpty }
-        HStack(alignment: .top, spacing: 0) {
-            ForEach(known) { fact in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(fact.name).font(Look.sans(13.5, relativeTo: .footnote)).foregroundStyle(Look.muted)
-                    Text(fact.value).font(Look.sans(18, .medium, relativeTo: .title3)).foregroundStyle(Look.ink).lineLimit(1).minimumScaleFactor(0.7)
+        // Restiden är längst, så varje kolumn får den plats den behöver.
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 0) {
+                ForEach(known) { fact in
+                    if fact.id != known.first?.id { Spacer(minLength: 14) }
+                    cell(fact).fixedSize()
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
             }
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(known) { cell($0) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 15)
         .background(Look.card, in: .rect(cornerRadius: 24))
         .padding(.horizontal, 16)
+    }
+
+    private func cell(_ fact: Fact) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(fact.name).font(Look.sans(13.5, relativeTo: .footnote)).foregroundStyle(Look.muted)
+            Text(fact.value).font(Look.sans(18, .medium, relativeTo: .title3)).foregroundStyle(Look.ink).lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func words(_ flight: Flight, _ now: Double) -> some View {
@@ -324,7 +335,7 @@ struct FlightPage: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .transition(.scale(scale: 0.8).combined(with: .opacity))
             } else if FlightWatch.shared.canShow(flight) {
-                Pill(title: "Visa på låsskärmen") {
+                Pill(title: "På låsskärmen") {
                     let fine = FlightWatch.shared.show(flight, among: store.flights)
                     withAnimation(Look.spring) { placed = fine }
                 }
