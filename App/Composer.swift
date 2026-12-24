@@ -148,7 +148,7 @@ struct Composer: View {
                 let words = store.isDemo ? PlaceFinder.sentence("Via Garibaldi 12, Rom", .init(latitude: 41.88950, longitude: 12.46680)) : try await places.words()
                 guard !Task.isCancelled, store.session == current, store.at == thread, store.paired else { return }
                 let before = store.draft.text
-                store.draft.text = before.isEmpty ? words : before + " " + words
+                store.draft.text = before.isEmpty ? words : before + "\n" + words
                 focused = true
             } catch {
                 guard !Task.isCancelled, store.session == current, store.at == thread else { return }

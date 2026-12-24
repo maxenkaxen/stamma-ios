@@ -210,7 +210,7 @@ import XCTest
         shot("131-fore")
         row("Flyget").tap()
         XCTAssert(app.buttons["Visa biljetten"].firstMatch.waitForExistence(timeout: 6))
-        for (name, view) in [("132-luften", "iluften"), ("133-plats", "paplats")] {
+        for (name, view) in [("136-ingen", "ingenresa"), ("132-luften", "iluften"), ("133-plats", "paplats")] {
             app.launchArguments = ["-demo", "-vy", view]
             app.launch()
             XCTAssert(row("Kassan").waitForExistence(timeout: 30))
@@ -377,7 +377,7 @@ import XCTest
         offer.tap()
         XCTAssert(offer.waitForNonExistence(timeout: 5))
         let words = field.value as? String ?? "tomt"
-        XCTAssert(words.hasPrefix("Var kan jag äta Jag är vid Via Garibaldi 12"), words)
+        XCTAssert(words.hasPrefix("Var kan jag äta\nJag är vid Via Garibaldi 12"), words)
         shot("38-plats")
     }
 

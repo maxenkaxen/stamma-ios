@@ -141,7 +141,7 @@ struct StammaApp: App {
             case "konto": store.sheet = .account
             case "fornyelse": store.sheet = .renewal
             case "resan": store.sheet = .trip
-            case "helaresan", "paplats", "iluften": store.sheet = .journey
+            case "helaresan", "paplats", "iluften", "ingenresa": store.sheet = .journey
             case "utannat": (store.backend as? Demo)?.lose()
             case "papper":
                 store.go("rom")
