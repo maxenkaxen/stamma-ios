@@ -21,14 +21,15 @@ struct Composer: View {
             if let reply = store.draft.reply { replyLine(reply) }
             if store.draft.attached > 0 { attachments }
             HStack(alignment: .bottom, spacing: 0) {
+                if Trial.off("ordning") { plus }
                 field
-                plus
+                if !Trial.off("ordning") { plus }
                 if role == .stop { mic.transition(.scale(scale: 0.4).combined(with: .opacity)) }
                 mainButton
             }
         }
         .padding(4)
-        .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        .modifier(TrialGlass())
         // Kort i vila, hela bredden när man skriver.
         .padding(.horizontal, resting ? 36 : 12)
         .padding(.top, 6)
@@ -45,7 +46,10 @@ struct Composer: View {
         .onDisappear { stopInput() }
         .onChange(of: store.draft.reply?.id) { if store.draft.reply != nil { focused = true } }
         .onChange(of: store.menuOpen) { if store.menuOpen { focused = false } }
-        .onChange(of: store.tappedAway) { focused = false }
+        .onChange(of: store.tappedAway) {
+            focused = false
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
         .onChange(of: store.writing, initial: true) { startWriting() }
     }
 
@@ -128,14 +132,14 @@ struct Composer: View {
 
     private var field: some View {
         let hint: String = store.draft.strike == nil ? "Meddela Duet" : "Vad är rätt?"
-        return TextField("Meddela Duet", text: $store.draft.text, prompt: Text(hint).foregroundStyle(Look.muted), axis: .vertical)
+        return TextField("Meddela Duet", text: $store.draft.text, prompt: Trial.off("ledtext") ? nil : Text(hint).foregroundStyle(Look.muted), axis: .vertical)
             .font(Look.sans(17))
             .foregroundStyle(Look.ink)
             .tint(Look.accent)
             .lineLimit(1...6)
             .focused($focused)
             .padding(.vertical, 11)
-            .padding(.leading, 15)
+            .padding(.leading, Trial.off("indrag") ? 0 : 15)
             .frame(minHeight: 44)
             .accessibilityIdentifier("skriv")
     }
